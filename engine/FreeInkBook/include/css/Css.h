@@ -61,6 +61,9 @@ struct CssDecl {
   int8_t marginRightAuto = -1;    // XOReader
   int8_t maxWidthPct = -1;        // XOReader: -1 unset; max-width in % of the container
   int8_t marginTopWidthPct = -1;  // XOReader: -1 unset; margin-top in % of the text width (CSS %)
+  int16_t paddingBottomPct = -1;  // XOReader: -1 unset; % of em (table row gaps)
+  int8_t listStyle = -1;          // XOReader: -1 unset, 0 none, 1 disc, 2 circle, 3 square, 4 decimal,
+                                  // 5 lower-roman, 6 upper-roman, 7 lower-alpha, 8 upper-alpha
   int8_t displayNone = -1;        // -1 unset, 1 = display:none, 0 = shown
   int8_t displayBlock = -1;       // -1 unset, 1 = block, 0 = inline
   int8_t underline = -1;

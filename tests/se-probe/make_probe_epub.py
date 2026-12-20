@@ -98,6 +98,22 @@ CHAPTER = page("I", """		<section id="chapter-1" epub:type="chapter">
 				</p>
 			</blockquote>
 			<p>Foxtrotword continues the prose after the song, in 1814.</p>
+			<ol>
+				<li>
+					<p>Limaword is the first item.</p>
+				</li>
+				<li>
+					<p>Mikeword is the second item.</p>
+				</li>
+			</ol>
+			<table>
+				<tbody>
+					<tr>
+						<td>Novemberword</td>
+						<td>Oscarword speaks.</td>
+					</tr>
+				</tbody>
+			</table>
 		</section>""")
 
 LETTER = page("II", """		<section id="chapter-2" epub:type="chapter">

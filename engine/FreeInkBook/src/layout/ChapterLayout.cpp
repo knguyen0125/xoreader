@@ -592,6 +592,149 @@ bool entryMentionsImages(BookSource& source, const ZipEntry& entry, Arena& scrat
   return found;
 }
 
+// XOReader: true when the chapter text contains `needle` (a cheap check
+// before a pre-scan parse).
+bool entryContains(BookSource& source, const ZipEntry& entry, Arena& scratch, const char* needle) {
+  const size_t marked = scratch.mark();
+  ZipEntryReader reader;
+  if (reader.open(source, entry, scratch) != BookStatus::Ok) {
+    scratch.release(marked);
+    return false;
+  }
+  char* buf = static_cast<char*>(scratch.alloc(2048, 1));
+  if (buf == nullptr) {
+    scratch.release(marked);
+    return false;
+  }
+  const uint32_t nlen = static_cast<uint32_t>(strlen(needle));
+  uint32_t matched = 0;
+  bool found = false;
+  while (!found) {
+    const int32_t n = reader.read(buf, 2048);
+    if (n <= 0) break;
+    for (int32_t i = 0; i < n && !found; ++i) {
+      if (buf[i] == needle[matched]) {
+        if (++matched == nlen) found = true;
+      } else {
+        matched = buf[i] == needle[0] ? 1 : 0;
+      }
+    }
+  }
+  scratch.release(marked);
+  return found;
+}
+
+// XOReader: measures each table for column layout, in document order: the
+// column count (the most cells in one row) and, per column, the widest word
+// and the widest cell text in pixels at the base size, regular style. The
+// layout turns these into widths as a browser's automatic table layout does
+// (min- and max-content).
+struct TableInfo {
+  uint8_t cols;
+  uint16_t maxWord[8];
+  uint16_t maxCell[8];
+};
+
+class TableCollector : public XmlHandler {
+ public:
+  TableCollector(TableInfo* tables, uint16_t cap, BookFont* font, uint16_t sizePx)
+      : tables_(tables), cap_(cap), font_(font), sizePx_(sizePx) {}
+  void onStartElement(const char* name, const char** atts) override {
+    (void)atts;
+    const char* local = localName(name);
+    if (strcmp(local, "table") == 0) {
+      if (depth_ < 4) {
+        stack_[depth_] = count_ < cap_ ? count_ : UINT16_MAX;
+        cells_[depth_] = 0;
+      }
+      ++depth_;
+      if (count_ < cap_) tables_[count_] = TableInfo{};
+      ++count_;
+      cell_ = -1;
+    } else if (depth_ > 0 && depth_ <= 4 && strcmp(local, "tr") == 0) {
+      cells_[depth_ - 1] = 0;
+    } else if (depth_ > 0 && depth_ <= 4 && (strcmp(local, "td") == 0 || strcmp(local, "th") == 0)) {
+      const uint16_t t = stack_[depth_ - 1];
+      const uint16_t n = ++cells_[depth_ - 1];
+      if (t != UINT16_MAX && n > tables_[t].cols) tables_[t].cols = static_cast<uint8_t>(n > 255 ? 255 : n);
+      cell_ = t != UINT16_MAX && n <= 8 ? static_cast<int16_t>(n - 1) : -1;
+      cellTable_ = t;
+      cellPx_ = 0;
+      wordPx_ = 0;
+      space_ = true;
+    }
+  }
+  void onEndElement(const char* name) override {
+    const char* local = localName(name);
+    if (strcmp(local, "table") == 0) {
+      if (depth_ > 0) --depth_;
+      cell_ = -1;
+    } else if (strcmp(local, "td") == 0 || strcmp(local, "th") == 0) {
+      endWord();
+      if (cell_ >= 0) bump(tables_[cellTable_].maxCell[cell_], cellPx_);
+      cell_ = -1;
+    }
+  }
+  void onText(const char* text, int len) override {
+    if (cell_ < 0) return;
+    for (int i = 0; i < len;) {
+      const auto* u = reinterpret_cast<const unsigned char*>(text + i);
+      uint32_t cp = u[0];
+      int n = 1;
+      if (u[0] >= 0xF0 && i + 3 < len) {
+        cp = (u[0] & 0x07u) << 18 | (u[1] & 0x3Fu) << 12 | (u[2] & 0x3Fu) << 6 | (u[3] & 0x3Fu);
+        n = 4;
+      } else if (u[0] >= 0xE0 && i + 2 < len) {
+        cp = (u[0] & 0x0Fu) << 12 | (u[1] & 0x3Fu) << 6 | (u[2] & 0x3Fu);
+        n = 3;
+      } else if (u[0] >= 0xC0 && i + 1 < len) {
+        cp = (u[0] & 0x1Fu) << 6 | (u[1] & 0x3Fu);
+        n = 2;
+      }
+      i += n;
+      if (cp == ' ' || cp == '\t' || cp == '\n' || cp == '\r') {
+        endWord();
+        if (!space_) cellPx_ += font_->advance(' ', sizePx_, 0);
+        space_ = true;
+      } else {
+        // The wider of the letter and its small cap: the cell may be in small caps.
+        int32_t a = font_->advance(cp, sizePx_, 0);
+        const uint32_t sc = smallCapsBlock::glyphFor(caseMap::toLower(cp));
+        if (sc != 0 && font_->covers(sc)) {
+          const int32_t s = font_->advance(sc, sizePx_, 0);
+          if (s > a) a = s;
+        }
+        wordPx_ += a;
+        cellPx_ += a;
+        space_ = false;
+      }
+    }
+  }
+  uint16_t count() const { return count_ < cap_ ? count_ : cap_; }
+
+ private:
+  static void bump(uint16_t& slot, uint32_t v) {
+    if (v > slot) slot = static_cast<uint16_t>(v > 65535 ? 65535 : v);
+  }
+  void endWord() {
+    if (cell_ >= 0) bump(tables_[cellTable_].maxWord[cell_], wordPx_);
+    wordPx_ = 0;
+  }
+  TableInfo* tables_;
+  uint16_t cap_;
+  uint16_t count_ = 0;
+  uint8_t depth_ = 0;
+  uint16_t stack_[4] = {};
+  uint16_t cells_[4] = {};
+  int16_t cell_ = -1;
+  uint16_t cellTable_ = 0;
+  BookFont* font_;
+  uint16_t sizePx_;
+  uint32_t cellPx_ = 0;
+  uint32_t wordPx_ = 0;
+  bool space_ = true;
+};
+
 // First pass over an image-bearing chapter: collect each unique <img>/<image>
 // target (resolved to its container path) into the caller's table so the
 // dimension probes can run after this parse stream closes.
@@ -692,6 +835,7 @@ class LayoutEngine : public XmlHandler {
     root.rightInsetPx = 0;
     root.transform = 0;
     root.oldstyle = false;
+    root.listStyle = 1;
     stack_[0] = root;
     stackTop_ = 0;
 
@@ -734,6 +878,10 @@ class LayoutEngine : public XmlHandler {
     const bool block = (isBlockElement(local) && decl.displayBlock != 0) || decl.displayBlock == 1;
     if (tracked) cssBlock_[cssDepth_ - 1] = block;
     pushState(decl, block);
+    if (block) {
+      listStart(local, atts);
+      tableStart(local, decl);
+    }
     if (tracked) {
       cssBottomPx_[cssDepth_ - 1] =
           decl.marginBottomPct > 0
@@ -830,6 +978,8 @@ class LayoutEngine : public XmlHandler {
       // Text following the closed block flows in the parent's style with no
       // extra spacing.
       latchParagraphFromStack();
+      listEnd(local);
+      tableEnd(local);
     } else {
       noteStyleChange();
     }
@@ -852,6 +1002,8 @@ class LayoutEngine : public XmlHandler {
         i += 2;
         continue;
       }
+      // XOReader: a pending list marker goes before the item's first text.
+      if (pendingMarkerLen_ > 0 && c != ' ' && c != '\t' && c != '\n' && c != '\r') insertMarker();
       // XOReader: figures. Digits before a fraction slash (U+2044) become
       // numerator figures, digits after it denominator figures; other
       // digits are old-style figures when the CSS asks for them. Each needs
@@ -988,6 +1140,7 @@ class LayoutEngine : public XmlHandler {
     int16_t rightInsetPx;  // XOReader: right margin + padding of the enclosing blocks
     uint8_t transform;  // XOReader: text-transform, 0 none, 1 uppercase, 2 lowercase
     bool oldstyle;      // XOReader: font-variant-numeric: oldstyle-nums
+    uint8_t listStyle;  // XOReader: list-style-type (CssDecl::listStyle values)
   };
 
   struct ParaStyle {
@@ -996,6 +1149,7 @@ class LayoutEngine : public XmlHandler {
     TextAlign align;
     int16_t indentPx;
     int16_t rightIndentPx;  // XOReader
+    int16_t hangPx;         // XOReader: list marker width; the first line starts this far left
     int16_t textIndentPct;
     uint16_t spaceBeforePct;
     uint16_t spaceAfterPct;
@@ -1032,6 +1186,7 @@ class LayoutEngine : public XmlHandler {
     if (decl.smallCaps == 0) next.flags &= static_cast<uint8_t>(~kStyleSmallCaps);
     if (decl.textTransform >= 0) next.transform = static_cast<uint8_t>(decl.textTransform);
     if (decl.oldstyleNums >= 0) next.oldstyle = decl.oldstyleNums == 1;
+    if (decl.listStyle >= 0) next.listStyle = static_cast<uint8_t>(decl.listStyle);
     if (block) {
       const int32_t inset = static_cast<int32_t>(sizePxForPct(next.sizePct)) *
                             ((decl.marginLeftPct > 0 ? decl.marginLeftPct : 0) +
@@ -1145,6 +1300,7 @@ class LayoutEngine : public XmlHandler {
     para_.align = state.align;
     para_.indentPx = state.insetPx;
     para_.rightIndentPx = state.rightInsetPx;
+    para_.hangPx = 0;
     (void)local;
     para_.textIndentPct = state.textIndentPct;
     para_.spaceBeforePct = decl.marginTopPct >= 0 ? static_cast<uint16_t>(decl.marginTopPct) : 0;
@@ -1168,6 +1324,7 @@ class LayoutEngine : public XmlHandler {
     para_.align = state.align;
     para_.indentPx = state.insetPx;
     para_.rightIndentPx = state.rightInsetPx;
+    para_.hangPx = 0;
     para_.textIndentPct = 0;
     para_.spaceBeforePct = 0;
     para_.spaceAfterPct = 0;
@@ -1449,7 +1606,7 @@ class LayoutEngine : public XmlHandler {
         params_.pageWidth - params_.marginLeft - params_.marginRight - para_.indentPx - para_.rightIndentPx;
     const uint16_t sizePx = paragraphSizePx();
     const int32_t textIndentPx =
-        static_cast<int32_t>(sizePx) * para_.textIndentPct / 100;
+        para_.hangPx > 0 ? -para_.hangPx : static_cast<int32_t>(sizePx) * para_.textIndentPct / 100;
 
     uint32_t lineStart = 0;
     uint32_t i = 0;
@@ -1645,9 +1802,9 @@ class LayoutEngine : public XmlHandler {
     const int32_t baseMaxWidth =
         params_.pageWidth - params_.marginLeft - params_.marginRight - para_.indentPx - para_.rightIndentPx;
     const int32_t textIndentPx =
-        firstLine && !continued_ && para_.textIndentPct != 0
-            ? static_cast<int32_t>(sizePx) * para_.textIndentPct / 100
-            : 0;
+        !firstLine || continued_ ? 0
+        : para_.hangPx > 0       ? -para_.hangPx
+                                 : static_cast<int32_t>(sizePx) * para_.textIndentPct / 100;
     const int32_t maxWidth = baseMaxWidth - textIndentPx;
     const int32_t leftover = maxWidth - rec.naturalWidth;
 
@@ -1923,7 +2080,7 @@ class LayoutEngine : public XmlHandler {
   uint16_t spanCount_ = 0;
   uint32_t pendingMarginRootPct_ = 0;
   uint32_t lineCount_ = 0;
-  ParaStyle para_{100, StyleNone, TextAlign::Left, 0, 0, 0, 0, 40};
+  ParaStyle para_{100, StyleNone, TextAlign::Left, 0, 0, 0, 0, 0, 40};
   bool pendingSpace_ = false;
   bool continued_ = false;
 
@@ -1954,6 +2111,259 @@ class LayoutEngine : public XmlHandler {
   int32_t cssBottomPx_[kMaxElemDepth] = {};
   uint8_t cssDepth_ = 0;
   uint16_t cssOverflow_ = 0;
+  // --- XOReader: list markers --------------------------------------------------
+
+  static constexpr uint8_t kMaxLists = 8;
+  uint16_t listCounter_[kMaxLists] = {};
+  uint8_t listDepth_ = 0;
+  uint32_t pendingMarker_[8] = {};
+  uint8_t pendingMarkerLen_ = 0;
+
+  void listStart(const char* local, const char** atts) {
+    if (strcmp(local, "ol") == 0 || strcmp(local, "ul") == 0) {
+      uint16_t start = 1;
+      if (const char* s = attrLocal(atts, "start")) start = static_cast<uint16_t>(atoi(s));
+      if (listDepth_ < kMaxLists) listCounter_[listDepth_] = static_cast<uint16_t>(start - 1);
+      ++listDepth_;
+      return;
+    }
+    if (strcmp(local, "li") != 0 || listDepth_ == 0 || listDepth_ > kMaxLists) return;
+    const uint16_t n = ++listCounter_[listDepth_ - 1];
+    pendingMarkerLen_ = 0;
+    const uint8_t style = stack_[stackTop_].listStyle;
+    auto add = [&](uint32_t cp) {
+      if (pendingMarkerLen_ < 7) pendingMarker_[pendingMarkerLen_++] = cp;
+    };
+    auto bullet = [&](uint32_t cp) { add(params_.font->covers(cp) ? cp : 0x2022); };
+    if (style == 1) bullet(0x2022);
+    else if (style == 2) bullet(0x25E6);
+    else if (style == 3) bullet(0x25AA);
+    else if (style == 4) {
+      char buf[8];
+      const int len = snprintf(buf, sizeof(buf), "%u", n);
+      for (int k = 0; k < len; ++k) add(static_cast<uint32_t>(buf[k]));
+      add('.');
+    } else if (style == 5 || style == 6) {
+      static const char* const kRoman[] = {"m", "cm", "d", "cd", "c", "xc", "l", "xl", "x", "ix", "v", "iv", "i"};
+      static const uint16_t kValue[] = {1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1};
+      uint16_t v = n;
+      for (int k = 0; k < 13; ++k) {
+        while (v >= kValue[k]) {
+          for (const char* r = kRoman[k]; *r; ++r) add(static_cast<uint32_t>(style == 6 ? *r - 32 : *r));
+          v = static_cast<uint16_t>(v - kValue[k]);
+        }
+      }
+      add('.');
+    } else if (style == 7 || style == 8) {
+      add(static_cast<uint32_t>((style == 8 ? 'A' : 'a') + (n - 1) % 26));
+      add('.');
+    }
+  }
+
+  void listEnd(const char* local) {
+    if ((strcmp(local, "ol") == 0 || strcmp(local, "ul") == 0) && listDepth_ > 0) --listDepth_;
+    if (strcmp(local, "li") == 0) pendingMarkerLen_ = 0;
+  }
+
+  // Appends the marker and a no-break space; the first line hangs left by
+  // their width, so the marker sits in the item's indent, as browsers draw
+  // list-style-position: outside.
+  void insertMarker() {
+    const uint16_t sizePx = sizePxForPct(currentSizePct());
+    const uint8_t flags = static_cast<uint8_t>(currentFlags() & (StyleBold | StyleItalic));
+    int32_t width16 = 0;
+    const bool atStart = parLen_ == 0;
+    pendingSpace_ = false;
+    for (uint8_t k = 0; k <= pendingMarkerLen_; ++k) {
+      uint32_t cp = k < pendingMarkerLen_ ? pendingMarker_[k] : 0xA0;
+      if (cp >= '0' && cp <= '9' && stack_[stackTop_].oldstyle &&
+          params_.font->covers(figureBlock::OLDSTYLE + (cp - '0'))) {
+        cp = figureBlock::OLDSTYLE + (cp - '0');
+      }
+      width16 += params_.fine != nullptr ? params_.fine->advance16(cp, sizePx, flags)
+                                         : params_.font->advance(cp, sizePx, flags) * 16;
+      appendCodepoint(cp);
+    }
+    if (atStart) para_.hangPx = static_cast<int16_t>((width16 + 8) >> 4);
+    pendingMarkerLen_ = 0;
+  }
+
+  // --- XOReader: table columns ----------------------------------------------
+
+  struct TableState {
+    uint8_t cols;   // 0 = not laid out as columns (cells stack)
+    uint8_t cell;
+    bool fixed;     // the first row fixed the column widths
+    int16_t x[8];
+    int16_t w[8];
+    int16_t baseLeft;
+    int16_t baseRight;
+    int16_t avail;
+    int16_t rowTopY;
+    uint32_t rowTopPage;
+    int16_t rowMaxY;
+    uint32_t rowMaxPage;
+    int16_t rowGap;
+  };
+  static constexpr uint8_t kMaxTables = 2;
+  TableState tables_[kMaxTables] = {};
+  uint8_t tableDepth_ = 0;
+  uint16_t tableIndex_ = 0;
+  const TableInfo* tableCols_ = nullptr;
+  uint16_t tableColsCount_ = 0;
+  const TableInfo* tableInfo_[kMaxTables] = {};
+
+ public:
+  void setTableColumns(const TableInfo* cols, uint16_t count) {
+    tableCols_ = cols;
+    tableColsCount_ = count;
+  }
+
+ private:
+  TableState* activeTable() {
+    return tableDepth_ > 0 && tableDepth_ <= kMaxTables && tables_[tableDepth_ - 1].cols > 0
+               ? &tables_[tableDepth_ - 1]
+               : nullptr;
+  }
+
+  void tableStart(const char* local, const CssDecl& decl) {
+    if (strcmp(local, "table") == 0) {
+      flushParagraph();
+      const uint16_t index = tableIndex_++;
+      ++tableDepth_;
+      if (tableDepth_ > kMaxTables) return;
+      TableState& t = tables_[tableDepth_ - 1];
+      t = TableState{};
+      const TableInfo* info = index < tableColsCount_ ? &tableCols_[index] : nullptr;
+      const uint8_t cols = info != nullptr ? info->cols : 0;
+      if (cols < 2 || cols > 8) return;
+      tableInfo_[tableDepth_ - 1] = info;
+      t.cols = cols;
+      t.baseLeft = stack_[stackTop_].insetPx;
+      t.baseRight = stack_[stackTop_].rightInsetPx;
+      t.avail = static_cast<int16_t>(params_.pageWidth - params_.marginLeft - params_.marginRight - t.baseLeft -
+                                     t.baseRight);
+      // A table narrower than the text width, with auto side margins, is
+      // centered (estimate: max-content widths with 1 em of cell padding).
+      if (decl.marginLeftAuto == 1 && decl.marginRightAuto == 1) {
+        const int32_t em = sizePxForPct(currentSizePct());
+        int32_t total = 0;
+        for (uint8_t k = 0; k < cols; ++k) total += maxContentPx(*info, k, em) + em;
+        if (total < t.avail) {
+          const int16_t extra = static_cast<int16_t>((t.avail - total) / 2);
+          t.baseLeft = static_cast<int16_t>(t.baseLeft + extra);
+          t.baseRight = static_cast<int16_t>(t.baseRight + extra);
+          t.avail = static_cast<int16_t>(t.avail - 2 * extra);
+        }
+      }
+      return;
+    }
+    TableState* t = activeTable();
+    if (t == nullptr) return;
+    if (strcmp(local, "tr") == 0) {
+      flushParagraph();
+      const int32_t lineH = params_.font->lineHeight(sizePxForPct(currentSizePct()));
+      if (pageY_ + lineH > params_.pageHeight - params_.marginBottom && (runCount_ > 0 || imageCount_ > 0)) {
+        emitPage();
+      }
+      advanceY(static_cast<int16_t>(carryBeforePx_));
+      carryBeforePx_ = 0;
+      t->cell = 0;
+      t->rowTopY = static_cast<int16_t>(pageY_);
+      t->rowTopPage = pageCount_;
+      t->rowMaxY = static_cast<int16_t>(pageY_);
+      t->rowMaxPage = pageCount_;
+      t->rowGap = 0;
+      return;
+    }
+    if (strcmp(local, "td") != 0 && strcmp(local, "th") != 0) return;
+    flushParagraph();
+    if (t->cell >= t->cols) {  // more cells than the pre-scan found: below the row
+      pageY_ = t->rowMaxY;
+      return;
+    }
+    const uint8_t c = t->cell;
+    const int32_t sizePx = sizePxForPct(currentSizePct());
+    const int32_t padL = decl.paddingLeftPct > 0 ? sizePx * decl.paddingLeftPct / 100 : 0;
+    const int32_t padR = decl.paddingRightPct > 0 ? sizePx * decl.paddingRightPct / 100 : 0;
+    if (!t->fixed) {
+      // Automatic table layout, column by column: a CSS % width (at least
+      // the longest word), else the max-content width when everything left
+      // fits, else the min-content width plus a share of the rest.
+      const TableInfo& info = *tableInfo_[tableDepth_ - 1];
+      const int16_t x = c == 0 ? 0 : static_cast<int16_t>(t->x[c - 1] + t->w[c - 1]);
+      const int32_t left = t->avail - x;
+      const int32_t pad = padL + padR;
+      int32_t sumMin = 0, sumMax = 0;
+      for (uint8_t k = c; k < t->cols; ++k) {
+        sumMin += minContentPx(info, k, sizePx) + pad;
+        sumMax += maxContentPx(info, k, sizePx) + pad;
+      }
+      const int32_t minW = minContentPx(info, c, sizePx) + pad;
+      const int32_t maxW = maxContentPx(info, c, sizePx) + pad;
+      int32_t w;
+      if (c + 1 == t->cols) {
+        w = left;
+      } else if (decl.widthPct > 0) {
+        w = t->avail * decl.widthPct / 100;
+        if (w < minW) w = minW;
+      } else if (sumMax <= left) {
+        w = maxW;
+      } else if (sumMin >= left) {
+        w = minW;
+      } else {
+        w = minW + static_cast<int32_t>(static_cast<int64_t>(left - sumMin) * (maxW - minW) /
+                                        (sumMax - sumMin > 0 ? sumMax - sumMin : 1));
+      }
+      const int32_t keep = (t->cols - c - 1) * 16;  // leave something for the other columns
+      if (w > left - keep) w = left - keep;
+      if (w < 8) w = 8;
+      t->x[c] = x;
+      t->w[c] = static_cast<int16_t>(w);
+    }
+    ElemState& s = stack_[stackTop_];
+    s.insetPx = static_cast<int16_t>(t->baseLeft + t->x[c] + padL);
+    s.rightInsetPx = static_cast<int16_t>(t->baseRight + (t->avail - t->x[c] - t->w[c]) + padR);
+    pageY_ = pageCount_ == t->rowTopPage ? t->rowTopY : params_.marginTop;
+    carryBeforePx_ = 0;
+    const int32_t padB = decl.paddingBottomPct > 0 ? sizePx * decl.paddingBottomPct / 100 : 0;
+    if (padB > t->rowGap) t->rowGap = static_cast<int16_t>(padB);
+  }
+
+  // Widths from the pre-scan, measured at the base size in the regular
+  // style; scaled to the cell's size, with 10 % for bold and small caps.
+  int32_t minContentPx(const TableInfo& info, uint8_t col, int32_t em) const {
+    return col < 8 ? static_cast<int32_t>(info.maxWord[col]) * em * 110 / (100 * params_.baseSizePx) : em;
+  }
+  int32_t maxContentPx(const TableInfo& info, uint8_t col, int32_t em) const {
+    const int32_t w = col < 8 ? static_cast<int32_t>(info.maxCell[col]) * em * 110 / (100 * params_.baseSizePx) : em;
+    const int32_t m = minContentPx(info, col, em);
+    return w > m ? w : m;
+  }
+
+  void tableEnd(const char* local) {
+    if (strcmp(local, "table") == 0) {
+      if (tableDepth_ > 0) --tableDepth_;
+      return;
+    }
+    TableState* t = activeTable();
+    if (t == nullptr) return;
+    if (strcmp(local, "td") == 0 || strcmp(local, "th") == 0) {
+      if (pageCount_ > t->rowMaxPage) {
+        t->rowMaxPage = pageCount_;
+        t->rowMaxY = static_cast<int16_t>(pageY_);
+      } else if (pageY_ > t->rowMaxY) {
+        t->rowMaxY = static_cast<int16_t>(pageY_);
+      }
+      carryBeforePx_ = 0;
+      if (t->cell < 255) ++t->cell;
+    } else if (strcmp(local, "tr") == 0) {
+      t->fixed = true;
+      pageY_ = t->rowMaxY;
+      carryBeforePx_ = t->rowGap;
+    }
+  }
+
   int32_t carryBeforePx_ = 0;  // margin passed on from empty containers
   // XOReader: the digits just appended (for fractions).
   uint8_t digitRun_[8] = {};
@@ -2212,6 +2622,19 @@ BookStatus ChapterLayoutSession::begin(BookSource& bookSource, const ZipCatalog*
   prescanImages(bookSource, zip, chapterSource, entry, chapterHref, scratch, prescanArena, &probed,
                 &probedCount);
 
+  // XOReader: table columns, only for chapters that have tables.
+  TableInfo* tableCols = nullptr;
+  uint16_t tableCount = 0;
+  if (entryContains(chapterSource, entry, prescanArena, "<table")) {
+    constexpr uint16_t kMaxTables = 64;
+    tableCols = scratch.allocArray<TableInfo>(kMaxTables);
+    if (tableCols != nullptr) {
+      TableCollector collector(tableCols, kMaxTables, params.font, params.baseSizePx);
+      XmlSax::parseEntry(chapterSource, entry, prescanArena, collector, /*filterHtmlEntities=*/true);
+      tableCount = collector.count();
+    }
+  }
+
   auto* counting =
       static_cast<CountingSink*>(scratch.alloc(sizeof(CountingSink), alignof(CountingSink)));
   auto* engine =
@@ -2222,6 +2645,7 @@ BookStatus ChapterLayoutSession::begin(BookSource& bookSource, const ZipCatalog*
                                      probed, probedCount, &parseArena);
   countingSink_ = counting;
   engine_ = engine;
+  engine->setTableColumns(tableCols, tableCount);
   if (!engine->init()) {
     state_ = State::Failed;
     return BookStatus::OutOfMemory;

@@ -212,6 +212,17 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
     }
   } else if (propIs("padding-right")) {
     if (lengthToPct(value, valueLen, &pct)) decl->paddingRightPct = clampPct(pct, 0, 1000);
+  } else if (propIs("padding-bottom")) {
+    if (lengthToPct(value, valueLen, &pct)) decl->paddingBottomPct = clampPct(pct, 0, 1000);
+  } else if (propIs("list-style-type") || propIs("list-style")) {
+    // XOReader: list markers.
+    static const char* const kTypes[] = {"none", "disc", "circle", "square", "decimal", "lower-roman",
+                                         "upper-roman", "lower-alpha", "upper-alpha"};
+    for (int8_t k = 0; k < 9; ++k) {
+      if (containsWord(value, valueLen, kTypes[k])) decl->listStyle = k;
+    }
+    if (containsWord(value, valueLen, "lower-latin")) decl->listStyle = 7;
+    if (containsWord(value, valueLen, "upper-latin")) decl->listStyle = 8;
   } else if (propIs("max-width")) {
     if (valueLen > 1 && value[valueLen - 1] == '%' && lengthToPct(value, valueLen, &pct) && pct > 0) {
       decl->maxWidthPct = static_cast<int8_t>(pct > 100 ? 100 : pct);
@@ -253,6 +264,7 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
     } else {
       if (hasLeft) decl->paddingLeftPct = clampPct(left, 0, 1000);
       if (hasRight) decl->paddingRightPct = clampPct(right, 0, 1000);
+      if (hasBottom) decl->paddingBottomPct = clampPct(bottom, 0, 1000);
     }
   } else if (propIs("display")) {
     if (valueIs("none")) {
@@ -538,6 +550,8 @@ void CssDecl::applyOver(const CssDecl& over) {
   if (over.marginRightAuto >= 0) marginRightAuto = over.marginRightAuto;
   if (over.maxWidthPct >= 0) maxWidthPct = over.maxWidthPct;
   if (over.marginTopWidthPct >= 0) marginTopWidthPct = over.marginTopWidthPct;
+  if (over.paddingBottomPct >= 0) paddingBottomPct = over.paddingBottomPct;
+  if (over.listStyle >= 0) listStyle = over.listStyle;
   if (over.displayNone >= 0) displayNone = over.displayNone;
   if (over.displayBlock >= 0) displayBlock = over.displayBlock;
   if (over.underline >= 0) underline = over.underline;
@@ -802,6 +816,8 @@ const char* builtInStylesheet() {
          "h4,h5,h6{font-size:1.15em;font-weight:bold;margin-top:.7em;margin-bottom:.35em}"
          "blockquote{margin-top:.4em;margin-bottom:.4em;margin-left:2em}"
          "li{margin-top:.1em;margin-bottom:.1em;margin-left:1.5em}"
+         "ul{list-style-type:disc}ol{list-style-type:decimal}"
+         "ul ul{list-style-type:circle}ul ul ul{list-style-type:square}"
          "p,div{margin-bottom:.4em}"
          "b,strong{font-weight:bold}"
          "i,em,cite,var,dfn{font-style:italic}"

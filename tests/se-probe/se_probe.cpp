@@ -273,6 +273,15 @@ int main(int argc, char** argv) {
                          r.raw.find("\xEE\xAC\x81") != std::string::npos;
         return std::make_pair(osf, std::string(osf ? "old-style figures" : "lining figures"));
       });
+  add("list-marker", "ol { list-style-type: decimal }", "numbered items", find(runs, "Mikeword"), [&](const Run& r) {
+    const bool numbered = r.text.compare(0, 2, "2.") == 0;
+    return std::make_pair(numbered, std::string(numbered ? "\"2.\" before the item" : "no number: " + r.text.substr(0, 12)));
+  });
+  add("table-columns", "<td> cells side by side", "one row", find(runs, "Oscarword"), [&](const Run& r) {
+    const Run* left = find(runs, "Novemberword");
+    const bool ok = left != nullptr && left->baseline == r.baseline && left->x < r.x;
+    return std::make_pair(ok, std::string(ok ? "second cell beside the first" : "cells stack"));
+  });
   add("i-em-upright", "i > em { font-style: normal }", "upright", find(runs, "Nestedword"), [&](const Run& r) {
     return std::make_pair((r.flags & StyleItalic) == 0, (r.flags & StyleItalic) ? "italic" : "upright");
   });

@@ -49,7 +49,7 @@ Notes:
 
 ## Results: 2026-12-20, 14 pt, aa4, hyphenation off
 
-Updated after the fixes for all small caps, `text-transform`, the superscript raise and size, old-style and fraction figures, right margins, centered blocks and chapter-start top margins (layout revision 1007).
+Updated after the fixes for all small caps, `text-transform`, the superscript raise and size, old-style and fraction figures, right margins, centered blocks, chapter-start top margins, list markers and table columns (layout revision 1011).
 
 Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or **Fail**.
 
@@ -80,15 +80,15 @@ Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or 
 | Poem | Block centered; hanging lines; `i1`, `i2` indents; blank line between stanzas | **Partial**: lines, indents and stanzas correct; the block is not centered (`display: table`) | **Fail** |
 | Song | Same as the poem | **Partial**: same as the poem | **Fail** |
 | Letter | Right dateline, no indent after salutation, right valediction, small-caps signature, left postscript | **Pass** | **Fail** |
-| Drama | Two columns; persona right-aligned in small caps; stage directions italic in parentheses | **Partial**: no table layout (cells stack); parentheses from `::before` and `::after` missing | **Partial**: cells stack, persona right-aligned |
-| Ordered and nested lists | Numbers and bullets, indents | **Partial**: indents correct; no numbers, no bullets | **Fail** |
-| Table | Three columns | **Fail**: cells stack, one per line | **Fail** |
+| Drama | Two columns; persona right-aligned in small caps; stage directions italic in parentheses | **Partial**: two columns, persona right-aligned in small caps, speech beside it, rows spaced; parentheses from `::before` and `::after` missing | **Partial**: cells stack, persona right-aligned |
+| Ordered and nested lists | Numbers and bullets, indents | **Pass**: numbers and bullets hang left of the text | **Fail** |
+| Table | Three columns | **Pass**: columns side by side, sized by their content (automatic table layout); no borders | **Fail** |
 | Definition list | Bold term, indented definition | **Pass** | **Partial**: terms only |
 | Nested blockquote, `cite` | Inner one more indented; citation italic, right, title upright | **Pass** | **Partial**: citation only |
 | PNG with transparency | Centered, transparent parts white | **Pass** | **Pass** |
 | JPEG | Centered, as wide as the text | **Partial**: shown, but posterized to 4 gray levels with no dithering | **Partial**: same |
 | `figcaption` | Centered italic | **Pass** | **Pass** |
-| Endnotes | Numbered list; back link ↩ | **Partial**: text shows; no number; ↩ glyph missing | **Fail** |
+| Endnotes | Numbered list; back link ↩ | **Partial**: numbered; ↩ glyph missing | **Fail** |
 | Colophon, Uncopyright | Centered colophon with small caps names; italic Uncopyright verse | **Pass** (the rules between colophon paragraphs from `p + p::before` are missing) | **Fail** |
 
 ### Scripts and font features
@@ -143,12 +143,12 @@ Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or 
 
 | Finding | Effect | Where to look |
 |---|---|---|
+| Fixed: list markers and table columns | Lists get hanging markers from `list-style-type`. A pre-pass over chapters with `<table` measures each column (widest word and widest cell, with the font, small caps included). Cells then sit side by side, sized as a browser's automatic table layout does; a cell that runs past the page continues on the next page in its column. No borders, `colspan` or `rowspan`. | `listStart`, `tableStart`, `TableCollector` in `ChapterLayout.cpp` |
 | Fixed: right margins, centered blocks, top margins | The engine had only a left inset. It now has a right inset, centers blocks with a % `width` or `max-width` and auto side margins (`display: inline-block` counts as a block), keeps the CSS top margin of the first block of a chapter file, and reads a % `margin-top` as a share of the text width. | `pushState` and `latchParagraph` in `ChapterLayout.cpp` |
 | Fixed: old-style figures and fractions | The `.cpfont` build leaves out glyphs without a codepoint. `scripts/figure_blocks.py` adds Bitter's `onum`, `numr` and `dnom` digits at U+EB00–U+EB29. The engine reads `font-variant-numeric`, and maps digits around U+2044 to numerators and denominators. | `text/FigureBlock.h`, `scripts/figure_blocks.py` |
 | Fixed: all small caps and `sup` | `se build` writes `all-small-caps` as `small-caps` + `text-transform: lowercase`. The engine now reads `text-transform`. The superscript raise is now a third of the paragraph size, not of the superscript size. | `text/CaseMap.h`, `ChapterLayout.cpp` |
 | Baseline hides almost all text | The SDK matcher uses only the last part of a selector, so `se.css`'s title-page rule (`... p { position: absolute; left: -999em }`) hides every `p` | SDK FreeInkBook (the reason for ADR 0003) |
 | Book `!important` not applied to `text-align` | A book cannot force alignment | Cascade in `Css.cpp` |
-| No list markers, no table layout | Lists lose numbers; tables and SE drama stack cells | Layout |
 | Zero-width space drawn as a space | Gaps in words | `onText` (U+200B) |
 | Missing fallback glyphs | Polytonic Greek, Hebrew, Arabic, CJK, ↩, №, emoji | `scripts/build-cpfonts.sh` uses a reduced fallback set |
 | No ff, ffi, ffl ligatures | "office" shows f + ﬁ | `.cpfont` ligature pairs from the font pipeline |
