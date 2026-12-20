@@ -156,23 +156,32 @@ bool step(int dir);
 bool prepared = false;
 size_t prepChapter = 0;
 uint32_t prepPage = 0;
+bool prepDrawn = false;  // the frame buffer already holds the prepared page's B/W pass
+BookStatus prepStatus = BookStatus::Ok;
 
 void showPage(uint32_t pressedAt = 0) {
   uint8_t* fb = display.getFrameBuffer();
   FrameTarget target{fb, 800, 480, 100, FrameFormat::X4Bw, FrameRotation::Portrait};
   const uint32_t t0 = millis();
-  memset(fb, 0xFF, 48000);
   const bool wasPrepared = prepared && prepChapter == chapter && prepPage == page;
-  if (!wasPrepared) {
-    if (prepared) reader->endPage();
-    if (!reader->beginPage(chapter, page)) {
-      prepared = false;
-      message("cannot open the page");
-      return;
+  BookStatus st = BookStatus::Ok;
+  if (wasPrepared && prepDrawn) {
+    st = prepStatus;  // the B/W pass is already in the frame buffer
+  } else {
+    if (!wasPrepared) {
+      if (prepared) reader->endPage();
+      if (!reader->beginPage(chapter, page)) {
+        prepared = false;
+        prepDrawn = false;
+        message("cannot open the page");
+        return;
+      }
     }
+    memset(fb, 0xFF, 48000);
+    st = reader->drawOpenPage(target);
   }
   prepared = false;
-  const BookStatus st = reader->drawOpenPage(target);
+  prepDrawn = false;
   const uint32_t t1 = millis();
   if (pagesShown % 10 == 0) {
     display.displayBuffer(EInkDisplay::HALF_REFRESH);
@@ -239,6 +248,13 @@ void prepareNext() {
     prepared = true;
     prepChapter = c;
     prepPage = p;
+    // Draw its B/W pass now: the frame buffer is free while the device waits
+    // (the panel keeps the shown page in its own RAM).
+    uint8_t* fb = display.getFrameBuffer();
+    FrameTarget target{fb, 800, 480, 100, FrameFormat::X4Bw, FrameRotation::Portrait};
+    memset(fb, 0xFF, 48000);
+    prepStatus = reader->drawOpenPage(target);
+    prepDrawn = true;
     Serial.printf("[PREP] ch %u p %u ready in %u ms\n", static_cast<unsigned>(c), static_cast<unsigned>(p + 1),
                   static_cast<unsigned>(millis() - t0));
   }
