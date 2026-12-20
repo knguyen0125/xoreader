@@ -178,9 +178,9 @@ int main(int argc, char** argv) {
   add("subtitle-small-caps", "hgroup { font-variant: small-caps }", "small caps", subtitle, [&](const Run&) {
     return std::make_pair(false, std::string("no small-caps support in the engine"));
   });
-  add("b-regular-weight", "b { font-weight: normal }", "regular weight", find(runs, "Charlieword"),
+  add("b-regular-weight", "b { font-weight: normal }", "regular weight", find(runs, "Char"),
       [&](const Run& r) { return std::make_pair((r.flags & StyleBold) == 0, (r.flags & StyleBold) ? "bold" : "regular"); });
-  add("b-small-caps", "b { font-variant: small-caps }", "small caps", find(runs, "Charlieword"), [&](const Run&) {
+  add("b-small-caps", "b { font-variant: small-caps }", "small caps", find(runs, "Char"), [&](const Run&) {
     return std::make_pair(false, std::string("no small-caps support in the engine"));
   });
   add("i-italic", "<i> (italic by default)", "italic", find(runs, "Italic"), [&](const Run& r) {
@@ -195,7 +195,15 @@ int main(int argc, char** argv) {
   add("verse-no-blank-line", "span + br { display: none }", "line two follows line one directly", echo1,
       [&](const Run& r) {
         if (echo2 == nullptr || lineStep == 0) return std::make_pair(false, std::string("line two not found"));
-        const int gap = echo2->baseline - r.baseline;
+        // The line just above verse line two (line one may wrap onto several lines).
+        int prev = r.baseline;
+        for (const auto& o : runs) {
+          if (o.chapter == echo2->chapter && o.page == echo2->page && o.baseline < echo2->baseline &&
+              o.baseline > prev) {
+            prev = o.baseline;
+          }
+        }
+        const int gap = echo2->baseline - prev;
         return std::make_pair(gap > 0 && gap <= lineStep * 1.3, fmt("gap %.0f px (body line %.0f px)", gap, lineStep));
       });
   add("verse-hanging-indent", "p > span { padding-left: 1em; text-indent: -1em }",

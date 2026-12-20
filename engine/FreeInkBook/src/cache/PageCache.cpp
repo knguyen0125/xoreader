@@ -64,7 +64,8 @@ static BookStatus decodePageBlob(const uint8_t* blob, uint32_t blobLen, uint32_t
 // Bump when layout BEHAVIOR changes without a format change (ligatures,
 // breaking rules, spacing math) — stale caches would otherwise render with
 // mismatched widths after a firmware update.
-constexpr uint32_t kLayoutRevision = 10;  // 10: FtFont::ligature() now folds ff/fi/fl/ffi/ffl via GSUB
+// XOReader: 1000+ marks the XOReader engine; bump on every layout behavior change.
+constexpr uint32_t kLayoutRevision = 1001;  // 1001: XOReader CSS cascade, insets, rules, margin carry
                                           // (previously always 0, unlike TtfFont's own check)
                                           // (9: uniform per-paragraph line grid (CrossPoint parity),
                                           //  8: inline CSS sizes/margins + line box sizing,
@@ -90,6 +91,7 @@ uint32_t layoutGenerationHash(const LayoutParams& params, uint32_t fontFingerpri
   hash = hashMix(hash, params.focusReading ? 1u : 0u);
   hash = hashMix(hash, static_cast<uint32_t>(params.orphanLines) << 8 | params.widowLines);
   hash = hashMix(hash, params.stylesheet != nullptr ? params.stylesheet->contentHash : 0);
+  hash = hashMix(hash, params.userStylesheet != nullptr ? params.userStylesheet->contentHash : 0);
   hash = hashMix(hash, params.hyphenator != nullptr && params.hyphenator->ready() ? 1u : 0u);
   for (const char* p = params.language; p != nullptr && *p != '\0'; ++p) {
     hash = hashMix(hash, static_cast<uint8_t>(*p));

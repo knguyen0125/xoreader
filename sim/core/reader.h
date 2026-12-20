@@ -63,7 +63,7 @@ struct ArenaBudget {
   size_t book = 256 * 1024;     // container, OPF, TOC: retained while the book is open
   size_t layout = 192 * 1024;   // one chapter layout
   size_t render = 128 * 1024;   // one page read + images
-  size_t sheet = 64 * 1024;     // book stylesheet
+  size_t sheet = 128 * 1024;    // book stylesheet (XOReader rules and compound selectors)
   size_t glyph = 64 * 1024;     // glyph cache for each font face
 };
 

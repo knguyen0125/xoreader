@@ -1127,11 +1127,10 @@ BookStatus BookCatalog::build(BookSource& source, CacheStorage& cache, Arena& sc
         parse.release(innerMark);
       }
       const CssStylesheet sheet = cssBuilder.finish();
-      cssRuleCount = sheet.ruleCount;
+      // XOReader: rules reference a compound array, so the flat rule array
+      // is not stored. Callers build the stylesheet when they open the book.
+      cssRuleCount = 0;
       cssContentHash = sheet.contentHash;
-      if (sheet.ruleCount > 0) {
-        writer.write(sheet.rules, static_cast<uint32_t>(sheet.ruleCount) * sizeof(CssRule));
-      }
     }
     scratch.release(marked);
   }

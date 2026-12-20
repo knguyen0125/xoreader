@@ -1,4 +1,5 @@
-// FreeInkBook — tolerant CSS subset parser and cascade.
+// FreeInkBook CSS, XOReader version: tolerant parser, selectors with
+// combinators, and a cascade with origins. See css/Css.h.
 
 #include "css/Css.h"
 
@@ -10,17 +11,20 @@ namespace book {
 namespace {
 
 constexpr uint32_t kMaxSheetBytes = 64 * 1024;
-
-uint32_t fnv1a(const char* s, uint32_t len) {
-  uint32_t hash = 2166136261u;
-  for (uint32_t i = 0; i < len; ++i) {
-    hash ^= static_cast<uint8_t>(s[i]);
-    hash *= 16777619u;
-  }
-  return hash;
-}
+constexpr uint16_t kMaxMatches = 96;
 
 bool isSpace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'; }
+
+char lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
+
+uint32_t hashLower(const char* s, uint32_t len) {
+  uint32_t hash = 2166136261u;
+  for (uint32_t i = 0; i < len; ++i) {
+    hash ^= static_cast<uint8_t>(lower(s[i]));
+    hash *= 16777619u;
+  }
+  return hash == 0 ? 1 : hash;
+}
 
 struct Cursor {
   const char* p;
@@ -42,10 +46,9 @@ struct Cursor {
   }
 };
 
-// Parses "<number><unit>" into % of em. Returns -1 if unusable.
-int32_t lengthToPct(const char* v, uint32_t len, bool* rootRelativeOut = nullptr) {
+// Parses "<number><unit>" into % of em. Returns false if unusable.
+bool lengthToPct(const char* v, uint32_t len, int32_t* out, bool* rootRelativeOut = nullptr) {
   if (rootRelativeOut != nullptr) *rootRelativeOut = false;
-  // number
   uint32_t i = 0;
   bool neg = false;
   if (i < len && (v[i] == '-' || v[i] == '+')) {
@@ -58,6 +61,7 @@ int32_t lengthToPct(const char* v, uint32_t len, bool* rootRelativeOut = nullptr
   bool any = false;
   while (i < len && v[i] >= '0' && v[i] <= '9') {
     whole = whole * 10 + (v[i] - '0');
+    if (whole > 100000) whole = 100000;
     ++i;
     any = true;
   }
@@ -69,14 +73,14 @@ int32_t lengthToPct(const char* v, uint32_t len, bool* rootRelativeOut = nullptr
       ++i;
       any = true;
     }
-    while (i < len && v[i] >= '0' && v[i] <= '9') ++i;  // digits past 1/1000 are dropped
+    while (i < len && v[i] >= '0' && v[i] <= '9') ++i;
   }
-  if (!any) return -1;
+  if (!any) return false;
   const char* unit = v + i;
   const uint32_t unitLen = len - i;
   int32_t pct;
   if (unitLen == 0 && whole == 0 && frac == 0) {
-    pct = 0;  // bare 0
+    pct = 0;
   } else if (unitLen == 2 && strncmp(unit, "em", 2) == 0) {
     pct = whole * 100 + frac * 100 / fracDiv;
   } else if (unitLen == 3 && strncmp(unit, "rem", 3) == 0) {
@@ -88,16 +92,49 @@ int32_t lengthToPct(const char* v, uint32_t len, bool* rootRelativeOut = nullptr
     pct = (whole * 100 + frac * 100 / fracDiv) / 16;  // 16 px nominal em
   } else if (unitLen == 2 && strncmp(unit, "pt", 2) == 0) {
     pct = (whole * 100 + frac * 100 / fracDiv) / 12;  // 12 pt nominal em
+  } else if (unitLen == 2 && strncmp(unit, "vh", 2) == 0) {
+    pct = whole * 50;  // about 1 % of a page height in em; used only for spacing
   } else {
-    return -1;
+    return false;
   }
-  if (neg) pct = 0;  // negative indents/margins degrade to 0
-  return pct;
+  *out = neg ? -pct : pct;
+  return true;
+}
+
+int16_t clampPct(int32_t v, int32_t lo, int32_t hi) {
+  return static_cast<int16_t>(v < lo ? lo : (v > hi ? hi : v));
+}
+
+// Splits a shorthand value into up to 4 parts.
+uint32_t splitParts(const char* value, uint32_t valueLen, const char* parts[4], uint32_t lens[4]) {
+  uint32_t count = 0;
+  uint32_t i = 0;
+  while (i < valueLen && count < 4) {
+    while (i < valueLen && isSpace(value[i])) ++i;
+    const uint32_t start = i;
+    while (i < valueLen && !isSpace(value[i])) ++i;
+    if (i > start) {
+      parts[count] = value + start;
+      lens[count] = i - start;
+      ++count;
+    }
+  }
+  return count;
+}
+
+bool containsWord(const char* value, uint32_t len, const char* word) {
+  const uint32_t wl = static_cast<uint32_t>(strlen(word));
+  for (uint32_t i = 0; i + wl <= len; ++i) {
+    if (strncmp(value + i, word, wl) == 0 && (i == 0 || isSpace(value[i - 1])) &&
+        (i + wl == len || isSpace(value[i + wl]))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const char* value,
                       uint32_t valueLen) {
-  // Trim value.
   while (valueLen > 0 && isSpace(value[0])) {
     ++value;
     --valueLen;
@@ -112,6 +149,7 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
     return valueLen == strlen(name) && strncmp(value, name, valueLen) == 0;
   };
 
+  int32_t pct = 0;
   if (propIs("font-size")) {
     if (valueIs("xx-small")) decl->sizePct = 58;
     else if (valueIs("x-small")) decl->sizePct = 69;
@@ -122,8 +160,7 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
     else if (valueIs("xx-large")) decl->sizePct = 200;
     else {
       bool rootRelative = false;
-      const int32_t pct = lengthToPct(value, valueLen, &rootRelative);
-      if (pct > 0) {
+      if (lengthToPct(value, valueLen, &pct, &rootRelative) && pct > 0) {
         decl->sizePct = static_cast<uint16_t>(pct > 400 ? 400 : pct);
         decl->sizeRootRelative = rootRelative;
       }
@@ -135,66 +172,83 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
   } else if (propIs("font-style")) {
     if (valueIs("italic") || valueIs("oblique")) decl->styleItalic = 1;
     else if (valueIs("normal")) decl->styleItalic = 0;
+  } else if (propIs("font-variant") || propIs("font-variant-caps")) {
+    if (containsWord(value, valueLen, "all-small-caps")) decl->smallCaps = 2;
+    else if (containsWord(value, valueLen, "small-caps")) decl->smallCaps = 1;
+    else if (valueIs("normal")) decl->smallCaps = 0;
   } else if (propIs("text-align")) {
     if (valueIs("left") || valueIs("start")) decl->align = TextAlign::Left;
     else if (valueIs("right") || valueIs("end")) decl->align = TextAlign::Right;
     else if (valueIs("center")) decl->align = TextAlign::Center;
     else if (valueIs("justify")) decl->align = TextAlign::Justify;
   } else if (propIs("text-indent")) {
-    const int32_t pct = lengthToPct(value, valueLen);
-    if (pct >= 0) decl->textIndentPct = static_cast<int16_t>(pct > 1000 ? 1000 : pct);
-  } else if (propIs("margin-left")) {
-    const int32_t pct = lengthToPct(value, valueLen);
-    if (pct >= 0) decl->marginLeftPct = static_cast<int16_t>(pct > 1000 ? 1000 : pct);
-  } else if (propIs("margin-top")) {
-    const int32_t pct = lengthToPct(value, valueLen);
-    if (pct >= 0) decl->marginTopPct = static_cast<int16_t>(pct > 1000 ? 1000 : pct);
-  } else if (propIs("margin-bottom")) {
-    const int32_t pct = lengthToPct(value, valueLen);
-    if (pct >= 0) decl->marginBottomPct = static_cast<int16_t>(pct > 1000 ? 1000 : pct);
-  } else if (propIs("margin")) {
-    // Shorthand: top [right [bottom [left]]] — we take top and bottom.
-    const char* parts[4] = {nullptr, nullptr, nullptr, nullptr};
-    uint32_t partLens[4] = {0, 0, 0, 0};
-    uint32_t count = 0;
-    uint32_t i = 0;
-    while (i < valueLen && count < 4) {
-      while (i < valueLen && isSpace(value[i])) ++i;
-      const uint32_t start = i;
-      while (i < valueLen && !isSpace(value[i])) ++i;
-      if (i > start) {
-        parts[count] = value + start;
-        partLens[count] = i - start;
-        ++count;
-      }
+    if (lengthToPct(value, valueLen, &pct)) {
+      decl->textIndentPct = clampPct(pct, -1000, 1000);
+      decl->textIndentSet = true;
     }
-    if (count > 0) {
-      const int32_t top = lengthToPct(parts[0], partLens[0]);
-      const uint32_t bottomIdx = count >= 3 ? 2 : 0;
-      const int32_t bottom = lengthToPct(parts[bottomIdx], partLens[bottomIdx]);
-      const uint32_t leftIdx = count >= 4 ? 3 : (count >= 2 ? 1 : 0);
-      const int32_t left = lengthToPct(parts[leftIdx], partLens[leftIdx]);
-      if (top >= 0) decl->marginTopPct = static_cast<int16_t>(top > 1000 ? 1000 : top);
-      if (bottom >= 0) decl->marginBottomPct = static_cast<int16_t>(bottom > 1000 ? 1000 : bottom);
-      if (left >= 0) decl->marginLeftPct = static_cast<int16_t>(left > 1000 ? 1000 : left);
+  } else if (propIs("margin-left")) {
+    if (lengthToPct(value, valueLen, &pct)) decl->marginLeftPct = clampPct(pct, 0, 1000);
+  } else if (propIs("margin-top")) {
+    if (lengthToPct(value, valueLen, &pct)) decl->marginTopPct = clampPct(pct, 0, 1000);
+  } else if (propIs("margin-bottom")) {
+    if (lengthToPct(value, valueLen, &pct)) decl->marginBottomPct = clampPct(pct, 0, 1000);
+  } else if (propIs("padding-left")) {
+    if (lengthToPct(value, valueLen, &pct)) decl->paddingLeftPct = clampPct(pct, 0, 1000);
+  } else if (propIs("margin") || propIs("padding")) {
+    const char* parts[4] = {nullptr, nullptr, nullptr, nullptr};
+    uint32_t lens[4] = {0, 0, 0, 0};
+    const uint32_t count = splitParts(value, valueLen, parts, lens);
+    if (count == 0) return;
+    const uint32_t bottomIdx = count >= 3 ? 2 : 0;
+    const uint32_t leftIdx = count >= 4 ? 3 : (count >= 2 ? 1 : 0);
+    int32_t top = 0, bottom = 0, left = 0;
+    const bool hasTop = lengthToPct(parts[0], lens[0], &top);
+    const bool hasBottom = lengthToPct(parts[bottomIdx], lens[bottomIdx], &bottom);
+    const bool hasLeft = lengthToPct(parts[leftIdx], lens[leftIdx], &left);
+    if (propIs("margin")) {
+      if (hasTop) decl->marginTopPct = clampPct(top, 0, 1000);
+      if (hasBottom) decl->marginBottomPct = clampPct(bottom, 0, 1000);
+      if (hasLeft) decl->marginLeftPct = clampPct(left, 0, 1000);
+    } else if (hasLeft) {
+      decl->paddingLeftPct = clampPct(left, 0, 1000);
     }
   } else if (propIs("display")) {
-    if (valueIs("none")) decl->displayNone = 1;
+    if (valueIs("none")) {
+      decl->displayNone = 1;
+    } else {
+      decl->displayNone = 0;
+      if (valueIs("block") || valueIs("list-item") || valueIs("flex") || valueIs("inline-block") ||
+          valueIs("table") || valueIs("flow-root")) {
+        decl->displayBlock = 1;
+      } else if (valueIs("inline")) {
+        decl->displayBlock = 0;
+      }
+    }
   } else if (propIs("text-decoration") || propIs("text-decoration-line")) {
-    if (valueIs("underline")) decl->underline = 1;
+    if (containsWord(value, valueLen, "underline")) decl->underline = 1;
     else if (valueIs("none")) decl->underline = 0;
   } else if (propIs("vertical-align")) {
     if (valueIs("super")) decl->vertAlign = 1;
     else if (valueIs("sub")) decl->vertAlign = 2;
     else if (valueIs("baseline")) decl->vertAlign = 0;
+  } else if (propIs("position")) {
+    decl->positionAbsolute = (valueIs("absolute") || valueIs("fixed")) ? 1 : 0;
+  } else if (propIs("left") || propIs("top") || propIs("right")) {
+    // Text moved far off the page is a way to hide it (SE title pages).
+    if (lengthToPct(value, valueLen, &pct) && pct <= -5000) decl->offscreen = 1;
+  } else if (propIs("width")) {
+    if (valueLen > 1 && value[valueLen - 1] == '%' && lengthToPct(value, valueLen, &pct) && pct > 0) {
+      decl->widthPct = static_cast<int8_t>(pct > 100 ? 100 : pct);
+    }
   }
 }
 
-// Parses the inside of a declaration block into `decl`.
-void parseDeclarations(const char* text, uint32_t len, CssDecl* decl) {
+// Parses the inside of a declaration block. Declarations marked !important
+// go to `important`, the others to `normal`.
+bool parseDeclarations(const char* text, uint32_t len, CssDecl* normal, CssDecl* important) {
+  bool anyImportant = false;
   uint32_t i = 0;
   while (i < len) {
-    // property
     while (i < len && (isSpace(text[i]) || text[i] == ';')) ++i;
     const uint32_t propStart = i;
     while (i < len && text[i] != ':' && text[i] != ';' && text[i] != '}') ++i;
@@ -204,36 +258,221 @@ void parseDeclarations(const char* text, uint32_t len, CssDecl* decl) {
     }
     uint32_t propEnd = i;
     while (propEnd > propStart && isSpace(text[propEnd - 1])) --propEnd;
-    ++i;  // ':'
+    ++i;
     const uint32_t valueStart = i;
     while (i < len && text[i] != ';') ++i;
-    applyDeclaration(decl, text + propStart, propEnd - propStart, text + valueStart,
-                     i - valueStart);
+    uint32_t valueEnd = i;
+    while (valueEnd > valueStart && isSpace(text[valueEnd - 1])) --valueEnd;
+    CssDecl* target = normal;
+    static const char kImportant[] = "!important";
+    const uint32_t kl = sizeof(kImportant) - 1;
+    if (valueEnd - valueStart >= kl && strncmp(text + valueEnd - kl, kImportant, kl) == 0) {
+      valueEnd -= kl;
+      if (important != nullptr) {
+        target = important;
+        anyImportant = true;
+      }
+    }
+    applyDeclaration(target, text + propStart, propEnd - propStart, text + valueStart, valueEnd - valueStart);
   }
+  return anyImportant;
 }
 
-// Parses one simple selector token ("p", ".note", "p.note"). Returns false
-// if it uses anything unsupported (#id, :pseudo, [attr], *…).
-bool parseSimpleSelector(const char* sel, uint32_t len, uint32_t* elemHash,
-                         uint32_t* classHash) {
-  *elemHash = 0;
-  *classHash = 0;
-  if (len == 1 && sel[0] == '*') return true;
-  uint32_t i = 0;
-  const uint32_t elemStart = i;
-  while (i < len && sel[i] != '.' && sel[i] != '#' && sel[i] != ':' && sel[i] != '[') ++i;
-  if (i > elemStart) *elemHash = fnv1a(sel + elemStart, i - elemStart);
-  if (i < len && sel[i] == '.') {
-    ++i;
-    const uint32_t clsStart = i;
-    while (i < len && sel[i] != '.' && sel[i] != '#' && sel[i] != ':' && sel[i] != '[') ++i;
-    if (i == clsStart) return false;
-    *classHash = fnv1a(sel + clsStart, i - clsStart);
+bool isNameChar(char c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' ||
+         c == '_' || static_cast<uint8_t>(c) >= 0x80 || c == '\\';
+}
+
+// Parses one compound selector at `p`. Returns false if it uses a feature
+// that is not supported. `specificity` accumulates.
+bool parseCompound(const char*& p, const char* end, CssCompound* c, uint32_t* specificity) {
+  memset(c, 0, sizeof(*c));
+  bool any = false;
+  uint8_t classCount = 0;
+  if (p < end && *p == '*') {
+    ++p;
+    any = true;
+  } else if (p < end && isNameChar(*p)) {
+    const char* s = p;
+    while (p < end && isNameChar(*p)) ++p;
+    // A namespace prefix "ns|tag" keeps the local name.
+    if (p < end && *p == '|' && p + 1 < end && p[1] != '=') {
+      ++p;
+      s = p;
+      while (p < end && isNameChar(*p)) ++p;
+    }
+    c->tag = hashLower(s, static_cast<uint32_t>(p - s));
+    *specificity += 1;
+    any = true;
   }
-  return i == len;  // anything left over is unsupported
+  while (p < end) {
+    const char ch = *p;
+    if (ch == '.') {
+      ++p;
+      const char* s = p;
+      while (p < end && isNameChar(*p)) ++p;
+      if (p == s || classCount >= 3) return false;
+      c->classes[classCount++] = cssHash(s, static_cast<uint32_t>(p - s));
+      *specificity += 1u << 8;
+    } else if (ch == '#') {
+      ++p;
+      const char* s = p;
+      while (p < end && isNameChar(*p)) ++p;
+      if (p == s) return false;
+      c->id = cssHash(s, static_cast<uint32_t>(p - s));
+      *specificity += 1u << 16;
+    } else if (ch == '[') {
+      if (c->attrOp != CssAttrOp::None) return false;  // one attribute test per compound
+      ++p;
+      while (p < end && isSpace(*p)) ++p;
+      const char* s = p;
+      while (p < end && (isNameChar(*p) || *p == '|' || *p == ':') && !(*p == '|' && p + 1 < end && p[1] == '=')) {
+        ++p;
+      }
+      // Local name: after a namespace prefix "epub|type".
+      const char* local = s;
+      for (const char* q = s; q < p; ++q) {
+        if (*q == '|' || *q == ':') local = q + 1;
+      }
+      if (p == local) return false;
+      c->attrName = hashLower(local, static_cast<uint32_t>(p - local));
+      while (p < end && isSpace(*p)) ++p;
+      if (p < end && *p == ']') {
+        c->attrOp = CssAttrOp::Exists;
+      } else {
+        if (p < end && *p == '=') {
+          c->attrOp = CssAttrOp::Equals;
+          ++p;
+        } else if (p + 1 < end && p[1] == '=' && (*p == '~' || *p == '|')) {
+          c->attrOp = *p == '~' ? CssAttrOp::Includes : CssAttrOp::DashMatch;
+          p += 2;
+        } else {
+          return false;  // ^= $= *= are not supported
+        }
+        while (p < end && isSpace(*p)) ++p;
+        const char* v = p;
+        if (p < end && (*p == '"' || *p == '\'')) {
+          const char q = *p++;
+          v = p;
+          while (p < end && *p != q) ++p;
+          c->attrValue = cssHash(v, static_cast<uint32_t>(p - v));
+          if (p < end) ++p;
+        } else {
+          while (p < end && *p != ']' && !isSpace(*p)) ++p;
+          c->attrValue = cssHash(v, static_cast<uint32_t>(p - v));
+        }
+        while (p < end && isSpace(*p)) ++p;
+        if (p < end && *p != ']') return false;  // flags such as " i"
+      }
+      if (p >= end || *p != ']') return false;
+      ++p;
+      *specificity += 1u << 8;
+    } else if (ch == ':') {
+      if (p + 1 < end && p[1] == ':') return false;  // pseudo-elements
+      ++p;
+      const char* s = p;
+      while (p < end && isNameChar(*p)) ++p;
+      if (static_cast<uint32_t>(p - s) == 11 && strncmp(s, "first-child", 11) == 0) {
+        c->firstChild = 1;
+        *specificity += 1u << 8;
+      } else {
+        return false;
+      }
+    } else {
+      break;
+    }
+    any = true;
+  }
+  return any;
+}
+
+bool compoundMatches(const CssCompound& c, const CssElement& e) {
+  if (c.tag != 0 && c.tag != e.tag) return false;
+  if (c.id != 0 && c.id != e.id) return false;
+  if (c.firstChild && !e.firstChild) return false;
+  for (uint8_t k = 0; k < 3 && c.classes[k] != 0; ++k) {
+    bool found = false;
+    for (uint8_t j = 0; j < e.classCount; ++j) {
+      if (e.classes[j] == c.classes[k]) {
+        found = true;
+        break;
+      }
+    }
+    if (!found) return false;
+  }
+  if (c.attrOp != CssAttrOp::None) {
+    const CssElement::Attr* a = nullptr;
+    for (uint8_t j = 0; j < e.attrCount; ++j) {
+      if (e.attrs[j].name == c.attrName) a = &e.attrs[j];
+    }
+    if (a == nullptr) return false;
+    switch (c.attrOp) {
+      case CssAttrOp::Exists: break;
+      case CssAttrOp::Equals:
+        if (a->value != c.attrValue) return false;
+        break;
+      case CssAttrOp::Includes: {
+        bool found = false;
+        for (uint8_t t = 0; t < CssElement::kMaxTokens; ++t) found = found || a->tokens[t] == c.attrValue;
+        if (!found) return false;
+        break;
+      }
+      case CssAttrOp::DashMatch:
+        if (a->value != c.attrValue && a->dashPrefix != c.attrValue) return false;
+        break;
+      case CssAttrOp::None: break;
+    }
+  }
+  return true;
+}
+
+const CssElement& elementAt(const CssContext& ctx, uint8_t depth, int8_t sib) {
+  return sib < 0 ? ctx.path[depth] : ctx.siblings[depth * CssContext::kSiblingHistory + sib];
+}
+
+// Matches compounds[ci..] with compounds[ci] at element (depth, sib).
+bool matchFrom(const CssCompound* comps, uint8_t count, uint8_t ci, const CssContext& ctx, uint8_t depth,
+               int8_t sib) {
+  if (!compoundMatches(comps[ci], elementAt(ctx, depth, sib))) return false;
+  if (ci + 1 == count) return true;
+  const uint8_t next = static_cast<uint8_t>(ci + 1);
+  switch (comps[ci].combinator) {
+    case CssCombinator::Child:
+      return depth > 0 && matchFrom(comps, count, next, ctx, static_cast<uint8_t>(depth - 1), -1);
+    case CssCombinator::Descendant:
+      for (int d = depth - 1; d >= 0; --d) {
+        if (matchFrom(comps, count, next, ctx, static_cast<uint8_t>(d), -1)) return true;
+      }
+      return false;
+    case CssCombinator::Adjacent: {
+      const int8_t k = static_cast<int8_t>(sib + 1);
+      return ctx.siblings != nullptr && k < ctx.siblingCount[depth] &&
+             matchFrom(comps, count, next, ctx, depth, k);
+    }
+    case CssCombinator::Sibling:
+      if (ctx.siblings == nullptr) return false;
+      for (int8_t k = static_cast<int8_t>(sib + 1); k < ctx.siblingCount[depth]; ++k) {
+        if (matchFrom(comps, count, next, ctx, depth, k)) return true;
+      }
+      return false;
+    case CssCombinator::None:
+      return false;
+  }
+  return false;
 }
 
 }  // namespace
+
+uint32_t cssHashLower(const char* s, uint32_t len) { return hashLower(s, len); }
+
+uint32_t cssHash(const char* s, uint32_t len) {
+  uint32_t hash = 2166136261u;
+  for (uint32_t i = 0; i < len; ++i) {
+    hash ^= static_cast<uint8_t>(s[i]);
+    hash *= 16777619u;
+  }
+  return hash == 0 ? 1 : hash;
+}
 
 void CssDecl::applyOver(const CssDecl& over) {
   if (over.sizePct != 0) {
@@ -243,26 +482,41 @@ void CssDecl::applyOver(const CssDecl& over) {
   if (over.weightBold >= 0) weightBold = over.weightBold;
   if (over.styleItalic >= 0) styleItalic = over.styleItalic;
   if (over.align != TextAlign::Inherit) align = over.align;
-  if (over.textIndentPct >= 0) textIndentPct = over.textIndentPct;
+  if (over.textIndentSet) {
+    textIndentSet = true;
+    textIndentPct = over.textIndentPct;
+  }
   if (over.marginLeftPct >= 0) marginLeftPct = over.marginLeftPct;
   if (over.marginTopPct >= 0) marginTopPct = over.marginTopPct;
   if (over.marginBottomPct >= 0) marginBottomPct = over.marginBottomPct;
+  if (over.paddingLeftPct >= 0) paddingLeftPct = over.paddingLeftPct;
   if (over.displayNone >= 0) displayNone = over.displayNone;
+  if (over.displayBlock >= 0) displayBlock = over.displayBlock;
   if (over.underline >= 0) underline = over.underline;
   if (over.vertAlign >= 0) vertAlign = over.vertAlign;
+  if (over.smallCaps >= 0) smallCaps = over.smallCaps;
+  if (over.positionAbsolute >= 0) positionAbsolute = over.positionAbsolute;
+  if (over.offscreen >= 0) offscreen = over.offscreen;
+  if (over.widthPct >= 0) widthPct = over.widthPct;
 }
 
-bool CssStylesheetBuilder::begin(Arena& arena) {
+bool CssStylesheetBuilder::begin(Arena& arena, CssOrigin origin, uint16_t maxRules, uint16_t maxCompounds) {
   arena_ = &arena;
-  rules_ = arena.allocArray<CssRule>(kMaxRules);
+  origin_ = origin;
+  maxRules_ = maxRules;
+  maxCompounds_ = maxCompounds;
+  rules_ = arena.allocArray<CssRule>(maxRules);
+  compounds_ = arena.allocArray<CssCompound>(maxCompounds);
   ruleCount_ = 0;
+  compoundCount_ = 0;
   skippedSheets_ = 0;
+  skippedSelectors_ = 0;
   contentHash_ = 2166136261u;
-  return rules_ != nullptr;
+  return rules_ != nullptr && compounds_ != nullptr;
 }
 
 void CssStylesheetBuilder::addText(const char* css, uint32_t len) {
-  if (rules_ == nullptr) return;  // begin() failed — stay inert
+  if (rules_ == nullptr || compounds_ == nullptr) return;
   for (uint32_t i = 0; i < len; ++i) {
     contentHash_ ^= static_cast<uint8_t>(css[i]);
     contentHash_ *= 16777619u;
@@ -273,7 +527,8 @@ void CssStylesheetBuilder::addText(const char* css, uint32_t len) {
     cur.skipSpaceAndComments();
     if (cur.done()) return;
 
-    // Skip at-rules wholesale (@media blocks: skip the nested braces).
+    // At-rules are skipped (with their nested blocks): @media, @supports,
+    // @font-face, @namespace, @charset.
     if (cur.peek() == '@') {
       int depth = 0;
       bool sawBrace = false;
@@ -291,49 +546,95 @@ void CssStylesheetBuilder::addText(const char* css, uint32_t len) {
       continue;
     }
 
-    // Selector list up to '{'.
     const char* selStart = cur.p;
     while (!cur.done() && cur.peek() != '{') ++cur.p;
     if (cur.done()) return;
     const char* selEnd = cur.p;
-    ++cur.p;  // '{'
+    ++cur.p;
     const char* declStart = cur.p;
     while (!cur.done() && cur.peek() != '}') ++cur.p;
     const char* declEnd = cur.p;
-    if (!cur.done()) ++cur.p;  // '}'
+    if (!cur.done()) ++cur.p;
 
-    CssDecl decl;
-    parseDeclarations(declStart, static_cast<uint32_t>(declEnd - declStart), &decl);
+    CssDecl normal;
+    CssDecl important;
+    const bool hasImportant =
+        parseDeclarations(declStart, static_cast<uint32_t>(declEnd - declStart), &normal, &important);
 
-    // One rule per selector in the comma list; the rightmost simple selector
-    // of each descendant chain is what we match.
     const char* s = selStart;
     while (s < selEnd) {
-      const char* comma = static_cast<const char*>(memchr(s, ',', selEnd - s));
+      const char* comma = static_cast<const char*>(memchr(s, ',', static_cast<size_t>(selEnd - s)));
       const char* end = comma != nullptr ? comma : selEnd;
-      // Trim and take the last whitespace-separated token.
-      const char* tokEnd = end;
-      while (tokEnd > s && isSpace(tokEnd[-1])) --tokEnd;
-      const char* tokStart = tokEnd;
-      while (tokStart > s && !isSpace(tokStart[-1]) && tokStart[-1] != '>' &&
-             tokStart[-1] != '+' && tokStart[-1] != '~') {
-        --tokStart;
-      }
-      uint32_t elemHash = 0;
-      uint32_t classHash = 0;
-      if (tokEnd > tokStart &&
-          parseSimpleSelector(tokStart, static_cast<uint32_t>(tokEnd - tokStart), &elemHash,
-                              &classHash) &&
-          ruleCount_ < kMaxRules) {
-        rules_[ruleCount_++] = CssRule{elemHash, classHash, decl};
-      }
+      const char* p = s;  // this selector is [p, end)
       s = comma != nullptr ? comma + 1 : selEnd;
+      if (ruleCount_ >= maxRules_) {
+        ++skippedSelectors_;
+        continue;
+      }
+
+      // Parse left to right into a temporary list.
+      CssCompound parsed[8];
+      CssCombinator leftOf[8];  // combinator between parsed[i-1] and parsed[i]
+      uint8_t count = 0;
+      uint32_t specificity = 0;
+      bool ok = true;
+      CssCombinator pending = CssCombinator::None;
+      while (ok) {
+        bool sawSpace = false;
+        while (p < end && isSpace(*p)) {
+          ++p;
+          sawSpace = true;
+        }
+        if (p >= end) break;
+        if (*p == '>' || *p == '+' || *p == '~') {
+          if (count == 0) {
+            ok = false;
+            break;
+          }
+          pending = *p == '>' ? CssCombinator::Child : (*p == '+' ? CssCombinator::Adjacent : CssCombinator::Sibling);
+          ++p;
+          continue;
+        }
+        if (count > 0 && pending == CssCombinator::None) {
+          if (!sawSpace) {
+            ok = false;
+            break;
+          }
+          pending = CssCombinator::Descendant;
+        }
+        if (count >= 8 || !parseCompound(p, end, &parsed[count], &specificity)) {
+          ok = false;
+          break;
+        }
+        leftOf[count] = pending;
+        pending = CssCombinator::None;
+        ++count;
+      }
+      if (!ok || count == 0 || pending != CssCombinator::None || compoundCount_ + count > maxCompounds_) {
+        ++skippedSelectors_;
+        continue;
+      }
+      // Store right to left: compounds[0] is the subject.
+      const uint16_t first = compoundCount_;
+      for (uint8_t i = 0; i < count; ++i) {
+        CssCompound c = parsed[count - 1 - i];
+        c.combinator = i + 1 < count ? leftOf[count - 1 - i] : CssCombinator::None;
+        compounds_[compoundCount_++] = c;
+      }
+      CssRule& rule = rules_[ruleCount_];
+      rule.firstCompound = first;
+      rule.compoundCount = count;
+      rule.hasImportant = hasImportant ? 1 : 0;
+      rule.specificity = specificity;
+      rule.order = ruleCount_;
+      rule.decl = normal;
+      rule.important = important;
+      ++ruleCount_;
     }
   }
 }
 
-BookStatus CssStylesheetBuilder::addSheet(BookSource& source, const ZipEntry& entry,
-                                          Arena& scratch) {
+BookStatus CssStylesheetBuilder::addSheet(BookSource& source, const ZipEntry& entry, Arena& scratch) {
   if (entry.uncompressedSize > kMaxSheetBytes) {
     ++skippedSheets_;
     return BookStatus::Ok;
@@ -369,59 +670,98 @@ CssStylesheet CssStylesheetBuilder::finish() {
   CssStylesheet sheet;
   sheet.rules = rules_;
   sheet.ruleCount = ruleCount_;
+  sheet.compounds = compounds_;
+  sheet.compoundCount = compoundCount_;
+  sheet.origin = origin_;
   sheet.contentHash = contentHash_;
   return sheet;
 }
 
 CssDecl parseInlineStyle(const char* text) {
   CssDecl decl;
-  if (text != nullptr) parseDeclarations(text, static_cast<uint32_t>(strlen(text)), &decl);
+  if (text != nullptr) parseDeclarations(text, static_cast<uint32_t>(strlen(text)), &decl, nullptr);
   return decl;
 }
 
-CssDecl cascadeFor(const CssStylesheet& sheet, const char* elementLocalName,
-                   const char* classAttr, const CssDecl* inlineDecl) {
-  const uint32_t elemHash =
-      elementLocalName != nullptr
-          ? fnv1a(elementLocalName, static_cast<uint32_t>(strlen(elementLocalName)))
-          : 0;
-
-  // Hash each class token once (books rarely use more than a few).
-  uint32_t classHashes[8];
-  uint32_t classCount = 0;
-  if (classAttr != nullptr) {
-    const char* p = classAttr;
-    while (*p != '\0' && classCount < 8) {
-      while (*p != '\0' && isSpace(*p)) ++p;
-      const char* start = p;
-      while (*p != '\0' && !isSpace(*p)) ++p;
-      if (p > start) classHashes[classCount++] = fnv1a(start, static_cast<uint32_t>(p - start));
-    }
-  }
-
-  auto ruleMatches = [&](const CssRule& rule) {
-    if (rule.elemHash != 0 && rule.elemHash != elemHash) return false;
-    if (rule.classHash != 0) {
-      for (uint32_t c = 0; c < classCount; ++c) {
-        if (classHashes[c] == rule.classHash) return true;
-      }
-      return false;
-    }
-    return rule.elemHash != 0 || rule.classHash != 0;  // reject the empty selector
+CssDecl cascadeFor(const CssStylesheet* const* sheets, uint8_t sheetCount, const CssContext& ctx,
+                   const CssDecl* inlineDecl) {
+  struct Match {
+    uint8_t level;  // 0-2 normal by origin, 3-5 important (book, user, built-in)
+    uint32_t specificity;
+    uint32_t order;
+    const CssDecl* decl;
   };
-
+  Match matches[kMaxMatches];
+  uint16_t count = 0;
   CssDecl out;
-  // Specificity passes: element-only, class-only, element+class, inline.
-  for (int pass = 0; pass < 3; ++pass) {
-    for (uint16_t r = 0; r < sheet.ruleCount; ++r) {
-      const CssRule& rule = sheet.rules[r];
-      const int spec = rule.classHash != 0 ? (rule.elemHash != 0 ? 2 : 1) : 0;
-      if (spec != pass || !ruleMatches(rule)) continue;
-      out.applyOver(rule.decl);
+  if (ctx.depth == 0) return inlineDecl != nullptr ? *inlineDecl : out;
+  const uint8_t subject = static_cast<uint8_t>(ctx.depth - 1);
+  const CssElement& el = ctx.path[subject];
+
+  for (uint8_t s = 0; s < sheetCount; ++s) {
+    const CssStylesheet* sheet = sheets[s];
+    if (sheet == nullptr) continue;
+    const uint8_t origin = static_cast<uint8_t>(sheet->origin);
+    for (uint16_t r = 0; r < sheet->ruleCount; ++r) {
+      const CssRule& rule = sheet->rules[r];
+      const CssCompound* comps = sheet->compounds + rule.firstCompound;
+      // Cheap reject on the subject's tag before the full match.
+      if (comps[0].tag != 0 && comps[0].tag != el.tag) continue;
+      if (!matchFrom(comps, rule.compoundCount, 0, ctx, subject, -1)) continue;
+      const uint32_t order = static_cast<uint32_t>(s) << 16 | rule.order;
+      if (count < kMaxMatches) matches[count++] = {origin, rule.specificity, order, &rule.decl};
+      if (rule.hasImportant && count < kMaxMatches) {
+        matches[count++] = {static_cast<uint8_t>(5 - origin), rule.specificity, order, &rule.important};
+      }
     }
   }
-  if (inlineDecl != nullptr) out.applyOver(*inlineDecl);
+  // Insertion sort by (level, specificity, order).
+  for (uint16_t i = 1; i < count; ++i) {
+    const Match m = matches[i];
+    uint16_t j = i;
+    while (j > 0) {
+      const Match& o = matches[j - 1];
+      const bool after = o.level > m.level || (o.level == m.level && (o.specificity > m.specificity ||
+                                                                      (o.specificity == m.specificity &&
+                                                                       o.order > m.order)));
+      if (!after) break;
+      matches[j] = matches[j - 1];
+      --j;
+    }
+    matches[j] = m;
+  }
+  bool inlineDone = inlineDecl == nullptr;
+  for (uint16_t i = 0; i < count; ++i) {
+    if (!inlineDone && matches[i].level > static_cast<uint8_t>(CssOrigin::Book)) {
+      out.applyOver(*inlineDecl);
+      inlineDone = true;
+    }
+    out.applyOver(*matches[i].decl);
+  }
+  if (!inlineDone) out.applyOver(*inlineDecl);
   return out;
+}
+
+const char* builtInStylesheet() {
+  // The user-agent defaults. FreeInkBook's earlier C++ defaults, as CSS, with
+  // two changes: blockquote is not italic (browsers do not do that), and
+  // block indents for blockquote and li are margins, so they cascade.
+  return "h1{font-size:2em;font-weight:bold;margin-top:1em;margin-bottom:.5em}"
+         "h2{font-size:1.6em;font-weight:bold;margin-top:.9em;margin-bottom:.45em}"
+         "h3{font-size:1.3em;font-weight:bold;margin-top:.8em;margin-bottom:.4em}"
+         "h4,h5,h6{font-size:1.15em;font-weight:bold;margin-top:.7em;margin-bottom:.35em}"
+         "blockquote{margin-top:.4em;margin-bottom:.4em;margin-left:2em}"
+         "li{margin-top:.1em;margin-bottom:.1em;margin-left:1.5em}"
+         "p,div{margin-bottom:.4em}"
+         "b,strong{font-weight:bold}"
+         "i,em,cite,var,dfn{font-style:italic}"
+         "small{font-size:.8em}"
+         "big{font-size:1.2em}"
+         "sub{font-size:.5em;vertical-align:sub}"
+         "sup{font-size:.5em;vertical-align:super}"
+         "u,ins{text-decoration:underline}"
+         "hr{margin-top:.5em;margin-bottom:.5em}"
+         "head,script,style,title{display:none}";
 }
 
 }  // namespace book

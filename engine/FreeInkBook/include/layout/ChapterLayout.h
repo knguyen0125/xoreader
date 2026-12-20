@@ -48,6 +48,7 @@ struct LayoutParams {
   bool embeddedStyles = true;                    // honor chapter <style> blocks
   bool focusReading = false;                     // bold each word's first ~45% (fixation aid)
   const CssStylesheet* stylesheet = nullptr;     // book CSS (optional)
+  const CssStylesheet* userStylesheet = nullptr; // reader settings as CSS (optional, XOReader)
   const Hyphenator* hyphenator = nullptr;        // soft hyphenation (optional)
 };
 

@@ -1,20 +1,31 @@
 #pragma once
 
-// FreeInk SDK — CSS subset for FreeInkBook (Phase 4).
+// FreeInkBook CSS, XOReader version: selectors with combinators and a
+// cascade with origins.
 //
-// Implements the slice of CSS that reflowable books actually use, resolved
-// per element during the streaming parse — there is no style tree. The
-// tokenizer is tolerant by design: unknown properties, selectors, at-rules,
-// and units are skipped, never fatal.
+// Selectors: compound selectors (tag, #id, up to 3 .classes, one [attr],
+// [attr=v], [attr~=v] or [attr|=v] test, :first-child), linked by the
+// descendant, child (>), adjacent sibling (+) and general sibling (~)
+// combinators. Other pseudo-classes and pseudo-elements make a selector
+// unsupported; it is skipped.
 //
-// Supported selectors: element, .class, element.class (the last simple
-// selector of a descendant chain is matched; combinators are treated as
-// "match the rightmost"). Specificity: element < class < element.class <
-// inline style.
+// Matching needs no document tree. The layout keeps the open elements
+// (CssContext::path) and, at each depth, the last kSiblingHistory element
+// siblings before the open element there. So "~" sees at most that many
+// earlier siblings.
 //
-// Supported properties: font-size (em/%/px/pt/rem + keywords), font-weight,
-// font-style, text-align, text-indent (em/px), margin-left/margin-top/
-// margin-bottom (em/px, also via the margin shorthand), display:none.
+// Cascade: rules are applied in this order (later wins):
+//   built-in, user, book (normal); book !important, user !important,
+//   built-in !important; and inside each level by specificity, then by
+//   source order. Inline style="" ranks as book CSS with the highest
+//   specificity.
+//
+// Properties: font-size, font-weight, font-style, font-variant(-caps),
+// text-align, text-indent (may be negative), margin-left/top/bottom and the
+// margin shorthand, padding-left and the padding shorthand, display (none,
+// block, inline), text-decoration underline, vertical-align super/sub,
+// width (percent, for rules), and position:absolute with a far negative
+// left/top (treated as hidden).
 
 #include <stdint.h>
 
@@ -28,73 +39,144 @@ namespace book {
 
 enum class TextAlign : uint8_t { Inherit = 0, Left, Right, Center, Justify };
 
-// One declaration block with per-property "set" sentinels so later rules
-// override only what they declare.
-struct CssDecl {
-  uint16_t sizePct = 0;        // 0 = unset; % of the parent font size
-  bool sizeRootRelative = false;  // true = % of reader root size, for rem
-  int8_t weightBold = -1;      // -1 unset, 0 normal, 1 bold
-  int8_t styleItalic = -1;     // -1 unset, 0 normal, 1 italic
-  TextAlign align = TextAlign::Inherit;
-  int16_t textIndentPct = -1;  // -1 unset; % of em
-  int16_t marginLeftPct = -1;   // -1 unset; % of em, applied as inline/block start margin
-  int16_t marginTopPct = -1;   // -1 unset; % of em
-  int16_t marginBottomPct = -1;
-  int8_t displayNone = -1;     // -1 unset, 1 = display:none
-  int8_t underline = -1;       // -1 unset, 0 none, 1 underline
-  int8_t vertAlign = -1;       // -1 unset, 0 baseline, 1 super, 2 sub
+enum class CssOrigin : uint8_t { BuiltIn = 0, User = 1, Book = 2 };
 
-  // Applies every property `over` declares on top of this one.
+// One declaration block, with "unset" sentinels so a later rule overrides
+// only what it declares.
+struct CssDecl {
+  uint16_t sizePct = 0;           // 0 = unset; % of the parent font size
+  bool sizeRootRelative = false;  // true = % of reader root size, for rem
+  int8_t weightBold = -1;         // -1 unset, 0 normal, 1 bold
+  int8_t styleItalic = -1;        // -1 unset, 0 normal, 1 italic
+  TextAlign align = TextAlign::Inherit;
+  bool textIndentSet = false;
+  int16_t textIndentPct = 0;      // % of em; may be negative (hanging indent)
+  int16_t marginLeftPct = -1;     // -1 unset; % of em
+  int16_t marginTopPct = -1;
+  int16_t marginBottomPct = -1;
+  int16_t paddingLeftPct = -1;
+  int8_t displayNone = -1;        // -1 unset, 1 = display:none, 0 = shown
+  int8_t displayBlock = -1;       // -1 unset, 1 = block, 0 = inline
+  int8_t underline = -1;
+  int8_t vertAlign = -1;          // -1 unset, 0 baseline, 1 super, 2 sub
+  int8_t smallCaps = -1;          // -1 unset, 0 normal, 1 small-caps, 2 all-small-caps
+  int8_t positionAbsolute = -1;   // -1 unset, 1 absolute/fixed, 0 static
+  int8_t offscreen = -1;          // 1 = left/top far negative
+  int8_t widthPct = -1;           // -1 unset; width in % of the container
+
   void applyOver(const CssDecl& over);
+  bool hidden() const { return displayNone == 1 || (positionAbsolute == 1 && offscreen == 1); }
+};
+
+enum class CssCombinator : uint8_t { None = 0, Descendant, Child, Adjacent, Sibling };
+enum class CssAttrOp : uint8_t { None = 0, Exists, Equals, Includes, DashMatch };
+
+// One compound selector. A selector is a run of these, stored from the
+// subject (rightmost) to the left; `combinator` relates a compound to the
+// next one in the run (the one on its left in the source).
+struct CssCompound {
+  uint32_t tag;          // 0 = any
+  uint32_t id;           // 0 = none
+  uint32_t classes[3];   // 0 = unused
+  uint32_t attrName;     // 0 = no attribute test
+  uint32_t attrValue;
+  CssAttrOp attrOp;
+  uint8_t firstChild;    // :first-child
+  CssCombinator combinator;
+  uint8_t pad;
 };
 
 struct CssRule {
-  uint32_t elemHash;   // 0 = any element
-  uint32_t classHash;  // 0 = no class requirement
+  uint16_t firstCompound;  // index into CssStylesheet::compounds
+  uint8_t compoundCount;
+  uint8_t hasImportant;
+  uint32_t specificity;    // ids << 16 | classes/attrs/pseudo << 8 | tags
+  uint16_t order;
   CssDecl decl;
+  CssDecl important;
 };
 
 struct CssStylesheet {
   const CssRule* rules = nullptr;
   uint16_t ruleCount = 0;
+  const CssCompound* compounds = nullptr;
+  uint16_t compoundCount = 0;
+  CssOrigin origin = CssOrigin::Book;
   uint32_t contentHash = 0;  // folds into the layout generation hash
 };
 
-// Accumulates rules from one or more CSS files into a single stylesheet.
-// Rules and the builder's working copy live in `arena`.
+// One element as the matcher sees it.
+struct CssElement {
+  static constexpr uint8_t kMaxClasses = 4;
+  static constexpr uint8_t kMaxAttrs = 2;
+  static constexpr uint8_t kMaxTokens = 3;
+  uint32_t tag = 0;
+  uint32_t id = 0;
+  uint32_t classes[kMaxClasses] = {};
+  uint8_t classCount = 0;
+  uint8_t firstChild = 0;
+  uint8_t attrCount = 0;
+  struct Attr {
+    uint32_t name;
+    uint32_t value;               // hash of the whole value
+    uint32_t tokens[kMaxTokens];  // hashes of whitespace-separated tokens
+    uint32_t dashPrefix;          // hash of the part before the first '-'
+  } attrs[kMaxAttrs] = {};
+};
+
+// The open elements and their previous siblings.
+struct CssContext {
+  static constexpr uint8_t kSiblingHistory = 3;
+  const CssElement* path = nullptr;      // path[0..depth-1]; path[depth-1] is the subject
+  uint8_t depth = 0;
+  // siblings[d * kSiblingHistory + k]: the k-th most recent earlier sibling
+  // of path[d] (k = 0 is the nearest); siblingCount[d] of them are valid.
+  const CssElement* siblings = nullptr;
+  const uint8_t* siblingCount = nullptr;
+};
+
+// Accumulates rules from one or more CSS texts into one stylesheet.
 class CssStylesheetBuilder {
  public:
-  bool begin(Arena& arena);
-
-  // Parses one CSS entry from the container. Sheets larger than the internal
-  // read cap are skipped (counted, not fatal). Scratch is released on return.
+  // maxRules and maxCompounds size the arrays taken from `arena`.
+  bool begin(Arena& arena, CssOrigin origin = CssOrigin::Book, uint16_t maxRules = 512,
+             uint16_t maxCompounds = 1024);
   BookStatus addSheet(BookSource& source, const ZipEntry& entry, Arena& scratch);
-
-  // Parses raw CSS text (for tests or <style> blocks).
   void addText(const char* css, uint32_t len);
-
   CssStylesheet finish();
 
   uint16_t skippedSheets() const { return skippedSheets_; }
+  uint16_t skippedSelectors() const { return skippedSelectors_; }
 
  private:
-  static constexpr uint16_t kMaxRules = 512;
-
+  uint16_t maxRules_ = 0;
+  uint16_t maxCompounds_ = 0;
   Arena* arena_ = nullptr;
+  CssOrigin origin_ = CssOrigin::Book;
   CssRule* rules_ = nullptr;
   uint16_t ruleCount_ = 0;
+  CssCompound* compounds_ = nullptr;
+  uint16_t compoundCount_ = 0;
   uint16_t skippedSheets_ = 0;
+  uint16_t skippedSelectors_ = 0;
   uint32_t contentHash_ = 2166136261u;
 };
 
 // Parses an inline style="" attribute value.
 CssDecl parseInlineStyle(const char* text);
 
-// Resolves the cascade for one element: rules matching (element, any of the
-// element's classes) are applied in specificity then document order, then
-// `inline` last. `classAttr` is the raw class attribute (may be nullptr).
-CssDecl cascadeFor(const CssStylesheet& sheet, const char* elementLocalName,
-                   const char* classAttr, const CssDecl* inlineDecl);
+// Hashes: cssHash for ids, classes and attribute values (case-sensitive);
+// cssHashLower for tag and attribute names (ASCII case-insensitive).
+uint32_t cssHash(const char* s, uint32_t len);
+uint32_t cssHashLower(const char* s, uint32_t len);
+
+// Resolves the cascade for the subject element of `ctx` over `sheets`
+// (any order; origins come from each sheet), then the inline declaration.
+CssDecl cascadeFor(const CssStylesheet* const* sheets, uint8_t sheetCount, const CssContext& ctx,
+                   const CssDecl* inlineDecl);
+
+// The built-in (user agent) stylesheet text.
+const char* builtInStylesheet();
 
 }  // namespace book
 }  // namespace freeink

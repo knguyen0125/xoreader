@@ -527,71 +527,16 @@ void markFocusWords(const char* text, uint32_t len, uint8_t* levels) {
   }
 }
 
-// User-agent defaults per element, expressed as CSS so the book's own CSS
-// cascades over them naturally. Margins are % of em.
-CssDecl elementDefaults(const char* local) {
-  CssDecl d;
-  if (strcmp(local, "h1") == 0) {
-    d.sizePct = 200;
-    d.weightBold = 1;
-    d.marginTopPct = 100;
-    d.marginBottomPct = 50;
-  } else if (strcmp(local, "h2") == 0) {
-    d.sizePct = 160;
-    d.weightBold = 1;
-    d.marginTopPct = 90;
-    d.marginBottomPct = 45;
-  } else if (strcmp(local, "h3") == 0) {
-    d.sizePct = 130;
-    d.weightBold = 1;
-    d.marginTopPct = 80;
-    d.marginBottomPct = 40;
-  } else if (strcmp(local, "h4") == 0 || strcmp(local, "h5") == 0 || strcmp(local, "h6") == 0) {
-    d.sizePct = 115;
-    d.weightBold = 1;
-    d.marginTopPct = 70;
-    d.marginBottomPct = 35;
-  } else if (strcmp(local, "blockquote") == 0) {
-    d.styleItalic = 1;
-    d.marginTopPct = 40;
-    d.marginBottomPct = 40;
-  } else if (strcmp(local, "li") == 0) {
-    d.marginTopPct = 10;
-    d.marginBottomPct = 10;
-  } else if (strcmp(local, "p") == 0 || strcmp(local, "div") == 0) {
-    d.marginBottomPct = 40;
-  } else if (strcmp(local, "b") == 0 || strcmp(local, "strong") == 0) {
-    d.weightBold = 1;
-  } else if (strcmp(local, "i") == 0 || strcmp(local, "em") == 0 || strcmp(local, "cite") == 0) {
-    d.styleItalic = 1;
-  } else if (strcmp(local, "small") == 0) {
-    d.sizePct = 80;
-  } else if (strcmp(local, "big") == 0) {
-    d.sizePct = 120;
-  } else if (strcmp(local, "sub") == 0) {
-    d.sizePct = 50;
-    d.vertAlign = 2;
-  } else if (strcmp(local, "sup") == 0) {
-    d.sizePct = 50;
-    d.vertAlign = 1;
-  } else if (strcmp(local, "u") == 0 || strcmp(local, "ins") == 0) {
-    d.underline = 1;
-  }
-  return d;
-}
-
-int16_t blockIndentFor(const char* local, uint16_t baseSizePx) {
-  if (strcmp(local, "blockquote") == 0) return static_cast<int16_t>(baseSizePx * 2);
-  if (strcmp(local, "li") == 0) return static_cast<int16_t>(baseSizePx * 3 / 2);
-  return 0;
-}
+// XOReader: small caps, as a style flag beside FreeInkFont's StyleFlags.
+constexpr uint8_t kStyleSmallCaps = 1u << 5;
 
 bool isBlockElement(const char* local) {
   static const char* kBlocks[] = {"p",       "h1",      "h2",         "h3",    "h4",
                                   "h5",      "h6",      "blockquote", "li",    "div",
                                   "section", "article", "figure",     "aside", "figcaption",
                                   "ul",      "ol",      "table",      "tr",    "td",
-                                  "th",      "dt",      "dd"};
+                                  "th",      "dt",      "dd",         "hgroup", "header",
+                                  "footer",  "main",    "nav",        "address"};
   for (const char* b : kBlocks) {
     if (strcmp(local, b) == 0) return true;
   }
@@ -718,7 +663,13 @@ class LayoutEngine : public XmlHandler {
     // allocated *after* init() runs. Releasing per-page copies from the
     // shared arena would free the decompressor out from under the reader.
     styleText_ = static_cast<char*>(scratch_.alloc(kStyleTextCap, 1));
-    chapterCssOk_ = styleText_ != nullptr && chapterBuilder_.begin(scratch_);
+    chapterCssOk_ = styleText_ != nullptr && chapterBuilder_.begin(scratch_, CssOrigin::Book, 128, 256);
+    CssStylesheetBuilder uaBuilder;
+    if (uaBuilder.begin(scratch_, CssOrigin::BuiltIn, 48, 96)) {
+      const char* ua = builtInStylesheet();
+      uaBuilder.addText(ua, static_cast<uint32_t>(strlen(ua)));
+      uaSheet_ = uaBuilder.finish();
+    }
     void* pageBlock = scratch_.alloc(kPageArenaCap, alignof(max_align_t));
     if (parText_ == nullptr || breaks_ == nullptr || levels_ == nullptr || spans_ == nullptr || runs_ == nullptr ||
         images_ == nullptr || links_ == nullptr || lines_ == nullptr || pageBlock == nullptr) {
@@ -733,10 +684,11 @@ class LayoutEngine : public XmlHandler {
     root.align = params_.defaultAlign;
     root.textIndentPct = 0;
     root.displayNone = false;
+    root.insetPx = 0;
     stack_[0] = root;
     stackTop_ = 0;
 
-    latchParagraph("p", CssDecl{});
+    latchParagraphFromStack();
     return true;
   }
 
@@ -754,37 +706,35 @@ class LayoutEngine : public XmlHandler {
       inBody_ = true;
       // Books style body{} heavily (font-size, text-align); apply it as the
       // root of the element stack.
-      if (params_.stylesheet != nullptr) {
-        CssDecl bodyDecl = elementDefaults("body");
-        bodyDecl.applyOver(cascadeFor(*params_.stylesheet, "body", attrLocal(atts, "class"),
-                                      nullptr));
-        pushState(bodyDecl);
-        latchParagraphFromStack();
-      }
+      cssOpen("body", atts);
+      const CssDecl bodyDecl = cssCascade(nullptr);
+      pushState(bodyDecl, true);
+      latchParagraphFromStack();
       return;
     }
     ++depth_;
     if (!inBody_ || suppress_ > 0) return;
 
-    // Resolve this element's style: defaults ← book CSS ← inline style.
-    CssDecl decl = elementDefaults(local);
+    // Resolve this element's style: the cascade over the built-in, user,
+    // book and chapter sheets, then the inline style.
     const char* styleAttr = attrLocal(atts, "style");
     CssDecl inlineDecl;
-    bool hasInline = false;
-    if (styleAttr != nullptr) {
-      inlineDecl = parseInlineStyle(styleAttr);
-      hasInline = true;
+    const bool hasInline = styleAttr != nullptr;
+    if (hasInline) inlineDecl = parseInlineStyle(styleAttr);
+    const bool tracked = cssOpen(local, atts);
+    CssDecl decl = tracked ? cssCascade(hasInline ? &inlineDecl : nullptr) : CssDecl{};
+    if (decl.hidden()) decl.displayNone = 1;
+    const bool block = (isBlockElement(local) && decl.displayBlock != 0) || decl.displayBlock == 1;
+    if (tracked) cssBlock_[cssDepth_ - 1] = block;
+    pushState(decl, block);
+    if (tracked) {
+      cssBottomPx_[cssDepth_ - 1] =
+          decl.marginBottomPct > 0
+              ? static_cast<int32_t>(sizePxForPct(currentSizePct())) * decl.marginBottomPct *
+                    params_.paragraphSpacingPct / 10000
+              : 0;
     }
-    const char* cls = attrLocal(atts, "class");
-    if (params_.stylesheet != nullptr) {
-      decl.applyOver(cascadeFor(*params_.stylesheet, local, cls, nullptr));
-    }
-    if (chapterSheet_.ruleCount > 0) {
-      decl.applyOver(cascadeFor(chapterSheet_, local, cls, nullptr));
-    }
-    if (hasInline) decl.applyOver(inlineDecl);
-    pushState(decl);
-    if (decl.marginLeftPct >= 0) {
+    if (!block && decl.marginLeftPct >= 0) {
       pendingMarginRootPct_ += static_cast<uint32_t>(currentSizePct()) *
                                static_cast<uint16_t>(decl.marginLeftPct) / 100;
       noteStyleChange();
@@ -811,21 +761,22 @@ class LayoutEngine : public XmlHandler {
       }
     }
 
-    if (isBlockElement(local)) {
-      flushParagraph();
-      latchParagraph(local, decl);
-    } else if (strcmp(local, "br") == 0) {
-      appendRaw('\n');
-    } else if (strcmp(local, "hr") == 0) {
-      flushParagraph();
-      advanceY(lineHeightFor(params_.baseSizePx));
-    } else if (strcmp(local, "img") == 0 || strcmp(local, "image") == 0) {
+    // Replaced and void elements first: CSS may make them display:block.
+    if (strcmp(local, "img") == 0 || strcmp(local, "image") == 0) {
       const char* src = attrLocal(atts, "src");
       if (src == nullptr) src = attrLocal(atts, "href");  // SVG xlink:href
       if (src != nullptr && !stack_[stackTop_].displayNone) {
         flushParagraph();
         placeImage(src);
       }
+    } else if (strcmp(local, "hr") == 0) {
+      flushParagraph();
+      if (decl.displayNone != 1) placeRule(decl);
+    } else if (strcmp(local, "br") == 0) {
+      if (decl.displayNone != 1 && !stack_[stackTop_].displayNone) appendRaw('\n');
+    } else if (block) {
+      flushParagraph();
+      latchParagraph(local, decl);
     } else {
       noteStyleChange();  // inline element may have changed flags/size
     }
@@ -854,12 +805,20 @@ class LayoutEngine : public XmlHandler {
     if (depth_ > 0) --depth_;
     if (!inBody_ || suppress_ > 0) return;
     popState();
+    const bool block = cssOverflow_ == 0 && cssDepth_ > 0 ? cssBlock_[cssDepth_ - 1] : isBlockElement(local);
+    // A container's bottom margin (its own paragraph's margin is applied when
+    // that paragraph is flushed) carries to the next paragraph with text.
+    if (block && cssOverflow_ == 0 && cssDepth_ > 0 && latchOwner_ != cssDepth_) {
+      const int32_t bottom = cssBottomPx_[cssDepth_ - 1];
+      if (bottom > carryBeforePx_) carryBeforePx_ = bottom;
+    }
+    cssClose();
     if (strcmp(local, "a") == 0 && currentLink_ != 0) {
       currentLink_ = 0;
       noteStyleChange();
     }
 
-    if (isBlockElement(local)) {
+    if (block) {
       flushParagraph();
       // Text following the closed block flows in the parent's style with no
       // extra spacing.
@@ -878,8 +837,17 @@ class LayoutEngine : public XmlHandler {
     if (stack_[stackTop_].displayNone) return;
     for (int i = 0; i < len; ++i) {
       const char c = text[i];
+      // XOReader: U+FEFF (zero-width no-break space) and U+2060 (word joiner)
+      // take no space. Fonts rarely have glyphs for them.
+      const auto* u = reinterpret_cast<const uint8_t*>(text + i);
+      if (i + 2 < len && ((u[0] == 0xEF && u[1] == 0xBB && u[2] == 0xBF) ||
+                          (u[0] == 0xE2 && u[1] == 0x81 && u[2] == 0xA0))) {
+        i += 2;
+        continue;
+      }
       if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
-        pendingSpace_ = parLen_ > 0;  // collapse runs; drop leading whitespace
+        // Collapse runs; drop leading white space and white space after a <br>.
+        pendingSpace_ = parLen_ > 0 && parText_[parLen_ - 1] != '\n';
       } else {
         if (pendingSpace_) {
           appendRaw(' ');
@@ -928,6 +896,7 @@ class LayoutEngine : public XmlHandler {
     TextAlign align;
     int16_t textIndentPct;
     bool displayNone;
+    int16_t insetPx;  // XOReader: left margin + padding of the enclosing blocks
   };
 
   struct ParaStyle {
@@ -942,7 +911,7 @@ class LayoutEngine : public XmlHandler {
 
   // --- style stack ----------------------------------------------------------
 
-  void pushState(const CssDecl& decl) {
+  void pushState(const CssDecl& decl, bool block) {
     const ElemState& parent = stack_[stackTop_];
     ElemState next = parent;
     if (decl.sizePct != 0) {
@@ -963,8 +932,18 @@ class LayoutEngine : public XmlHandler {
       if (decl.vertAlign == 2) next.flags |= StyleSubscript;
     }
     if (decl.align != TextAlign::Inherit) next.align = decl.align;
-    if (decl.textIndentPct >= 0) next.textIndentPct = decl.textIndentPct;
+    if (decl.textIndentSet) next.textIndentPct = decl.textIndentPct;
     if (decl.displayNone == 1) next.displayNone = true;
+    if (decl.smallCaps > 0) next.flags |= kStyleSmallCaps;
+    if (decl.smallCaps == 0) next.flags &= static_cast<uint8_t>(~kStyleSmallCaps);
+    if (block) {
+      const int32_t inset = static_cast<int32_t>(sizePxForPct(next.sizePct)) *
+                            ((decl.marginLeftPct > 0 ? decl.marginLeftPct : 0) +
+                             (decl.paddingLeftPct > 0 ? decl.paddingLeftPct : 0)) /
+                            100;
+      const int32_t total = parent.insetPx + inset;
+      next.insetPx = static_cast<int16_t>(total > params_.pageWidth / 2 ? params_.pageWidth / 2 : total);
+    }
     if (stackTop_ + 1 < kMaxElemDepth) {
       stack_[++stackTop_] = next;
     } else {
@@ -1040,11 +1019,17 @@ class LayoutEngine : public XmlHandler {
   }
 
   void latchParagraph(const char* local, const CssDecl& decl) {
+    // XOReader: a container whose own paragraph stays empty (hgroup, section,
+    // blockquote before its first p) passes its top margin on to the next
+    // paragraph with text; the larger margin wins, as CSS margins collapse.
+    if (parLen_ == 0) carryBeforePx_ = carryBeforePx_ > pendingSpaceBeforePx() ? carryBeforePx_ : pendingSpaceBeforePx();
+    latchOwner_ = cssDepth_;
     const ElemState& state = stack_[stackTop_];
     para_.sizePct = state.sizePct;
     para_.baseFlags = state.flags;
     para_.align = state.align;
-    para_.indentPx = blockIndentFor(local, params_.baseSizePx);
+    para_.indentPx = state.insetPx;
+    (void)local;
     para_.textIndentPct = state.textIndentPct;
     para_.spaceBeforePct = decl.marginTopPct >= 0 ? static_cast<uint16_t>(decl.marginTopPct) : 0;
     para_.spaceAfterPct =
@@ -1061,7 +1046,7 @@ class LayoutEngine : public XmlHandler {
     para_.sizePct = state.sizePct;
     para_.baseFlags = state.flags;
     para_.align = state.align;
-    para_.indentPx = 0;
+    para_.indentPx = state.insetPx;
     para_.textIndentPct = 0;
     para_.spaceBeforePct = 0;
     para_.spaceAfterPct = 0;
@@ -1333,7 +1318,7 @@ class LayoutEngine : public XmlHandler {
         params_.pageWidth - params_.marginLeft - params_.marginRight - para_.indentPx;
     const uint16_t sizePx = paragraphSizePx();
     const int32_t textIndentPx =
-        static_cast<int32_t>(sizePx) * (para_.textIndentPct > 0 ? para_.textIndentPct : 0) / 100;
+        static_cast<int32_t>(sizePx) * para_.textIndentPct / 100;
 
     uint32_t lineStart = 0;
     uint32_t i = 0;
@@ -1447,8 +1432,10 @@ class LayoutEngine : public XmlHandler {
     // uniform baseline grid and a stable line count regardless of inline
     // font-size styling).
     const int16_t lineHeight = lineHeightFor(sizePx);
-    advanceY(static_cast<int16_t>(static_cast<int32_t>(sizePx) * para_.spaceBeforePct *
-                                  params_.paragraphSpacingPct / 10000));
+    const int32_t before = pendingSpaceBeforePx();
+    advanceY(static_cast<int16_t>(before > carryBeforePx_ ? before : carryBeforePx_));
+    carryBeforePx_ = 0;
+    para_.spaceBeforePct = 0;  // used; a following latch must not carry it again
 
     measureParagraphLines();
 
@@ -1520,7 +1507,7 @@ class LayoutEngine : public XmlHandler {
     const int32_t baseMaxWidth =
         params_.pageWidth - params_.marginLeft - params_.marginRight - para_.indentPx;
     const int32_t textIndentPx =
-        firstLine && !continued_ && para_.textIndentPct > 0
+        firstLine && !continued_ && para_.textIndentPct != 0
             ? static_cast<int32_t>(sizePx) * para_.textIndentPct / 100
             : 0;
     const int32_t maxWidth = baseMaxWidth - textIndentPx;
@@ -1815,6 +1802,135 @@ class LayoutEngine : public XmlHandler {
   int inStyle_ = 0;
   bool chapterCssOk_ = false;
   CssStylesheetBuilder chapterBuilder_;
+
+  // --- XOReader: CSS matching context --------------------------------------
+  CssStylesheet uaSheet_{};
+  CssElement cssPath_[kMaxElemDepth];
+  CssElement cssSibs_[kMaxElemDepth * CssContext::kSiblingHistory];
+  uint8_t cssSibCount_[kMaxElemDepth + 1] = {};
+  uint8_t cssChildCount_[kMaxElemDepth + 1] = {};
+  bool cssBlock_[kMaxElemDepth] = {};
+  int32_t cssBottomPx_[kMaxElemDepth] = {};
+  uint8_t cssDepth_ = 0;
+  uint16_t cssOverflow_ = 0;
+  int32_t carryBeforePx_ = 0;  // margin passed on from empty containers
+  uint8_t latchOwner_ = 0;     // CSS depth of the element that latched the paragraph
+
+  int32_t pendingSpaceBeforePx() const {
+    return static_cast<int32_t>(paragraphSizePx()) * para_.spaceBeforePct * params_.paragraphSpacingPct / 10000;
+  }
+
+  // XOReader: an <hr> as a horizontal rule (SE draws a 25 % rule). It is a
+  // page image with a reserved name that PageRenderer fills with ink.
+  void placeRule(const CssDecl& decl) {
+    const int32_t sizePx = params_.baseSizePx;
+    const int32_t top = decl.marginTopPct >= 0 ? sizePx * decl.marginTopPct / 100 : sizePx / 2;
+    const int32_t bottom = decl.marginBottomPct >= 0 ? sizePx * decl.marginBottomPct / 100 : sizePx / 2;
+    const int32_t thickness = sizePx / 14 > 1 ? sizePx / 14 : 1;
+    const int32_t inset = stack_[stackTop_].insetPx;
+    const int32_t contentW = params_.pageWidth - params_.marginLeft - params_.marginRight - inset;
+    const int32_t w = contentW * (decl.widthPct > 0 ? decl.widthPct : 100) / 100;
+    if (pageY_ + top + thickness + bottom > params_.pageHeight - params_.marginBottom &&
+        (runCount_ > 0 || imageCount_ > 0)) {
+      emitPage();
+    }
+    advanceY(static_cast<int16_t>(top > carryBeforePx_ ? top : carryBeforePx_));
+    carryBeforePx_ = 0;
+    const char* name = pageArena_.strdup("#xo:rule");
+    if (name == nullptr || imageCount_ >= kMaxImagesPerPage) {
+      failed_ = name == nullptr;
+      return;
+    }
+    PageImage& img = images_[imageCount_++];
+    img.href = name;
+    img.width = static_cast<uint16_t>(w);
+    img.height = static_cast<uint16_t>(thickness);
+    img.x = static_cast<int16_t>(params_.marginLeft + inset + (contentW - w) / 2);
+    img.y = pageY_;
+    if (runCount_ == 0 && imageCount_ == 1) pageCharStart_ = parCharBase_;
+    pageY_ = static_cast<int16_t>(pageY_ + thickness);
+    carryBeforePx_ = bottom;
+  }
+
+  // Opens a CSS context entry for an element. Returns false when the
+  // context is full (the element is then styled as its parent).
+  bool cssOpen(const char* local, const char** atts) {
+    if (cssDepth_ >= kMaxElemDepth) {
+      ++cssOverflow_;
+      return false;
+    }
+    const uint8_t d = cssDepth_;
+    CssElement& e = cssPath_[d];
+    e = CssElement{};
+    e.tag = cssHashLower(local, static_cast<uint32_t>(strlen(local)));
+    e.firstChild = cssChildCount_[d] == 0 ? 1 : 0;
+    for (int i = 0; atts != nullptr && atts[i] != nullptr && atts[i + 1] != nullptr; i += 2) {
+      const char* name = atts[i];
+      for (const char* q = atts[i]; *q != '\0'; ++q) {
+        if (*q == ':' || *q == '|' || *q == ' ') name = q + 1;  // local name (expat: "ns name")
+      }
+      const char* value = atts[i + 1];
+      if (strcmp(name, "class") == 0) {
+        const char* v = value;
+        while (*v != '\0' && e.classCount < CssElement::kMaxClasses) {
+          while (*v == ' ' || *v == '\t' || *v == '\n') ++v;
+          const char* s = v;
+          while (*v != '\0' && *v != ' ' && *v != '\t' && *v != '\n') ++v;
+          if (v > s) e.classes[e.classCount++] = cssHash(s, static_cast<uint32_t>(v - s));
+        }
+      } else if (strcmp(name, "id") == 0) {
+        e.id = cssHash(value, static_cast<uint32_t>(strlen(value)));
+      } else if (e.attrCount < CssElement::kMaxAttrs && strcmp(name, "style") != 0 &&
+                 strcmp(name, "href") != 0 && strcmp(name, "src") != 0 && strcmp(name, "alt") != 0 &&
+                 strcmp(name, "title") != 0) {
+        CssElement::Attr& a = e.attrs[e.attrCount++];
+        a.name = cssHashLower(name, static_cast<uint32_t>(strlen(name)));
+        a.value = cssHash(value, static_cast<uint32_t>(strlen(value)));
+        const char* dash = strchr(value, '-');
+        a.dashPrefix = dash != nullptr ? cssHash(value, static_cast<uint32_t>(dash - value)) : 0;
+        const char* v = value;
+        for (uint8_t k = 0; k < CssElement::kMaxTokens && *v != '\0'; ++k) {
+          while (*v == ' ') ++v;
+          const char* s = v;
+          while (*v != '\0' && *v != ' ') ++v;
+          a.tokens[k] = v > s ? cssHash(s, static_cast<uint32_t>(v - s)) : 0;
+        }
+      }
+    }
+    cssSibCount_[d + 1] = 0;
+    cssChildCount_[d + 1] = 0;
+    cssDepth_ = static_cast<uint8_t>(d + 1);
+    return true;
+  }
+
+  // Closes the innermost entry: it becomes the nearest previous sibling at
+  // its depth.
+  void cssClose() {
+    if (cssOverflow_ > 0) {
+      --cssOverflow_;
+      return;
+    }
+    if (cssDepth_ == 0) return;
+    const uint8_t d = static_cast<uint8_t>(--cssDepth_);
+    constexpr uint8_t kHist = CssContext::kSiblingHistory;
+    CssElement* hist = &cssSibs_[d * kHist];
+    const uint8_t n = cssSibCount_[d] < kHist ? static_cast<uint8_t>(cssSibCount_[d] + 1) : kHist;
+    for (int k = n - 1; k > 0; --k) hist[k] = hist[k - 1];
+    hist[0] = cssPath_[d];
+    cssSibCount_[d] = n;
+    if (cssChildCount_[d] < 255) ++cssChildCount_[d];
+  }
+
+  CssDecl cssCascade(const CssDecl* inlineDecl) {
+    CssContext ctx;
+    ctx.path = cssPath_;
+    ctx.depth = cssDepth_;
+    ctx.siblings = cssSibs_;
+    ctx.siblingCount = cssSibCount_;
+    const CssStylesheet* sheets[4] = {&uaSheet_, params_.userStylesheet, params_.stylesheet,
+                                      chapterSheet_.ruleCount > 0 ? &chapterSheet_ : nullptr};
+    return cascadeFor(sheets, 4, ctx, inlineDecl);
+  }
   CssStylesheet chapterSheet_{};
   char parLinkPath_[kMaxLinksPerPar][160];
   char parLinkFrag_[kMaxLinksPerPar][48];

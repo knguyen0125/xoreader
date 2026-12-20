@@ -214,6 +214,13 @@ BookStatus PageRenderer::renderImages(const Page& page, BookSource& source,
   BookStatus worst = BookStatus::Ok;
   for (uint16_t m = 0; m < page.imageCount; ++m) {
     const PageImage& image = page.images[m];
+    // XOReader: a horizontal rule (<hr>) is a solid box.
+    if (image.href != nullptr && strncmp(image.href, "#xo:rule", 8) == 0) {
+      for (int32_t y = image.y; y < image.y + image.height; ++y) {
+        for (int32_t x = image.x; x < image.x + image.width; ++x) inkPixel(target, x, y, 255);
+      }
+      continue;
+    }
     const size_t marked = scratch.mark();
     int16_t* err = scratch.allocArray<int16_t>(image.width + 2u);
     int16_t* errNext = scratch.allocArray<int16_t>(image.width + 2u);
