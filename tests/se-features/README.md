@@ -107,7 +107,7 @@ Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or 
 | Symbols | All glyphs | **Partial**: most show; № and ℔ missing |
 | Emoji | Emoji glyphs | **Fail**: wrong glyph |
 | Ligatures fi, fl | Ligature glyphs | **Pass** |
-| Ligatures ff, ffi, ffl | Ligature glyphs | **Fail**: "ffi" becomes f + ﬁ; no ff ligature in the `.cpfont` pairs |
+| Ligatures ff, ffi, ffl | Ligature glyphs | **Pass**: Bitter's `f_f`, `f_f_i` and `f_f_l` glyphs at U+FB00, U+FB03 and U+FB04. "Shelfful" also gets ff, as in browsers: Bitter has no exception for it.
 | ß and "ss" | ß as one letter; "ss" stays | **Pass** |
 | Kerning | Close pairs (AV, To, Ya) | **Pass** (by eye) |
 | Small caps (`b`) | Real small caps | **Pass** |
@@ -145,6 +145,7 @@ Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or 
 
 | Finding | Effect | Where to look |
 |---|---|---|
+| Fixed: ff, ffi and ffl ligatures | Bitter's ligature glyphs have no codepoint, so the `.cpfont` build left them out. `scripts/figure_blocks.py` now maps them to U+FB00, U+FB03 and U+FB04; the converter then writes the chained pairs (f+f, ﬀ+i, ﬀ+l). | `scripts/figure_blocks.py` |
 | Fixed: whole tables and rows, repeated headers | The table pre-pass also estimates each table's height. A table that fits on one page but not in the space left starts on the next page; a row that does not fit starts on the next page. `<thead>` rows (up to 32 runs, 1 KB of text) repeat at the top of each continued page; the reader option `--no-repeat-thead` turns this off. | `tableStart`, `theadEnd`, `tableRepeatHeader` in `ChapterLayout.cpp` |
 | Fixed: table borders | `border` and `border-top/right/bottom/left` (solid lines, collapsed) on `table`, `tr`, `td` and `th` draw as filled boxes, like the `hr` rule. A table split across pages gets its lines on both pages. The page image limit is 32 higher for these lines. | `tableStart`, `tableEnd`, `tablePageBreak` in `ChapterLayout.cpp` |
 | Fixed: list markers and table columns | Lists get hanging markers from `list-style-type`. A pre-pass over chapters with `<table` measures each column (widest word and widest cell, with the font, small caps included). Cells then sit side by side, sized as a browser's automatic table layout does; a cell that runs past the page continues on the next page in its column. No `colspan` or `rowspan`. | `listStart`, `tableStart`, `TableCollector` in `ChapterLayout.cpp` |
@@ -155,5 +156,4 @@ Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or 
 | Book `!important` not applied to `text-align` | A book cannot force alignment | Cascade in `Css.cpp` |
 | Zero-width space drawn as a space | Gaps in words | `onText` (U+200B) |
 | Missing fallback glyphs | Polytonic Greek, Hebrew, Arabic, CJK, ↩, №, emoji | `scripts/build-cpfonts.sh` uses a reduced fallback set |
-| No ff, ffi, ffl ligatures | "office" shows f + ﬁ | `.cpfont` ligature pairs from the font pipeline |
 | JPEG posterized | Photos and gradients look flat | Image path in aa4 |

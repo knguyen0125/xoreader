@@ -308,6 +308,14 @@ int main(int argc, char** argv) {
       return std::make_pair(ok, fmt("header on %.0f pages", static_cast<double>(headerPages.size())));
     });
   }
+  add("ligature-ffi", "font ligatures (liga)", "ffi as one glyph", find(runs, "Foxtrotword"), [&](const Run&) {
+    bool ffi = false, plain = false;
+    for (const auto& r : runs) {
+      if (r.text.find("o\xEF\xAC\x83" "ce") != std::string::npos) ffi = true;  // o + U+FB03 + ce
+      if (r.text.find("office") != std::string::npos) plain = true;
+    }
+    return std::make_pair(ffi, std::string(ffi ? "\"office\" uses U+FB03" : (plain ? "\"office\" has no ligature" : "text not found")));
+  });
   add("i-em-upright", "i > em { font-style: normal }", "upright", find(runs, "Nestedword"), [&](const Run& r) {
     return std::make_pair((r.flags & StyleItalic) == 0, (r.flags & StyleItalic) ? "italic" : "upright");
   });

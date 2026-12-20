@@ -102,7 +102,7 @@ CHAPTER = page("I", """		<section id="chapter-1" epub:type="chapter">
 					<span>Echofour line four.</span>
 				</p>
 			</blockquote>
-			<p>Foxtrotword continues the prose after the song, in 1814.</p>
+			<p>Foxtrotword continues the prose after the song, in 1814, from the office.</p>
 			<ol>
 				<li>
 					<p>Limaword is the first item.</p>

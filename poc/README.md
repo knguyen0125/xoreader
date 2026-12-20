@@ -134,9 +134,10 @@ Remaining at 7 pt: word spaces look narrow. The space is 2.8 px, and the hinted 
 | List markers and table columns | Hanging list markers (`list-style-type`: disc, circle, square, decimal, roman, alpha, none; `ol start`). Tables: a pre-pass measures the columns of chapters with tables; cells sit side by side with automatic widths, including SE drama. No `colspan` or `rowspan`. |
 | Table borders | CSS borders on tables and cells draw as single (collapsed) solid lines, also across page breaks. Drama tables have no border CSS, so they stay without lines. |
 | Whole tables, repeated headers | A table that fits on one page is not split (estimated height from the pre-pass); rows are not split; `<thead>` rows repeat on continued pages (reader option, on by default). |
+| ff, ffi and ffl ligatures | `scripts/figure_blocks.py` maps Bitter's ligature glyphs, which have no codepoint, to U+FB00, U+FB03 and U+FB04. The engine needs no change. |
 | Feature test book | `tests/se-features/` has a test for each SE pattern and a checklist with the results. |
 
-Corpus at 14 pt with these changes: 2,841 chapters (0 failed), 109,788 pages, 33.0 s host layout time, layout arena peak 121.1 KB (the CSS declaration, the table pre-pass, 32 more page image slots and the header copy add about 12 KB since the first POC run). The probe has 27 checks (old-style figures, list markers, table columns, table borders and the repeated table header added) and passes all of them at 7 and 14 pt.
+Corpus at 14 pt with these changes: 2,841 chapters (0 failed), 109,788 pages, 33.0 s host layout time, layout arena peak 121.1 KB (the CSS declaration, the table pre-pass, 32 more page image slots and the header copy add about 12 KB since the first POC run). The probe has 28 checks (old-style figures, list markers, table columns, table borders, the repeated table header and the ffi ligature added) and passes all of them at 7 and 14 pt.
 
 ### Results after the update
 
