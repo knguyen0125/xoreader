@@ -280,10 +280,10 @@ void setup() {
   // are the first guess, and the log shows each block's peak.
   xo::ArenaBudget budget;
   // Host estimates (xo-render --x4-limit): layout and render share one
-  // block (95 KB peak); the book stylesheet is sized to the book (16-28 KB,
+  // block (87-89 KB peak); the book stylesheet is sized to the book (16-28 KB,
   // capped here); expat takes 15-17 KB of heap outside the blocks.
   budget.book = 32 * 1024;
-  budget.layout = 98 * 1024;
+  budget.layout = 90 * 1024;
   budget.render = 0;
   budget.sheet = 32 * 1024;
   budget.index = 8 * 1024;

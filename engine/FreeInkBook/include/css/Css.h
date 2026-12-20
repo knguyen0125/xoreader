@@ -105,8 +105,8 @@ struct CssRule {
   uint8_t hasImportant;
   uint32_t specificity;    // ids << 16 | classes/attrs/pseudo << 8 | tags
   uint16_t order;
+  uint16_t importantIndex;  // XOReader: index into CssStylesheet::importants when hasImportant
   CssDecl decl;
-  CssDecl important;
 };
 
 struct CssStylesheet {
@@ -114,6 +114,9 @@ struct CssStylesheet {
   uint16_t ruleCount = 0;
   const CssCompound* compounds = nullptr;
   uint16_t compoundCount = 0;
+  // XOReader: the !important declarations, only for the rules that have them.
+  const CssDecl* importants = nullptr;
+  uint16_t importantCount = 0;
   CssOrigin origin = CssOrigin::Book;
   uint32_t contentHash = 0;  // folds into the layout generation hash
 };
@@ -153,13 +156,14 @@ class CssStylesheetBuilder {
  public:
   // maxRules and maxCompounds size the arrays taken from `arena`.
   bool begin(Arena& arena, CssOrigin origin = CssOrigin::Book, uint16_t maxRules = 512,
-             uint16_t maxCompounds = 1024);
+             uint16_t maxCompounds = 1024, uint16_t maxImportants = 0xFFFF);
   // XOReader: counts the rules and compound selectors that the sheets give,
   // without storing them; finish() then returns an empty sheet. A second
   // builder can then allocate exactly ruleCount() and compoundCount().
   void beginCount(CssOrigin origin = CssOrigin::Book);
   uint16_t ruleCount() const { return ruleCount_; }
   uint16_t compoundCount() const { return compoundCount_; }
+  uint16_t importantCount() const { return importantCount_; }
   BookStatus addSheet(BookSource& source, const ZipEntry& entry, Arena& scratch);
   void addText(const char* css, uint32_t len);
   CssStylesheet finish();
@@ -175,6 +179,9 @@ class CssStylesheetBuilder {
   CssRule* rules_ = nullptr;
   uint16_t ruleCount_ = 0;
   bool countOnly_ = false;
+  CssDecl* importants_ = nullptr;
+  uint16_t importantCount_ = 0;
+  uint16_t maxImportants_ = 0;
   CssCompound* compounds_ = nullptr;
   uint16_t compoundCount_ = 0;
   uint16_t skippedSheets_ = 0;
@@ -197,6 +204,11 @@ CssDecl cascadeFor(const CssStylesheet* const* sheets, uint8_t sheetCount, const
 
 // The built-in (user agent) stylesheet text.
 const char* builtInStylesheet();
+
+// XOReader: the built-in stylesheet as constant tables (flash on the
+// device), or nullptr when the tables are stale or missing; then parse
+// builtInStylesheet() instead.
+const CssStylesheet* compiledBuiltInSheet();
 
 }  // namespace book
 }  // namespace freeink

@@ -224,9 +224,16 @@ int main(int argc, char** argv) {
            s.reads);
   }
 #endif
+#if XO_ENGINE
   if (x4LimitKb > 0 && x4Total > static_cast<size_t>(x4LimitKb) * 1024) {
     printf("  FAIL: X4 estimate %zu B is over the limit of %d KB\n", x4Total, x4LimitKb);
     return 3;
   }
+#else
+  (void)x4LimitKb;
+  (void)checkPlanes;
+  (void)planePages;
+  (void)planeDiff;
+#endif
   return failedChapters == 0 ? 0 : 1;
 }

@@ -834,11 +834,17 @@ class LayoutEngine : public XmlHandler {
     // allocated at the first <style> element, not here: most chapters have
     // none. The allocation sits above the parser buffers and lives to the
     // end of the chapter, as the other layout buffers do.
-    CssStylesheetBuilder uaBuilder;
-    if (uaBuilder.begin(scratch_, CssOrigin::BuiltIn, 48, 96)) {
-      const char* ua = builtInStylesheet();
-      uaBuilder.addText(ua, static_cast<uint32_t>(strlen(ua)));
-      uaSheet_ = uaBuilder.finish();
+    // XOReader: the built-in sheet comes from constant tables (flash on the
+    // device) when they are current; else it is parsed into scratch.
+    if (const CssStylesheet* compiled = compiledBuiltInSheet()) {
+      uaSheet_ = *compiled;
+    } else {
+      CssStylesheetBuilder uaBuilder;
+      if (uaBuilder.begin(scratch_, CssOrigin::BuiltIn, 48, 96)) {
+        const char* ua = builtInStylesheet();
+        uaBuilder.addText(ua, static_cast<uint32_t>(strlen(ua)));
+        uaSheet_ = uaBuilder.finish();
+      }
     }
     void* pageBlock = scratch_.alloc(kPageArenaCap, alignof(max_align_t));
     if (parText_ == nullptr || breaks_ == nullptr || levels_ == nullptr || spans_ == nullptr || runs_ == nullptr ||

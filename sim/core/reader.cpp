@@ -116,6 +116,7 @@ bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& op
     return false;
   }
 
+#if XO_ENGINE
   // Book stylesheet from every CSS item in the manifest, in two passes: the
   // first counts the rules and compound selectors, the second stores them
   // in a block of exactly that size (capped by budget_.sheet).
@@ -134,23 +135,43 @@ bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& op
   counter.beginCount();
   addSheets(counter, true);
   constexpr uint16_t kUserRules = 16, kUserCompounds = 32;
-  const size_t userBytes = kUserRules * sizeof(CssRule) + kUserCompounds * sizeof(CssCompound) + 64;
+  const size_t userBytes = kUserRules * sizeof(CssRule) + kUserCompounds * sizeof(CssCompound) +
+                           (kUserRules / 4 + 1) * sizeof(CssDecl) + 96;
   uint32_t rules = counter.ruleCount();
   uint32_t compounds = counter.compoundCount();
-  size_t bookBytes = rules * sizeof(CssRule) + compounds * sizeof(CssCompound) + 64;
+  uint32_t importants = counter.importantCount();
+  size_t bookBytes = rules * sizeof(CssRule) + compounds * sizeof(CssCompound) + importants * sizeof(CssDecl) + 96;
   if (bookBytes + userBytes > budget_.sheet) {  // cap: keep the first rules that fit
     const double scale = static_cast<double>(budget_.sheet > userBytes ? budget_.sheet - userBytes : 0) / bookBytes;
     rules = static_cast<uint32_t>(rules * scale);
     compounds = static_cast<uint32_t>(compounds * scale);
-    bookBytes = rules * sizeof(CssRule) + compounds * sizeof(CssCompound) + 64;
+    importants = static_cast<uint32_t>(importants * scale);
+    bookBytes = rules * sizeof(CssRule) + compounds * sizeof(CssCompound) + importants * sizeof(CssDecl) + 96;
   }
   sheetBuf_.assign(bookBytes + userBytes, 0);
   sheetArena_.init(sheetBuf_.data(), sheetBuf_.size());
   CssStylesheetBuilder builder;
   builder.begin(sheetArena_, CssOrigin::Book, static_cast<uint16_t>(rules > 0 ? rules : 1),
-                static_cast<uint16_t>(compounds > 0 ? compounds : 1));
+                static_cast<uint16_t>(compounds > 0 ? compounds : 1), static_cast<uint16_t>(importants));
   addSheets(builder, false);
   sheet_ = builder.finish();
+#else
+  // Baseline engine: one pass into a fixed block.
+  sheetBuf_.assign(budget_.sheet, 0);
+  sheetArena_.init(sheetBuf_.data(), sheetBuf_.size());
+  CssStylesheetBuilder builder;
+  builder.begin(sheetArena_);
+  for (size_t m = 0; m < book_.manifestCount(); ++m) {
+    const ManifestItem* item = book_.manifestItem(m);
+    if (strcmp(item->mediaType, "text/css") != 0) continue;
+    const ZipEntry* entry = book_.zip().find(item->href);
+    if (entry == nullptr) continue;
+    builder.addSheet(*src_, *entry, layoutArena_);
+    layoutArena_.reset();
+    ++cssSheets_;
+  }
+  sheet_ = builder.finish();
+#endif
   cssSkipped_ = builder.skippedSheets();
 
   if (!loadFonts(error)) return false;

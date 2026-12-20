@@ -616,13 +616,18 @@ void CssDecl::applyOver(const CssDecl& over) {
   if (over.widthPct >= 0) widthPct = over.widthPct;
 }
 
-bool CssStylesheetBuilder::begin(Arena& arena, CssOrigin origin, uint16_t maxRules, uint16_t maxCompounds) {
+bool CssStylesheetBuilder::begin(Arena& arena, CssOrigin origin, uint16_t maxRules, uint16_t maxCompounds,
+                                 uint16_t maxImportants) {
   arena_ = &arena;
   origin_ = origin;
   maxRules_ = maxRules;
   maxCompounds_ = maxCompounds;
   rules_ = arena.allocArray<CssRule>(maxRules);
   compounds_ = arena.allocArray<CssCompound>(maxCompounds);
+  // Default: room for !important declarations in a quarter of the rules.
+  maxImportants_ = maxImportants != 0xFFFF ? maxImportants : static_cast<uint16_t>(maxRules / 4 + 1);
+  importants_ = maxImportants_ > 0 ? arena.allocArray<CssDecl>(maxImportants_) : nullptr;
+  importantCount_ = 0;
   ruleCount_ = 0;
   compoundCount_ = 0;
   skippedSheets_ = 0;
@@ -639,6 +644,9 @@ void CssStylesheetBuilder::beginCount(CssOrigin origin) {
   maxCompounds_ = 65535;
   rules_ = nullptr;
   compounds_ = nullptr;
+  importants_ = nullptr;
+  importantCount_ = 0;
+  maxImportants_ = 65535;
   ruleCount_ = 0;
   compoundCount_ = 0;
   skippedSheets_ = 0;
@@ -748,7 +756,12 @@ void CssStylesheetBuilder::addText(const char* css, uint32_t len) {
       }
       if (countOnly_) {
         compoundCount_ = static_cast<uint16_t>(compoundCount_ + count);
+        if (hasImportant) ++importantCount_;
         ++ruleCount_;
+        continue;
+      }
+      if (hasImportant && importantCount_ >= maxImportants_) {
+        ++skippedSelectors_;
         continue;
       }
       // Store right to left: compounds[0] is the subject.
@@ -762,10 +775,14 @@ void CssStylesheetBuilder::addText(const char* css, uint32_t len) {
       rule.firstCompound = first;
       rule.compoundCount = count;
       rule.hasImportant = hasImportant ? 1 : 0;
+      rule.importantIndex = 0;
+      if (hasImportant) {
+        rule.importantIndex = importantCount_;
+        importants_[importantCount_++] = important;
+      }
       rule.specificity = specificity;
       rule.order = ruleCount_;
       rule.decl = normal;
-      rule.important = important;
       ++ruleCount_;
     }
   }
@@ -809,6 +826,8 @@ CssStylesheet CssStylesheetBuilder::finish() {
   sheet.ruleCount = ruleCount_;
   sheet.compounds = compounds_;
   sheet.compoundCount = compoundCount_;
+  sheet.importants = importants_;
+  sheet.importantCount = importantCount_;
   sheet.origin = origin_;
   sheet.contentHash = contentHash_;
   return sheet;
@@ -848,7 +867,7 @@ CssDecl cascadeFor(const CssStylesheet* const* sheets, uint8_t sheetCount, const
       const uint32_t order = static_cast<uint32_t>(s) << 16 | rule.order;
       if (count < kMaxMatches) matches[count++] = {origin, rule.specificity, order, &rule.decl};
       if (rule.hasImportant && count < kMaxMatches) {
-        matches[count++] = {static_cast<uint8_t>(5 - origin), rule.specificity, order, &rule.important};
+        matches[count++] = {static_cast<uint8_t>(5 - origin), rule.specificity, order, &sheet->importants[rule.importantIndex]};
       }
     }
   }
@@ -902,6 +921,37 @@ const char* builtInStylesheet() {
          "hr{margin-top:.5em;margin-bottom:.5em}"
          "head,script,style,title{display:none}";
 }
+
+#if __has_include("BuiltInSheet.inc") && !defined(XO_NO_COMPILED_SHEET)
+#include "BuiltInSheet.inc"
+const CssStylesheet* compiledBuiltInSheet() {
+  static const CssStylesheet sheet = [] {
+    CssStylesheet s;
+    s.rules = kBuiltInRules;
+    s.ruleCount = static_cast<uint16_t>(sizeof(kBuiltInRules) / sizeof(kBuiltInRules[0]));
+    s.compounds = kBuiltInCompounds;
+    s.compoundCount = static_cast<uint16_t>(sizeof(kBuiltInCompounds) / sizeof(kBuiltInCompounds[0]));
+    s.importants = kBuiltInImportants;
+    s.importantCount = kBuiltInImportantCount;
+    s.origin = CssOrigin::BuiltIn;
+    s.contentHash = kBuiltInTextHash;
+    return s;
+  }();
+  // Stale tables (the text changed, the file was not made again): parse at runtime.
+  static const bool fresh = [] {
+    const char* css = builtInStylesheet();
+    uint32_t h = 2166136261u;
+    for (const char* p = css; *p != '\0'; ++p) {
+      h ^= static_cast<uint8_t>(*p);
+      h *= 16777619u;
+    }
+    return h == kBuiltInTextHash;
+  }();
+  return fresh ? &sheet : nullptr;
+}
+#else
+const CssStylesheet* compiledBuiltInSheet() { return nullptr; }
+#endif
 
 }  // namespace book
 }  // namespace freeink
