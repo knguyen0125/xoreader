@@ -23,6 +23,7 @@
 #include "epub/PackageParsers.h"
 #include "epub/XmlSax.h"
 #include "text/CaseMap.h"
+#include "text/FigureBlock.h"
 #include "text/SmallCapsBlock.h"
 #include "text/arab_shaping.h"
 
@@ -689,6 +690,7 @@ class LayoutEngine : public XmlHandler {
     root.displayNone = false;
     root.insetPx = 0;
     root.transform = 0;
+    root.oldstyle = false;
     stack_[0] = root;
     stackTop_ = 0;
 
@@ -849,6 +851,53 @@ class LayoutEngine : public XmlHandler {
         i += 2;
         continue;
       }
+      // XOReader: figures. Digits before a fraction slash (U+2044) become
+      // numerator figures, digits after it denominator figures; other
+      // digits are old-style figures when the CSS asks for them. Each needs
+      // the font's figure block (FigureBlock.h); otherwise the digit stays.
+      if (c >= '0' && c <= '9') {
+        const uint32_t d = static_cast<uint32_t>(c - '0');
+        uint32_t cp = c;
+        if (fracDenominator_ && params_.font->covers(figureBlock::DENOMINATOR + d)) {
+          cp = figureBlock::DENOMINATOR + d;
+        } else if (stack_[stackTop_].oldstyle && params_.font->covers(figureBlock::OLDSTYLE + d)) {
+          cp = figureBlock::OLDSTYLE + d;
+        }
+        if (pendingSpace_) {
+          appendRaw(' ');
+          pendingSpace_ = false;
+        }
+        if (fracDenominator_ || digitRunEnd_ != parLen_ || digitRunLen_ >= sizeof(digitRun_)) {
+          digitRunStart_ = parLen_;
+          digitRunLen_ = 0;
+        }
+        if (!fracDenominator_) digitRun_[digitRunLen_++] = static_cast<uint8_t>(d);
+        appendCodepoint(cp);
+        digitRunEnd_ = parLen_;
+        continue;
+      }
+      if (i + 2 < len && u[0] == 0xE2 && u[1] == 0x81 && u[2] == 0x84) {  // U+2044 fraction slash
+        // Rewrite the digits just before it as numerators, when nothing
+        // else (no span start) came between them and the slash.
+        if (digitRunLen_ > 0 && digitRunEnd_ == parLen_ && !pendingSpace_ &&
+            (spanCount_ == 0 || spans_[spanCount_ - 1].start <= digitRunStart_) &&
+            params_.font->covers(figureBlock::NUMERATOR + digitRun_[0])) {
+          parLen_ = digitRunStart_;
+          for (uint32_t k = 0; k < digitRunLen_; ++k) appendCodepoint(figureBlock::NUMERATOR + digitRun_[k]);
+          fracDenominator_ = true;
+        }
+        digitRunLen_ = 0;
+        if (pendingSpace_) {
+          appendRaw(' ');
+          pendingSpace_ = false;
+        }
+        appendCodepoint(0x2044);
+        digitRunEnd_ = parLen_;
+        i += 2;
+        continue;
+      }
+      fracDenominator_ = false;
+      digitRunLen_ = 0;
       // XOReader: text-transform, then small caps. A letter in small caps
       // maps to its glyph in the font's small-caps block (U+E800 + index,
       // SmallCapsBlock.h); without that block it falls back to the capital.
@@ -936,6 +985,7 @@ class LayoutEngine : public XmlHandler {
     bool displayNone;
     int16_t insetPx;  // XOReader: left margin + padding of the enclosing blocks
     uint8_t transform;  // XOReader: text-transform, 0 none, 1 uppercase, 2 lowercase
+    bool oldstyle;      // XOReader: font-variant-numeric: oldstyle-nums
   };
 
   struct ParaStyle {
@@ -978,6 +1028,7 @@ class LayoutEngine : public XmlHandler {
     if (decl.smallCaps == 0 || decl.smallCaps == 1) next.flags &= static_cast<uint8_t>(~kStyleAllSmallCaps);
     if (decl.smallCaps == 0) next.flags &= static_cast<uint8_t>(~kStyleSmallCaps);
     if (decl.textTransform >= 0) next.transform = static_cast<uint8_t>(decl.textTransform);
+    if (decl.oldstyleNums >= 0) next.oldstyle = decl.oldstyleNums == 1;
     if (block) {
       const int32_t inset = static_cast<int32_t>(sizePxForPct(next.sizePct)) *
                             ((decl.marginLeftPct > 0 ? decl.marginLeftPct : 0) +
@@ -1873,6 +1924,12 @@ class LayoutEngine : public XmlHandler {
   uint8_t cssDepth_ = 0;
   uint16_t cssOverflow_ = 0;
   int32_t carryBeforePx_ = 0;  // margin passed on from empty containers
+  // XOReader: the digits just appended (for fractions).
+  uint8_t digitRun_[8] = {};
+  uint32_t digitRunLen_ = 0;
+  uint32_t digitRunStart_ = 0;
+  uint32_t digitRunEnd_ = UINT32_MAX;
+  bool fracDenominator_ = false;
   uint8_t latchOwner_ = 0;     // CSS depth of the element that latched the paragraph
 
   // The small-cap codepoint for `cp`, or `cp` itself (not a letter).

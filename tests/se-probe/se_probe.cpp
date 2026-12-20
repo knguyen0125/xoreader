@@ -30,6 +30,11 @@ std::string decodeSmallCaps(const std::string& s) {
     const auto* u = reinterpret_cast<const unsigned char*>(s.data() + i);
     if (u[0] >= 0xE0 && u[0] < 0xF0 && i + 2 < s.size()) {
       const uint32_t cp = (u[0] & 0x0Fu) << 12 | (u[1] & 0x3Fu) << 6 | (u[2] & 0x3Fu);
+      if (cp >= 0xEB00 && cp <= 0xEB29) {  // figure block (FigureBlock.h): back to the digit
+        out += static_cast<char>('0' + (cp & 0xF));
+        i += 2;
+        continue;
+      }
       if (smallCapsBlock::isReserved(cp)) {
         const uint32_t letter = smallCapsBlock::kLetters[cp - smallCapsBlock::PUA_BASE];
         if (letter < 0x80) {
@@ -206,7 +211,11 @@ int main(int argc, char** argv) {
   // Small caps: the run carries small-cap glyphs from the font's block
   // (U+E800 + index, UTF-8 EE A0..A7 xx), or at least the small-caps flag.
   const auto smallCaps = [&](const Run& r) {
-    const bool glyphs = r.raw != r.text;  // decoding changed it: it holds small-cap glyphs
+    const bool glyphs = r.raw.find("\xEE\xA0") != std::string::npos || r.raw.find("\xEE\xA1") != std::string::npos ||
+                        r.raw.find("\xEE\xA2") != std::string::npos || r.raw.find("\xEE\xA3") != std::string::npos ||
+                        r.raw.find("\xEE\xA4") != std::string::npos || r.raw.find("\xEE\xA5") != std::string::npos ||
+                        r.raw.find("\xEE\xA6") != std::string::npos || r.raw.find("\xEE\xA7") != std::string::npos ||
+                        r.raw.find("\xEE\xA8") != std::string::npos;  // U+E800..U+EA3F: small-cap glyphs
     const bool flag = (r.flags & 0x20) != 0;
     return std::make_pair(glyphs, std::string(glyphs ? "small-cap glyphs" : (flag ? "requested, but the font has no small-cap glyphs" : "not requested")));
   };
@@ -257,6 +266,13 @@ int main(int argc, char** argv) {
   add("i-italic", "<i> (italic by default)", "italic", find(runs, "Italic"), [&](const Run& r) {
     return std::make_pair((r.flags & StyleItalic) != 0, (r.flags & StyleItalic) ? "italic" : "upright");
   });
+  add("body-oldstyle-figures", "body { font-variant-numeric: oldstyle-nums }", "old-style figures", find(runs, "1814"),
+      [&](const Run& r) {
+        // Old-style figures are U+EB00 + digit (FigureBlock.h), UTF-8 EE AC 80..89.
+        const bool osf = r.raw.find("\xEE\xAC\x80") != std::string::npos ||
+                         r.raw.find("\xEE\xAC\x81") != std::string::npos;
+        return std::make_pair(osf, std::string(osf ? "old-style figures" : "lining figures"));
+      });
   add("i-em-upright", "i > em { font-style: normal }", "upright", find(runs, "Nestedword"), [&](const Run& r) {
     return std::make_pair((r.flags & StyleItalic) == 0, (r.flags & StyleItalic) ? "italic" : "upright");
   });

@@ -20,7 +20,7 @@ BUILDER="$FONTS/crosspoint-tools/scripts/font-builder"
 FB="$BUILDER/default-fallback-fonts"
 
 build_size() {
-  "$PY" "$FONTS/convert_smallcaps.py" --recentre "$BUILDER/fontconvert_sdcard.py" \
+  "$PY" "$ROOT/scripts/figure_blocks.py" "$FONTS" --recentre "$BUILDER/fontconvert_sdcard.py" \
     --name ND_Bitter_M_SC --size "$1" --intervals reading,default,vietnamese \
     --force-autohint --output-dir "$OUT" --darken-aa \
     --regular "$FONTS/Bitter/static/Bitter-Medium.ttf" \

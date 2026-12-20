@@ -128,9 +128,10 @@ Remaining at 7 pt: word spaces look narrow. The space is 2.8 px, and the hinted 
 | Hyphenation is off by default | `--hyphenate` turns it on. `--no-hyphenate` stays. The probe passes 22 of 22 with and without hyphenation. |
 | `text-transform: uppercase`, `lowercase`, `none` | SE's compatible build writes `all-small-caps` as `small-caps` + `text-transform: lowercase`. Before this change, "AD" and acronyms stayed in full capitals. |
 | Superscript raise and size | Raised by a third of the paragraph size (about 10 px at 14 pt), not of the superscript's own size (about 4 px). `sup` and `sub` are 0.75 em, not 0.5 em, so "st" in "1st" reaches the top of the digit. |
+| Old-style figures and fractions | `scripts/figure_blocks.py` wraps the crosspoint-reader font build and adds Bitter's `onum`, `numr` and `dnom` digits at U+EB00–U+EB29 (header flag 0x0004). The engine reads `font-variant-numeric` and maps digits around a fraction slash (U+2044). Bitter has superior figures (`sups`) only for digits, so `<sup>` keeps the scaled glyphs. |
 | Feature test book | `tests/se-features/` has a test for each SE pattern and a checklist with the results. |
 
-Corpus at 14 pt with these changes: 2,841 chapters (0 failed), 106,606 pages, 34.7 s host layout time, layout arena peak 109.4 KB. The baseline at the same settings: 56,782 pages, 21.5 s.
+Corpus at 14 pt with these changes: 2,841 chapters (0 failed), 106,618 pages, 31.9 s host layout time, layout arena peak 109.5 KB. The probe has 23 checks now (old-style figures added) and passes all of them at 7, 14 and 20 pt. The baseline at the same settings: 56,782 pages, 21.5 s.
 
 ### Results after the update
 

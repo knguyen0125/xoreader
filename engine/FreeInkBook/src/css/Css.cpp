@@ -176,6 +176,12 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
     if (containsWord(value, valueLen, "all-small-caps")) decl->smallCaps = 2;
     else if (containsWord(value, valueLen, "small-caps")) decl->smallCaps = 1;
     else if (valueIs("normal")) decl->smallCaps = 0;
+    if (containsWord(value, valueLen, "oldstyle-nums")) decl->oldstyleNums = 1;
+    else if (containsWord(value, valueLen, "lining-nums")) decl->oldstyleNums = 0;
+  } else if (propIs("font-variant-numeric")) {
+    // XOReader: old-style figures (SE sets them on body).
+    if (containsWord(value, valueLen, "oldstyle-nums")) decl->oldstyleNums = 1;
+    else if (containsWord(value, valueLen, "lining-nums") || valueIs("normal")) decl->oldstyleNums = 0;
   } else if (propIs("text-transform")) {
     // XOReader. SE's compatible build writes all-small-caps as
     // small-caps + text-transform: lowercase.
@@ -502,6 +508,7 @@ void CssDecl::applyOver(const CssDecl& over) {
   if (over.vertAlign >= 0) vertAlign = over.vertAlign;
   if (over.smallCaps >= 0) smallCaps = over.smallCaps;
   if (over.textTransform >= 0) textTransform = over.textTransform;
+  if (over.oldstyleNums >= 0) oldstyleNums = over.oldstyleNums;
   if (over.positionAbsolute >= 0) positionAbsolute = over.positionAbsolute;
   if (over.offscreen >= 0) offscreen = over.offscreen;
   if (over.widthPct >= 0) widthPct = over.widthPct;

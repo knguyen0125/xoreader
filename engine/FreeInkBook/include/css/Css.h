@@ -61,6 +61,7 @@ struct CssDecl {
   int8_t vertAlign = -1;          // -1 unset, 0 baseline, 1 super, 2 sub
   int8_t smallCaps = -1;          // -1 unset, 0 normal, 1 small-caps, 2 all-small-caps
   int8_t textTransform = -1;      // XOReader: -1 unset, 0 none, 1 uppercase, 2 lowercase
+  int8_t oldstyleNums = -1;       // XOReader: -1 unset, 0 lining (normal), 1 old-style figures
   int8_t positionAbsolute = -1;   // -1 unset, 1 absolute/fixed, 0 static
   int8_t offscreen = -1;          // 1 = left/top far negative
   int8_t widthPct = -1;           // -1 unset; width in % of the container

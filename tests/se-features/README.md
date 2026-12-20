@@ -49,7 +49,7 @@ Notes:
 
 ## Results: 2026-12-20, 14 pt, aa4, hyphenation off
 
-Updated after the fixes for all small caps, `text-transform`, the superscript raise and the superscript size (layout revision 1004).
+Updated after the fixes for all small caps, `text-transform`, the superscript raise and size, and old-style and fraction figures (layout revision 1005).
 
 Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or **Fail**.
 
@@ -60,7 +60,7 @@ Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or 
 | Title page | SVG title as an image, full width, 3 em top margin; hidden text | **Partial**: image shows, text hidden; image small, not full width | **Partial**: same |
 | Imprint | Centered logo; justified paragraphs, 75 % wide, smaller | **Partial**: logo and text show; `width: 75%` and `font-size: smaller` ignored | **Fail**: no paragraphs |
 | Dedication | Centered, upright, top margin | **Pass** | **Fail**: no text |
-| Full-page epigraph | Centered block, italic, `em` upright, citation in small caps | **Partial**: styles correct; no top margin, block not centered | **Fail**: only the citation shows |
+| Full-page epigraph | Centered block, italic, `em` upright, citation in small caps | **Partial**: styles correct; no top margin; the block is not centered (`display: inline-block`, `margin: auto` and `max-width: 80%` are not supported) | **Fail**: only the citation shows |
 | Half title page | Title one fifth down the page | **Partial**: title correct, but at the top of the page | **Fail**: not shown |
 | Part title page | "Part I" bold small caps, title in small caps, one fifth down | **Partial**: text correct; no top margin (`hgroup:has(h2)` and the top margin at a page top are not applied) | **Fail**: heading only |
 | Ordinal heading, first paragraph, indents | Centered small caps; no indent after a heading, `hr` or `p.continued` | **Pass** | **Fail**: paragraphs not shown |
@@ -72,7 +72,8 @@ Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or 
 | Era abbreviation "AD" | All small caps | **Pass** | **Fail** |
 | `sup` | Raised superscript, as in "1st" and "mc²" | **Pass**: 0.75 em, raised by a third of the paragraph size (about 10 px); the top of "st" lines up with the top of "1" | **Fail** |
 | `sub`, noteref | Lowered subscript; small raised noteref | **Pass** | **Fail** |
-| Old-style figures | `oldstyle-nums` | **Fail**: lining figures (no OpenType figures in `.cpfont`) | **Fail** |
+| Old-style figures | `oldstyle-nums` | **Pass**: Bitter's `onum` figures from the `.cpfont` figure block | **Fail** |
+| Fractions with a fraction slash ("3⁄8") | Numerator and denominator figures, like ½ | **Pass**: Bitter's `numr` and `dnom` figures | **Fail** |
 | Quotes, dashes, ellipses, no-break spaces | Curly quotes; dashes and ellipses do not start a line | **Pass** | **Fail** |
 | Two-em and three-em dashes (⸺ ⸻) | One continuous dash | **Partial**: drawn as separate dashes with gaps | **Fail** |
 | Heading with epigraph in `<header>` | Centered, italic epigraph, citation below | **Pass** | **Partial**: only the citation |
@@ -142,6 +143,7 @@ Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or 
 
 | Finding | Effect | Where to look |
 |---|---|---|
+| Fixed: old-style figures and fractions | The `.cpfont` build leaves out glyphs without a codepoint. `scripts/figure_blocks.py` adds Bitter's `onum`, `numr` and `dnom` digits at U+EB00–U+EB29. The engine reads `font-variant-numeric`, and maps digits around U+2044 to numerators and denominators. | `text/FigureBlock.h`, `scripts/figure_blocks.py` |
 | Fixed: all small caps and `sup` | `se build` writes `all-small-caps` as `small-caps` + `text-transform: lowercase`. The engine now reads `text-transform`. The superscript raise is now a third of the paragraph size, not of the superscript size. | `text/CaseMap.h`, `ChapterLayout.cpp` |
 | Baseline hides almost all text | The SDK matcher uses only the last part of a selector, so `se.css`'s title-page rule (`... p { position: absolute; left: -999em }`) hides every `p` | SDK FreeInkBook (the reason for ADR 0003) |
 | Book `!important` not applied to `text-align` | A book cannot force alignment | Cascade in `Css.cpp` |
