@@ -148,11 +148,14 @@ int main(int argc, char** argv) {
         std::vector<uint8_t> bw(static_cast<size_t>(wb) * ph, 0xFF), lsb(bw.size(), 0), msb(bw.size(), 0);
         const FrameFormat formats[3] = {FrameFormat::X4Bw, FrameFormat::X4GrayLsb, FrameFormat::X4GrayMsb};
         uint8_t* planes[3] = {bw.data(), lsb.data(), msb.data()};
+        // As on the X4: one open page, the first pass records, the others replay.
+        reader.beginPage(c, p);
         for (int k = 0; k < 3; ++k) {
           FrameTarget t{planes[k], static_cast<int16_t>(pw), static_cast<int16_t>(ph), static_cast<int16_t>(wb),
                         formats[k], FrameRotation::Portrait};
-          reader.renderPageTo(c, p, t);
+          reader.drawOpenPage(t);
         }
+        reader.endPage();
         static const uint8_t kGray[4] = {255, 196, 124, 17};  // white, light, dark, black (simulator aa4)
         uint32_t diff = 0;
         for (int y = 0; y < image.height; ++y) {

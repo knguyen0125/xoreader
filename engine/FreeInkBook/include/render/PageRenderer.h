@@ -59,6 +59,29 @@ struct FrameTarget {
   FrameRotation rotation = FrameRotation::None;
 };
 
+// XOReader: a page's glyph draws, recorded in its first pass and replayed
+// in the others (the X4 draws a page 4 times), with no font lookups.
+// `stable` must say whether glyph pixels stay valid for the whole page
+// (they do in CpFont's page store); if one does not, no list is made.
+struct DrawItem {
+  const uint8_t* pixels;  // nullptr: a solid box (underline)
+  int16_t x;
+  int16_t y;
+  int16_t w;
+  int16_t h;
+  uint8_t strikes;  // 2 for synthetic bold
+  uint8_t pad;
+};
+struct DrawList {
+  DrawItem* items = nullptr;
+  uint16_t cap = 0;
+  uint16_t count = 0;
+  bool recording = false;
+  bool complete = false;
+  bool (*stable)(const uint8_t* pixels, void* user) = nullptr;
+  void* user = nullptr;
+};
+
 class PageRenderer {
  public:
   // Draws the page's text runs. Glyph advances and kerning replay exactly
@@ -69,7 +92,10 @@ class PageRenderer {
   // XOReader: with `fine`, the pen moves in 1/16 px and each glyph is
   // placed at the rounded pen position, as layout measured it.
   static uint32_t renderText(const Page& page, FontChain& fonts, const FrameTarget& target,
-                             uint32_t* firstMissingOut = nullptr, FineMetrics* fine = nullptr);
+                             uint32_t* firstMissingOut = nullptr, FineMetrics* fine = nullptr,
+                             DrawList* record = nullptr);
+  // XOReader: draws a complete DrawList (the page's text) into `target`.
+  static void replay(const DrawList& list, const FrameTarget& target);
 
   // Draws the page's images (streaming decode + Bayer dither). `source`/
   // `zip` are the open book; scratch is released before returning.

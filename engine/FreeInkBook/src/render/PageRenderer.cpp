@@ -219,8 +219,22 @@ struct ImageBlit {
 }  // namespace
 
 uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const FrameTarget& target,
-                                  uint32_t* firstMissingOut, FineMetrics* fine) {
+                                  uint32_t* firstMissingOut, FineMetrics* fine, DrawList* record) {
   uint32_t missing = 0;
+  if (record != nullptr) {
+    record->count = 0;
+    record->recording = record->items != nullptr && record->stable != nullptr;
+    record->complete = false;
+  }
+  const auto add = [&](const uint8_t* pixels, int32_t x, int32_t y, int32_t w, int32_t h, int strikes) {
+    if (record == nullptr || !record->recording) return;
+    if (record->count >= record->cap || (pixels != nullptr && !record->stable(pixels, record->user))) {
+      record->recording = false;
+      return;
+    }
+    record->items[record->count++] = {pixels, static_cast<int16_t>(x), static_cast<int16_t>(y),
+                                      static_cast<int16_t>(w), static_cast<int16_t>(h), static_cast<uint8_t>(strikes), 0};
+  };
   for (uint16_t r = 0; r < page.runCount; ++r) {
     const PageTextRun& run = page.runs[r];
     int32_t pen16 = run.x * 16;  // XOReader: pen position in 1/16 px
@@ -244,6 +258,7 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
         // no bold face is registered; advance stays the measured one.
         const int strikes =
             (run.styleFlags & StyleBold) != 0 && (faceFlags & StyleBold) == 0 ? 2 : 1;
+        add(glyph->pixels, penX + glyph->xoff, run.baselineY + glyph->yoff, glyph->width, glyph->height, strikes);
         for (int s = 0; s < strikes; ++s) {
           if (blitGlyphX4Portrait(target, *glyph, penX + glyph->xoff + s, run.baselineY + glyph->yoff)) continue;
           for (uint16_t gy = 0; gy < glyph->height; ++gy) {
@@ -262,13 +277,38 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
     if (run.styleFlags & StyleUnderline) {
       const int32_t y = run.baselineY + (run.sizePx >= 24 ? 3 : 2);
       const int32_t thickness = run.sizePx >= 28 ? 2 : 1;
+      const int32_t endX = (pen16 + 8) >> 4;
+      add(nullptr, run.x, y, endX - run.x, thickness, 1);
       for (int32_t t = 0; t < thickness; ++t) {
-        const int32_t endX = (pen16 + 8) >> 4;
         for (int32_t x = run.x; x < endX; ++x) inkPixel(target, x, y + t, 255);
       }
     }
   }
+  if (record != nullptr && record->recording) record->complete = true;
   return missing;
+}
+
+void PageRenderer::replay(const DrawList& list, const FrameTarget& target) {
+  for (uint16_t i = 0; i < list.count; ++i) {
+    const DrawItem& it = list.items[i];
+    if (it.pixels == nullptr) {
+      for (int32_t y = it.y; y < it.y + it.h; ++y) {
+        for (int32_t x = it.x; x < it.x + it.w; ++x) inkPixel(target, x, y, 255);
+      }
+      continue;
+    }
+    GlyphBitmap g{};
+    g.pixels = it.pixels;
+    g.width = static_cast<uint16_t>(it.w);
+    g.height = static_cast<uint16_t>(it.h);
+    for (int s = 0; s < it.strikes; ++s) {
+      if (blitGlyphX4Portrait(target, g, it.x + s, it.y)) continue;
+      for (int32_t gy = 0; gy < it.h; ++gy) {
+        const uint8_t* row = it.pixels + gy * it.w;
+        for (int32_t gx = 0; gx < it.w; ++gx) inkPixel(target, it.x + gx + s, it.y + gy, row[gx]);
+      }
+    }
+  }
 }
 
 void PageRenderer::drawLevelsRow(const FrameTarget& t, int32_t x, int32_t y, const uint8_t* packed, uint16_t width) {

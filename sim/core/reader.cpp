@@ -486,7 +486,15 @@ bool Reader::beginPage(size_t chapterIndex, uint32_t pageIndex) {
     const PageImage& image = openPage_.images[i];
     if (image.href != nullptr && strncmp(image.href, "#xo:", 4) != 0) ensureImageLevels(image);
   }
+  drawList_ = DrawList{};
   if (family_ != nullptr) {
+    // The draw list (about 1,500 glyphs), then the page's glyph bitmaps in
+    // the rest of the work block.
+    constexpr uint16_t kDrawCap = 1536;
+    drawList_.items = renderArena_.allocArray<DrawItem>(kDrawCap);
+    drawList_.cap = drawList_.items != nullptr ? kDrawCap : 0;
+    drawList_.user = family_;
+    drawList_.stable = [](const uint8_t* px, void* user) { return static_cast<CpFamily*>(user)->inPageStore(px); };
     // The rest of the work block holds this page's glyph bitmaps.
     const size_t freeBytes = layoutBuf_.size() - renderArena_.mark();
     const size_t cap = freeBytes > 64 * 1024 ? 64 * 1024 : freeBytes;
@@ -503,7 +511,12 @@ bool Reader::beginPage(size_t chapterIndex, uint32_t pageIndex) {
 BookStatus Reader::drawOpenPage(const FrameTarget& target) {
   if (!pageOpen_) return BookStatus::NotFound;
 #if XO_ENGINE
-  PageRenderer::renderText(openPage_, fonts_, target, nullptr, params_.fine);
+  if (drawList_.complete) {
+    PageRenderer::replay(drawList_, target);
+  } else {
+    PageRenderer::renderText(openPage_, fonts_, target, nullptr, params_.fine,
+                             drawList_.items != nullptr ? &drawList_ : nullptr);
+  }
   PageRenderer::renderRules(openPage_, target);
   for (uint16_t i = 0; i < openPage_.imageCount; ++i) {
     const PageImage& image = openPage_.images[i];

@@ -146,6 +146,7 @@ class Reader {
   Page openPage_{};
   size_t openMark_ = 0;
   bool pageOpen_ = false;
+  freeink::book::DrawList drawList_{};  // the open page's text, recorded in its first pass
 #if XO_ENGINE
   // Images: each one decoded once into a 2-bit level file in the page cache.
   static void imageLevelsName(const freeink::book::PageImage& image, char* out, size_t cap);
