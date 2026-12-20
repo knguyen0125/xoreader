@@ -4,7 +4,7 @@ This file tells a new agent (or person) what XOReader is, what is done, how to b
 
 **Rule: keep this file current.** When a change adds a feature, a measurement, a pitfall or an open task, update the matching section in the same commit. Update the "Last updated" line.
 
-Last updated: 2026-12-21 (per-chapter layout on the press, as CrossPoint).
+Last updated: 2026-12-21, 02:00 (end of session: faster chapter box, cold-cache test, to-do list).
 
 ## 1. What XOReader is
 
@@ -32,15 +32,24 @@ XOReader is a custom firmware for Xteink-class e-readers that focuses on typogra
 | CSS | Selectors and cascade origins. Settings are a user-origin stylesheet. `text-transform`, `sup`/`sub` at 0.75 em, centered blocks, insets, % top margins, lists, tables (borders, whole rows, repeated `thead`), `!important` stored apart. The built-in sheet is in flash (`BuiltInSheet.inc`). |
 | Text | aa4 (4 gray levels) is the only render mode. Size in pt (default 14). Glyph positions in 1/16 px. Hyphenation off by default. |
 | Fonts | `.cpfont` read on demand through small caches. Real small caps, old-style and fraction figures, ff/ffi/ffl ligatures (U+EB00 blocks and U+FB00–FB04 from `scripts/figure_blocks.py`). |
-| X4 spike | Runs on the user's X4. Per-chapter layout, as CrossPoint: a chapter is laid out only on the press that needs it, behind a "Preparing chapter…" box (no layout in advance, so a press never waits on a silent layout). Next page prepared and its first pass drawn while idle. Draw list replays glyphs in the later passes. Chapters, CSS and images extracted to the SD cache before use. 64 KB work block. Everything is logged. |
+| X4 spike | Runs on the user's X4. Per-chapter layout, as CrossPoint: a chapter is laid out only on the press that needs it, behind a "Preparing chapter…" box drawn straight over the frame buffer (shows 0.59–0.65 s after the press). No layout in advance, so a press never waits on a silent layout. The user tested it with warm and cold caches: "it feels fine". Next page prepared and its first pass drawn while idle. Draw list replays glyphs in the later passes. Chapters, CSS and images extracted to the SD cache before use. 64 KB work block. Everything is logged. |
 
-### Not started or open
+### Device state now
 
-1. **ADR 0001 (accepted): hybrid glyph path with a new `.xofont` format and its own converter.** Production quality, with a local `test.sh`. KOReader-like search is not in scope. It waits for the X4 limits, which are now known (section 5).
-2. **Vietnamese and other-script pages do not fit the glyph store.** The store keeps glyphs unpacked at 8 bits per pixel. These pages need up to 53 KB. Then the draw list is not used, and the gray passes take 0.8–1.2 s. Planned fix: keep the 2-bit glyphs packed in the store, and read 2-bit values in the blit.
-3. **Back turns are slower (about 1 s).** Only the next page is prepared.
-4. **Write the measured X4 limits into `poc/README.md`.**
-5. **Later:** reading position saved over restarts, a book block for very long books (the 642-chapter book needs 140 KB), refresh-frequency setting (the user chose a full refresh every 10th page).
+**The X4 runs the `x4-cold` test build.** It clears `/xo/cache` at every boot and skips the benchmark. Flash `-e x4` again before normal use (section 4, step 3).
+
+### To-do (in priority order)
+
+1. **Flash the normal build (`-e x4`) back to the X4.**
+2. **2-bit glyph store for non-Latin pages.** The store keeps glyphs unpacked at 8 bits per pixel. Vietnamese and other-script pages need up to 53 KB, so the draw list is not used and the gray passes take 0.8–1.2 s. The first page of chapter X ("Other Scripts") took 8.5 s. Fix: keep the 2-bit glyphs packed in the store and read 2-bit values in the blit (about 4 times smaller). Check with `XO_STORE_TRACE=1 … --work 64` on `Book T` (now 142 of 209 pages without a draw list).
+3. **Slow first layout of the imprint chapter (5.2 s for 3 pages, cold).** Other cold chapters take 0.3–3 s. Find out why (likely font tables loaded cold during the first layout after boot).
+4. **Back turns are slower (1.0–1.1 s).** Only the next page is prepared. Prepare the previous page too, if memory allows.
+5. **A press kept during the gray pass turns to a page that is not prepared** (+70–350 ms of drawing).
+6. **Cold-boot drawing is slow.** After a restart the glyph cache is empty: the first pages draw in 100–550 ms instead of under 100 ms. The cover decode on a cold title page took 4.2 s.
+7. **Layout speed.** Cold chapter layout is 0.3–3 s (an advance table is one idea).
+8. **Write the measured X4 limits into `poc/README.md`.**
+9. **ADR 0001 (accepted): hybrid glyph path with a new `.xofont` format and its own converter.** Production quality, with a local `test.sh`. KOReader-like search is not in scope. The X4 limits it waited for are now known (section 5).
+10. **Later:** reading position saved over restarts, a book block for very long books (the 642-chapter book needs 140 KB), refresh-frequency setting (the user chose a full refresh every 10th page), a reader UI (the spike has none).
 
 ## 3. Build and test (host)
 
@@ -79,7 +88,7 @@ Steps to flash the spike and read its log:
 5. To feel first-time use, build and flash `-e x4-cold` (`.pio/build/x4-cold/firmware.bin`). It clears `/xo/cache` at every boot and skips the benchmark. Flash `-e x4` again after the test.
 6. To restore CrossPoint, flash `crosspoint-2.1.0-x3-x4.bin` at 0x10000 the same way.
 
-Log tags: `[MEM]` heap, `[LAYOUT]` each chapter layout with its reason (`boot`, `on press`, `next chapter, cached`, `benchmark`) and unzip time, `[PREP]` page preparation, `[INPUT]` every press decision, `[PAGE]` pass times plus glyph store use and draw list state, `[TURN]` press-to-page times.
+Log tags: `[MEM]` heap, `[LAYOUT]` each chapter layout with its reason (`boot`, `on press`, `next chapter, cached`, `benchmark`) and unzip time, `[PREP]` page preparation, `[INPUT]` every press decision, `[PAGE]` pass times plus glyph store use and draw list state, `[TURN]` press-to-page times, `[WAIT]` time until the chapter box shows, `[CACHE]` cache cleared (`x4-cold` only).
 
 ## 5. Measured on the X4 (2026-12-21)
 
@@ -90,7 +99,7 @@ Log tags: `[MEM]` heap, `[LAYOUT]` each chapter layout with its reason (`boot`, 
 | Lowest free heap while reading | 54–64 KB (was 13.5 KB with a 100 KB block and no extraction) |
 | Book open | 0.16 s; 0.73 s the first time (CSS files extracted once) |
 | Book open to first chapter ready | 0.05–0.4 s more (was 29 s for whole-book layout) |
-| New chapter, first time | box (0.6 s refresh) + unzip 0.1–0.4 s + layout 0.4–3 s, on the press. Later: from the SD cache in about 50 ms. |
+| New chapter, first time | box after 0.59–0.65 s, then unzip 0.08–0.4 s + layout 0.3–3 s (5.2 s for the imprint, see to-do 3); new page 1.5–4 s after the press. Later: from the SD cache in about 50 ms. |
 | Forward turn to a prepared page | press to refresh start 0–1 ms. Page done 0.82–0.85 s: B/W refresh 585 ms, gray passes 60–80 ms, gray refresh 145 ms, restore 30–43 ms. |
 | Full refresh (every 10th page) | 1.8 s refresh, about 2.05 s turn |
 | Image page, first visit | about 1.4–1.5 s (decoded once to a `.lvl` file) |
@@ -111,11 +120,12 @@ Log tags: `[MEM]` heap, `[LAYOUT]` each chapter layout with its reason (`boot`, 
 11. **CSS parsed through the inflater needs about 43 KB more scratch.** Extract CSS before parsing. Without this, a large compressed CSS file lost rules at a 64 KB block (`corpus-10`: 2,576 pages instead of 2,310).
 12. **The built-in stylesheet is generated.** After a change to the built-in CSS, run `scripts/gen-builtin-sheet.sh`. `--check` tests that the generated file is current.
 13. **Reader mode on the display does not change the 585 ms refresh.** CrossPoint's logged 470 ms most likely does not include the SPI transfer.
-14. **Input rules (the user's choice):** a press before the new page is visible is dropped. One press during the gray pass is kept and turns the page next. A burst gives one turn.
-15. **Edit scripts must assert that the old text occurs exactly once.** Unchecked edits once failed silently, and the old firmware was flashed.
-16. **A layout in idle time blocks presses.** The spike runs in one loop: a press waits until the layout ends, with nothing on screen. A layout prefetch of the next chapter caused "stuck" turns after each flash (cold caches). Lay out only on a press, behind the box.
-17. **Cold caches make the device feel slow after a flash.** A new `kLayoutRevision` or new extraction file names rebuild every chapter, and a restart empties the glyph cache (first pages draw 230–610 ms instead of under 100 ms). Judge speed with warm caches, and say which state a measurement used.
-18. **Fonts:** `.cpfont` files come from `scripts/build-cpfonts.sh` (needs the crosspoint-reader font pipeline). Ligatures and figure blocks come from `scripts/figure_blocks.py`. The fonts use autohinting and `--darken-aa`, so about 84 % of ink pixels are black.
+14. **Feedback must come fast, or the user presses twice.** A second press before the new page shows is dropped (rule below). With slow feedback, the user thinks the first press was lost. Show something within about 0.6 s.
+15. **Input rules (the user's choice):** a press before the new page is visible is dropped. One press during the gray pass is kept and turns the page next. A burst gives one turn.
+16. **Edit scripts must assert that the old text occurs exactly once.** Unchecked edits once failed silently, and the old firmware was flashed.
+17. **A layout in idle time blocks presses.** The spike runs in one loop: a press waits until the layout ends, with nothing on screen. A layout prefetch of the next chapter caused "stuck" turns after each flash (cold caches). Lay out only on a press, behind the box.
+18. **Cold caches make the device feel slow after a flash.** A new `kLayoutRevision` or new extraction file names rebuild every chapter, and a restart empties the glyph cache (first pages draw 230–610 ms instead of under 100 ms). Judge speed with warm caches, and say which state a measurement used.
+19. **Fonts:** `.cpfont` files come from `scripts/build-cpfonts.sh` (needs the crosspoint-reader font pipeline). Ligatures and figure blocks come from `scripts/figure_blocks.py`. The fonts use autohinting and `--darken-aa`, so about 84 % of ink pixels are black.
 
 ## 7. Working agreements with the user
 

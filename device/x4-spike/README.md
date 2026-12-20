@@ -23,6 +23,8 @@ Buttons: Down or Right = next page, Up or Left = previous page, Confirm = log he
 | `[INPUT]` | Each press and what the spike did with it (turn, dropped and why, kept during the gray pass) |
 | `[PAGE]` | Each page: pass and refresh times, glyph store use, and whether the draw list was used |
 | `[TURN]` | Press to refresh start and press to page done, with each part |
+| `[WAIT]` | Time until the "Preparing chapter…" box shows |
+| `[CACHE]` | Files removed from `/xo/cache` at boot (test build `x4-cold` only) |
 | `[ERR]`, `[MSG]` | Errors and messages |
 
 If the memory blocks do not fit, the spike stops before it allocates them and logs by how much they are too large. That is a result, not a crash.
@@ -80,3 +82,7 @@ Note: The commands flash only the app at 0x10000. The bootloader, the partition 
 ## The CrossPoint baseline (no flashing)
 
 CrossPoint release builds log a `[MEM]` line every 10 seconds (free heap, minimum free heap, largest block). To get CrossPoint's numbers for the same book, connect the X4 with CrossPoint on it, open the book, and run step 7.
+
+## Cold-cache test build
+
+`pio run -e x4-cold` builds a variant that clears `/xo/cache` at every boot and skips the benchmark. Use it to feel first-time use of a book. Flash `-e x4` again after the test.
