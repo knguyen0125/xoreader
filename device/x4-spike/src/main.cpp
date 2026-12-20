@@ -206,9 +206,12 @@ void showPage(uint32_t pressedAt = 0) {
                 static_cast<unsigned>(t1 - t0), static_cast<unsigned>(t2 - t1), static_cast<unsigned>(t3 - t2),
                 static_cast<unsigned>(t4 - t3), static_cast<unsigned>(t5 - t4), static_cast<unsigned>(t5 - t0));
   if (pressedAt != 0) {
-    Serial.printf("[TURN] %s page: press to refresh start %u ms, press to page done %u ms\n",
+    Serial.printf("[TURN] %s page: press to refresh start %u ms, press to page done %u ms "
+                  "(open+draw %u, bw refresh %u, gray passes %u, gray refresh %u, restore %u)\n",
                   wasPrepared ? "prepared" : "cold", static_cast<unsigned>(t1 - pressedAt),
-                  static_cast<unsigned>(t5 - pressedAt));
+                  static_cast<unsigned>(t5 - pressedAt), static_cast<unsigned>(t1 - t0),
+                  static_cast<unsigned>(t2 - t1), static_cast<unsigned>(t3 - t2), static_cast<unsigned>(t4 - t3),
+                  static_cast<unsigned>(t5 - t4));
   }
   logHeap("after page");
 }
@@ -323,6 +326,9 @@ void setup() {
     return;
   }
   display.begin();
+  // Reader mode, as CrossPoint sets it while a book is open: the driver uses
+  // its page-turn waveform for book pages.
+  display.setReaderRefresh(true);
   logHeap("hardware ready");
 
   if (!loadFonts()) return;
