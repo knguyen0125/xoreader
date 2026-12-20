@@ -76,7 +76,8 @@ Steps to flash the spike and read its log:
 3. Flash with `--no-stub`:
    `$HOME/.platformio/penv/bin/python $HOME/.platformio/packages/tool-esptoolpy/esptool.py --chip esp32c3 --port <port> --no-stub write_flash 0x10000 device/x4-spike/.pio/build/x4/firmware.bin`
 4. Read the serial log at 115200 baud (pyserial from the PlatformIO Python). The spike runs a benchmark at boot and logs `[BENCH] done`.
-5. To restore CrossPoint, flash `crosspoint-2.1.0-x3-x4.bin` at 0x10000 the same way.
+5. To feel first-time use, build and flash `-e x4-cold` (`.pio/build/x4-cold/firmware.bin`). It clears `/xo/cache` at every boot and skips the benchmark. Flash `-e x4` again after the test.
+6. To restore CrossPoint, flash `crosspoint-2.1.0-x3-x4.bin` at 0x10000 the same way.
 
 Log tags: `[MEM]` heap, `[LAYOUT]` each chapter layout with its reason (`boot`, `on press`, `next chapter, cached`, `benchmark`) and unzip time, `[PREP]` page preparation, `[INPUT]` every press decision, `[PAGE]` pass times plus glyph store use and draw list state, `[TURN]` press-to-page times.
 
