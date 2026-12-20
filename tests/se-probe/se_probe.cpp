@@ -17,16 +17,42 @@
 #include <vector>
 
 #include "../../sim/core/reader.h"
+#include "../../engine/FreeInkBook/include/text/SmallCapsBlock.h"
 
 namespace {
 
 using freeink::font::StyleBold;
+
+// Replaces small-caps block codepoints (U+E800 + i) with kLetters[i].
+std::string decodeSmallCaps(const std::string& s) {
+  std::string out;
+  for (size_t i = 0; i < s.size(); ++i) {
+    const auto* u = reinterpret_cast<const unsigned char*>(s.data() + i);
+    if (u[0] >= 0xE0 && u[0] < 0xF0 && i + 2 < s.size()) {
+      const uint32_t cp = (u[0] & 0x0Fu) << 12 | (u[1] & 0x3Fu) << 6 | (u[2] & 0x3Fu);
+      if (smallCapsBlock::isReserved(cp)) {
+        const uint32_t letter = smallCapsBlock::kLetters[cp - smallCapsBlock::PUA_BASE];
+        if (letter < 0x80) {
+          out += static_cast<char>(letter);
+        } else {
+          out += static_cast<char>(0xC0 | (letter >> 6));
+          out += static_cast<char>(0x80 | (letter & 0x3F));
+        }
+        i += 2;
+        continue;
+      }
+    }
+    out += s[i];
+  }
+  return out;
+}
 using freeink::font::StyleItalic;
 
 struct Run {
   size_t chapter;
   uint32_t page;
-  std::string text;
+  std::string text;  // small-cap glyphs decoded back to their letters, for matching
+  std::string raw;   // as laid out
   int x;
   int baseline;
   int size;
@@ -41,9 +67,25 @@ struct Check {
   bool pass;
 };
 
+// The run that holds `word`, also when hyphenation split it across two
+// lines ("Nest-" + "edword"): then the run with the first part.
 const Run* find(const std::vector<Run>& runs, const char* word) {
   for (const auto& r : runs) {
     if (r.text.find(word) != std::string::npos) return &r;
+  }
+  const std::string w = word;
+  for (size_t i = 0; i < runs.size(); ++i) {
+    const std::string& s = runs[i].text;
+    if (s.size() < 2 || s.back() != '-') continue;
+    const size_t start = s.find_last_of(' ', s.size() - 2);
+    const std::string head = s.substr(start == std::string::npos ? 0 : start + 1, s.size() - 1 - (start == std::string::npos ? 0 : start + 1));
+    if (head.size() < 2 || w.compare(0, head.size(), head) != 0) continue;
+    for (size_t j = i + 1; j < runs.size(); ++j) {
+      if (runs[j].baseline > runs[i].baseline || runs[j].page != runs[i].page) {
+        if (runs[j].text.compare(0, w.size() - head.size(), w, head.size(), std::string::npos) == 0) return &runs[i];
+        break;
+      }
+    }
   }
   return nullptr;
 }
@@ -55,6 +97,20 @@ int lineLeft(const std::vector<Run>& runs, const Run& r) {
     if (o.chapter == r.chapter && o.page == r.page && o.baseline == r.baseline && o.x < left) left = o.x;
   }
   return left;
+}
+
+// Space left and right of the line that holds `r`, in pixels.
+std::pair<int, int> lineGaps(xo::Reader& reader, const std::vector<Run>& runs, const Run& r) {
+  const Run* first = &r;
+  const Run* last = &r;
+  for (const auto& o : runs) {
+    if (o.chapter != r.chapter || o.page != r.page || o.baseline != r.baseline) continue;
+    if (o.x < first->x) first = &o;
+    if (o.x > last->x) last = &o;
+  }
+  const auto& p = reader.params();
+  const int right = last->x + reader.measure(last->raw, static_cast<uint16_t>(last->size), last->flags);
+  return {first->x - p.marginLeft, p.pageWidth - p.marginRight - right};
 }
 
 // The first baseline below `r` on the same page, or -1.
@@ -95,6 +151,7 @@ int main(int argc, char** argv) {
     else if (arg == "--strict") strict = true;
     else if (arg == "--out" && a + 1 < argc) outDir = argv[++a];
     else if (arg == "--fonts" && a + 1 < argc) options.fontDir = argv[++a];
+    else if (arg == "--cpfont" && a + 1 < argc) options.cpfontDir = argv[++a];
     else if (arg == "--align" && a + 1 < argc) options.align = argv[++a];
     else if (arg == "--indent" && a + 1 < argc) options.indent = argv[++a];
     else if (arg == "--para-space" && a + 1 < argc) options.paraSpace = argv[++a];
@@ -117,7 +174,8 @@ int main(int argc, char** argv) {
     reader.forEachPage(c, [&](const xo::Page& page) {
       for (uint16_t i = 0; i < page.runCount; ++i) {
         const auto& r = page.runs[i];
-        runs.push_back({c, page.pageIndex, std::string(r.text, r.len), r.x, r.baselineY, r.sizePx, r.styleFlags});
+        const std::string raw(r.text, r.len);
+        runs.push_back({c, page.pageIndex, decodeSmallCaps(raw), raw, r.x, r.baselineY, r.sizePx, r.styleFlags});
       }
       return true;
     });
@@ -131,7 +189,6 @@ int main(int argc, char** argv) {
 
   const int margin = reader.params().marginLeft;
   const int base = reader.params().baseSizePx;
-  const int pageW = reader.params().pageWidth;
   std::vector<Check> checks;
   const auto add = [&](const char* id, const char* rule, const std::string& expected, const Run* r,
                        const std::function<std::pair<bool, std::string>(const Run&)>& test) {
@@ -143,6 +200,13 @@ int main(int argc, char** argv) {
     checks.push_back({id, rule, expected, measured, ok});
   };
 
+  // Small caps: the run carries small-cap glyphs from the font's block
+  // (U+E800 + index, UTF-8 EE A0..A7 xx), or at least the small-caps flag.
+  const auto smallCaps = [&](const Run& r) {
+    const bool glyphs = r.raw != r.text;  // decoding changed it: it holds small-cap glyphs
+    const bool flag = (r.flags & 0x20) != 0;
+    return std::make_pair(glyphs, std::string(glyphs ? "small-cap glyphs" : (flag ? "requested, but the font has no small-cap glyphs" : "not requested")));
+  };
   const Run* alpha = find(runs, "Alphaword");
   const Run* bravo = find(runs, "Bravoword");
   int lineStep = 0;
@@ -171,27 +235,22 @@ int main(int argc, char** argv) {
   for (const auto& r : runs) {
     if (r.chapter == 1 && r.text == "I") heading = &r;
   }
-  add("heading-centered", "h2 { text-align: center }", "centered", heading, [&](const Run& r) {
-    return std::make_pair(r.x > pageW / 3, fmt("x = %.0f", r.x));
-  });
+  const auto centered = [&](const Run& r) {
+    const auto g = lineGaps(reader, runs, r);
+    return std::make_pair(g.first > 8 && std::abs(g.first - g.second) <= 6, fmt("space left %.0f, right %.0f px", g.first, g.second));
+  };
+  add("heading-centered", "h2 { text-align: center }", "centered", heading, centered);
   add("heading-bold", "h2 (bold by default)", "bold", heading,
       [&](const Run& r) { return std::make_pair((r.flags & StyleBold) != 0, (r.flags & StyleBold) ? "bold" : "regular"); });
 
   const Run* subtitle = find(runs, "Quietsubtitle");
-  add("subtitle-centered", "h2, hgroup { text-align: center }", "centered", subtitle, [&](const Run& r) {
-    const int left = lineLeft(runs, r);
-    return std::make_pair(left > margin + base, fmt("line starts at x = %.0f", left));
-  });
+  add("subtitle-centered", "h2, hgroup { text-align: center }", "centered", subtitle, centered);
   add("subtitle-size", "hgroup > h2 + p { font-size: 1.17em }", fmt("about %.0f px (1.17 em)", base * 1.17), subtitle,
       [&](const Run& r) { return std::make_pair(r.size >= base * 1.1, fmt("%.0f px", r.size)); });
-  add("subtitle-small-caps", "hgroup { font-variant: small-caps }", "small caps", subtitle, [&](const Run&) {
-    return std::make_pair(false, std::string("no small-caps support in the engine"));
-  });
+  add("subtitle-small-caps", "hgroup { font-variant: small-caps }", "small caps", find(runs, "Evening") != nullptr ? find(runs, "Evening") : subtitle, smallCaps);
   add("b-regular-weight", "b { font-weight: normal }", "regular weight", find(runs, "Char"),
       [&](const Run& r) { return std::make_pair((r.flags & StyleBold) == 0, (r.flags & StyleBold) ? "bold" : "regular"); });
-  add("b-small-caps", "b { font-variant: small-caps }", "small caps", find(runs, "Char"), [&](const Run&) {
-    return std::make_pair(false, std::string("no small-caps support in the engine"));
-  });
+  add("b-small-caps", "b { font-variant: small-caps }", "small caps", find(runs, "Smith"), smallCaps);
   add("i-italic", "<i> (italic by default)", "italic", find(runs, "Italic"), [&](const Run& r) {
     return std::make_pair((r.flags & StyleItalic) != 0, (r.flags & StyleItalic) ? "italic" : "upright");
   });
@@ -241,7 +300,8 @@ int main(int argc, char** argv) {
         return std::make_pair(r.x <= dx + 1, fmt("x = %.0f, salutation x = %.0f", r.x, dx));
       });
   add("signature-right", "footer { text-align: right }", "right-aligned", find(runs, "Indiaword"), [&](const Run& r) {
-    return std::make_pair(lineLeft(runs, r) > pageW / 2, fmt("line starts at x = %.0f", lineLeft(runs, r)));
+    const auto g = lineGaps(reader, runs, r);
+    return std::make_pair(g.first > 8 && g.second <= 4, fmt("space left %.0f, right %.0f px", g.first, g.second));
   });
   {
     const Run* hidden = find(runs, "Probetitle");

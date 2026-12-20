@@ -22,6 +22,7 @@
 #include "epub/ImageProbe.h"
 #include "epub/PackageParsers.h"
 #include "epub/XmlSax.h"
+#include "text/SmallCapsBlock.h"
 #include "text/arab_shaping.h"
 
 namespace freeink {
@@ -527,8 +528,9 @@ void markFocusWords(const char* text, uint32_t len, uint8_t* levels) {
   }
 }
 
-// XOReader: small caps, as a style flag beside FreeInkFont's StyleFlags.
+// XOReader: small caps, as style flags beside FreeInkFont's StyleFlags.
 constexpr uint8_t kStyleSmallCaps = 1u << 5;
+constexpr uint8_t kStyleAllSmallCaps = 1u << 6;  // capitals become small caps too
 
 bool isBlockElement(const char* local) {
   static const char* kBlocks[] = {"p",       "h1",      "h2",         "h3",    "h4",
@@ -845,6 +847,33 @@ class LayoutEngine : public XmlHandler {
         i += 2;
         continue;
       }
+      // XOReader: small caps. A letter maps to its glyph in the font's
+      // small-caps block (U+E800 + index, SmallCapsBlock.h); without that
+      // block it falls back to the capital.
+      if ((currentFlags() & kStyleSmallCaps) != 0 && (u[0] & 0x80 || (c >= 'A' && c <= 'z'))) {
+        int n = 1;
+        uint32_t cp = u[0];
+        if (u[0] >= 0xF0 && i + 3 < len) {
+          n = 4;
+          cp = (u[0] & 0x07u) << 18 | (u[1] & 0x3Fu) << 12 | (u[2] & 0x3Fu) << 6 | (u[3] & 0x3Fu);
+        } else if (u[0] >= 0xE0 && i + 2 < len) {
+          n = 3;
+          cp = (u[0] & 0x0Fu) << 12 | (u[1] & 0x3Fu) << 6 | (u[2] & 0x3Fu);
+        } else if (u[0] >= 0xC0 && i + 1 < len) {
+          n = 2;
+          cp = (u[0] & 0x1Fu) << 6 | (u[1] & 0x3Fu);
+        }
+        const uint32_t mapped = smallCapFor(cp, (currentFlags() & kStyleAllSmallCaps) != 0);
+        if (mapped != cp) {
+          if (pendingSpace_) {
+            appendRaw(' ');
+            pendingSpace_ = false;
+          }
+          appendCodepoint(mapped);
+          i += n - 1;
+          continue;
+        }
+      }
       if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
         // Collapse runs; drop leading white space and white space after a <br>.
         pendingSpace_ = parLen_ > 0 && parText_[parLen_ - 1] != '\n';
@@ -935,6 +964,8 @@ class LayoutEngine : public XmlHandler {
     if (decl.textIndentSet) next.textIndentPct = decl.textIndentPct;
     if (decl.displayNone == 1) next.displayNone = true;
     if (decl.smallCaps > 0) next.flags |= kStyleSmallCaps;
+    if (decl.smallCaps == 2) next.flags |= kStyleAllSmallCaps;
+    if (decl.smallCaps == 0 || decl.smallCaps == 1) next.flags &= static_cast<uint8_t>(~kStyleAllSmallCaps);
     if (decl.smallCaps == 0) next.flags &= static_cast<uint8_t>(~kStyleSmallCaps);
     if (block) {
       const int32_t inset = static_cast<int32_t>(sizePxForPct(next.sizePct)) *
@@ -1815,6 +1846,40 @@ class LayoutEngine : public XmlHandler {
   uint16_t cssOverflow_ = 0;
   int32_t carryBeforePx_ = 0;  // margin passed on from empty containers
   uint8_t latchOwner_ = 0;     // CSS depth of the element that latched the paragraph
+
+  // The small-cap codepoint for `cp`, or `cp` itself (not a letter).
+  uint32_t smallCapFor(uint32_t cp, bool allSmallCaps) const {
+    uint32_t lowerCp = cp;
+    if (allSmallCaps) {
+      if ((cp >= 'A' && cp <= 'Z') || (cp >= 0xC0 && cp <= 0xDE && cp != 0xD7)) lowerCp = cp + 0x20;
+      else if (cp >= 0x100 && cp <= 0x17F && (cp & 1) == 0) lowerCp = cp + 1;  // Latin Extended-A pairs (most)
+      else if (cp >= 0x1EA0 && cp <= 0x1EF9 && (cp & 1) == 0) lowerCp = cp + 1;  // Vietnamese
+    }
+    const uint32_t block = smallCapsBlock::glyphFor(lowerCp);
+    if (block != 0 && params_.font->covers(block)) return block;
+    // No small-caps glyph: the capital (no scaling in this POC).
+    if (lowerCp >= 'a' && lowerCp <= 'z') return lowerCp - 0x20;
+    if (lowerCp >= 0xE0 && lowerCp <= 0xFE && lowerCp != 0xF7) return lowerCp - 0x20;
+    return cp;
+  }
+
+  void appendCodepoint(uint32_t cp) {
+    if (cp < 0x80) {
+      appendRaw(static_cast<char>(cp));
+    } else if (cp < 0x800) {
+      appendRaw(static_cast<char>(0xC0 | (cp >> 6)));
+      appendRaw(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp < 0x10000) {
+      appendRaw(static_cast<char>(0xE0 | (cp >> 12)));
+      appendRaw(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+      appendRaw(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else {
+      appendRaw(static_cast<char>(0xF0 | (cp >> 18)));
+      appendRaw(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+      appendRaw(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+      appendRaw(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+  }
 
   int32_t pendingSpaceBeforePx() const {
     return static_cast<int32_t>(paragraphSizePx()) * para_.spaceBeforePct * params_.paragraphSpacingPct / 10000;

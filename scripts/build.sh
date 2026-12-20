@@ -37,7 +37,7 @@ case "${PROFILE:-small}" in
 esac
 
 INCLUDES="-I$BOOK/include -I$BOOK/third_party/expat -I$BOOK/third_party/miniz -I$BOOK/third_party/libunibreak \
-  -I$BOOK/third_party/pngle -I$BOOK/third_party/tjpgd -I$BOOK/third_party/stb -I$FONT/include -I$FONT/third_party/stb"
+  -I$BOOK/third_party/pngle -I$BOOK/third_party/tjpgd -I$BOOK/third_party/stb -I$FONT/include -I$FONT/third_party/stb -I$ROOT/engine/font"
 OPT="${OPT:--O2}"
 
 # Vendored C libraries.
@@ -50,7 +50,7 @@ SDK_SRCS="$BOOK/src/FreeInkBook.cpp $BOOK/src/BookCatalog.cpp $BOOK/src/epub/Zip
   $BOOK/src/epub/PackageParsers.cpp $BOOK/src/epub/ImageProbe.cpp $BOOK/src/text/EntityFilter.cpp \
   $BOOK/src/text/Hyphenator.cpp $BOOK/src/css/Css.cpp $BOOK/src/layout/ChapterLayout.cpp \
   $BOOK/src/cache/PageCache.cpp $BOOK/src/render/ImageRenderer.cpp $FONT/src/TtfFont.cpp $BOOK/src/render/PageRenderer.cpp"
-CORE_SRCS="$ROOT/sim/core/host_storage.cpp $ROOT/sim/core/png.cpp $ROOT/sim/core/reader.cpp"
+CORE_SRCS="$ROOT/sim/core/host_storage.cpp $ROOT/sim/core/png.cpp $ROOT/sim/core/reader.cpp $ROOT/engine/font/CpFont.cpp"
 CXX_FLAGS="$OPT -std=c++17 -Wall -Wextra $PROFILE_FLAG $VARIANT_FLAG $INCLUDES"
 
 OBJS=""

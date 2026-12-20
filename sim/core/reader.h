@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "CpFont.h"
 #include "host_storage.h"
 
 namespace xo {
@@ -35,6 +36,7 @@ const char* renderModeName(RenderMode mode);
 
 struct Options {
   std::string fontDir = "assets/fonts/Bitter";
+  std::string cpfontDir;  // when set: pre-rendered .cpfont family instead of TTF (ADR 0002)
   std::string cacheDir = "out/cache";
   int16_t pageWidth = 480;   // X4 portrait
   int16_t pageHeight = 800;
@@ -100,6 +102,10 @@ class Reader {
   size_t renderArenaHighWater() const { return renderArena_.highWater(); }
   const ArenaBudget& budget() const { return budget_; }
   const Options& options() const { return options_; }
+  const std::string& fontDescription() const { return fontDescription_; }
+  // Width of UTF-8 text at a size and style, with kerning, in pixels.
+  int measure(const std::string& text, uint16_t sizePx, uint8_t styleFlags);
+  bool smallCapsGlyphs() const { return cpfont_ != nullptr && cpfont_->hasSmallCapsBlock(); }
   const freeink::book::LayoutParams& params() const { return params_; }
 
  private:
@@ -131,6 +137,9 @@ class Reader {
   };
   std::vector<std::unique_ptr<Face>> faces_;
   freeink::font::FontChain fonts_;
+  std::unique_ptr<CpFamily> cpfont_;
+  std::string fontDescription_;
+  uint32_t fontPrint_ = 0;
 
   std::vector<ChapterInfo> chapters_;
 };

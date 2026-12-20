@@ -145,7 +145,7 @@ bool Reader::open(const std::string& epubPath, const Options& options, std::stri
   params_.language = book_.metadata().language[0] != '\0' ? book_.metadata().language : "en";
   if (hyphenator_.ready()) params_.hyphenator = &hyphenator_;
 
-  uint32_t fontPrint = 0;
+  uint32_t fontPrint = fontPrint_;
   for (const auto& face : faces_) fontPrint = fnv1a(face->data.data(), 4096, fontPrint ^ face->data.size());
   generation_ = layoutGenerationHash(params_, fontPrint);
 
@@ -170,7 +170,45 @@ bool Reader::open(const std::string& epubPath, const Options& options, std::stri
   return true;
 }
 
+int Reader::measure(const std::string& text, uint16_t sizePx, uint8_t styleFlags) {
+  const uint8_t style = styleFlags & (StyleBold | StyleItalic);
+  int width = 0;
+  uint32_t prev = 0;
+  for (size_t i = 0; i < text.size();) {
+    const auto* u = reinterpret_cast<const unsigned char*>(text.data() + i);
+    uint32_t cp = u[0];
+    size_t n = 1;
+    if (u[0] >= 0xF0 && i + 3 < text.size()) {
+      cp = (u[0] & 0x07u) << 18 | (u[1] & 0x3Fu) << 12 | (u[2] & 0x3Fu) << 6 | (u[3] & 0x3Fu);
+      n = 4;
+    } else if (u[0] >= 0xE0 && i + 2 < text.size()) {
+      cp = (u[0] & 0x0Fu) << 12 | (u[1] & 0x3Fu) << 6 | (u[2] & 0x3Fu);
+      n = 3;
+    } else if (u[0] >= 0xC0 && i + 1 < text.size()) {
+      cp = (u[0] & 0x1Fu) << 6 | (u[1] & 0x3Fu);
+      n = 2;
+    }
+    if (prev != 0) width += fonts_.kerning(prev, cp, sizePx, style);
+    width += fonts_.advance(cp, sizePx, style);
+    prev = cp;
+    i += n;
+  }
+  return width;
+}
+
 bool Reader::loadFonts(std::string* error) {
+  if (!options_.cpfontDir.empty()) {
+    cpfont_ = std::make_unique<CpFamily>();
+    if (!cpfont_->loadDir(options_.cpfontDir, error)) return false;
+    fonts_.add(cpfont_->face(0), StyleNone);
+    fonts_.add(cpfont_->face(1), StyleBold);
+    fonts_.add(cpfont_->face(2), StyleItalic);
+    fonts_.add(cpfont_->face(3), static_cast<uint8_t>(StyleBold | StyleItalic));
+    fontDescription_ = "cpfont " + options_.cpfontDir + ": " + cpfont_->describe();
+    fontPrint_ = cpfont_->fingerprint();
+    return true;
+  }
+  fontDescription_ = "ttf " + options_.fontDir;
   const struct {
     const char* file;
     uint8_t style;
