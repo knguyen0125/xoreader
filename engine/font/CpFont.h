@@ -79,6 +79,7 @@ class CpFamily {
   const uint8_t* glyphRecord(const SizeFile& f, uint8_t style, uint32_t cp);
   int8_t kern(const SizeFile& f, uint8_t style, uint32_t left, uint32_t right);
   const uint8_t* bitmap(const SizeFile& f, uint8_t style, const uint8_t* record);
+  const uint8_t* pageGlyph(const SizeFile& f, uint8_t style, const uint8_t* record);
   uint32_t ligature(const SizeFile& f, uint8_t style, uint32_t left, uint32_t right);
   uint8_t resolveStyle(const SizeFile& f, uint8_t style) const;
   uint8_t kernClass(const SizeFile& f, const Style& s, bool left, uint32_t cp);
@@ -147,6 +148,7 @@ class CpFamily {
   uint8_t* pageData_ = nullptr;
   size_t pageCap_ = 0;
   size_t pageUsed_ = 0;
+  size_t pageDataCap_ = 0;
 
   Stats stats_{};
 

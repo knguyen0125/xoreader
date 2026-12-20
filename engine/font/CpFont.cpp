@@ -268,27 +268,6 @@ const uint8_t* CpFamily::bitmap(const SizeFile& f, uint8_t style, const uint8_t*
   const uint32_t dataOffset = rd32(record + 12);
   const uint32_t key = mix(static_cast<uint32_t>(f.id) << 26 | static_cast<uint32_t>(resolveStyle(f, style)) << 24) ^
                        dataOffset;
-  // Page glyph store first (open addressing, linear probing).
-  if (pageIndex_ != nullptr) {
-    uint32_t i = mix(key) % kPageSlots;
-    for (uint32_t probe = 0; probe < kPageSlots; ++probe, i = (i + 1) % kPageSlots) {
-      PageSlot& ps = pageIndex_[i];
-      if (ps.len == 0) {  // empty: read the bitmap into the store
-        if (pageUsed_ + len > pageCap_) break;
-        if (!read(f, s->bitmapsAt + dataOffset, pageData_ + pageUsed_, len)) return nullptr;
-        ++stats_.bitmapMisses;
-        ps.key = key;
-        ps.offset = static_cast<uint32_t>(pageUsed_);
-        ps.len = len;
-        pageUsed_ += len;
-        return pageData_ + ps.offset;
-      }
-      if (ps.key == key && ps.len == len) {
-        ++stats_.bitmapHits;
-        return pageData_ + ps.offset;
-      }
-    }
-  }
   BitmapSlot& slot = bitmapIndex_[mix(key) % kBitmapIndexSlots];
   // Valid while the ring has not written over it since it was stored.
   if (slot.key == key && slot.len == len && ringHead_ - slot.start <= kBitmapBytes - len) {
@@ -311,6 +290,45 @@ const uint8_t* CpFamily::bitmap(const SizeFile& f, uint8_t style, const uint8_t*
   return bitmapRing_.data() + at;
 }
 
+namespace {
+void unpack2bit(const uint8_t* src, uint32_t count, uint8_t* dst) {
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint8_t level = (src[i >> 2] >> (6 - 2 * (i & 3))) & 3;  // MSB first, rows packed together
+    dst[i] = kCoverage[level];
+  }
+}
+}  // namespace
+
+// The page store holds each glyph of the page unpacked to 8-bit coverage,
+// so every pass after the first draws it without reading or unpacking.
+const uint8_t* CpFamily::pageGlyph(const SizeFile& f, uint8_t style, const uint8_t* record) {
+  if (pageIndex_ == nullptr) return nullptr;
+  const uint32_t size = static_cast<uint32_t>(record[0]) * record[1];
+  if (size == 0) return nullptr;
+  const uint32_t key =
+      mix(static_cast<uint32_t>(f.id) << 26 | static_cast<uint32_t>(resolveStyle(f, style)) << 24) ^ rd32(record + 12);
+  uint32_t i = mix(key) % kPageSlots;
+  for (uint32_t probe = 0; probe < kPageSlots; ++probe, i = (i + 1) % kPageSlots) {
+    PageSlot& ps = pageIndex_[i];
+    if (ps.len == 0) {
+      if (pageUsed_ + size > pageDataCap_) return nullptr;
+      const uint8_t* packed = bitmap(f, style, record);
+      if (packed == nullptr) return nullptr;
+      unpack2bit(packed, size, pageData_ + pageUsed_);
+      ps.key = key;
+      ps.offset = static_cast<uint32_t>(pageUsed_);
+      ps.len = static_cast<uint16_t>(size);
+      pageUsed_ += size;
+      return pageData_ + ps.offset;
+    }
+    if (ps.key == key && ps.len == size) {
+      ++stats_.bitmapHits;
+      return pageData_ + ps.offset;
+    }
+  }
+  return nullptr;
+}
+
 void CpFamily::beginPageGlyphs(uint8_t* buf, size_t cap) {
   const size_t indexBytes = kPageSlots * sizeof(PageSlot);
   if (buf == nullptr || cap < indexBytes + 1024) {
@@ -321,6 +339,7 @@ void CpFamily::beginPageGlyphs(uint8_t* buf, size_t cap) {
   memset(pageIndex_, 0, indexBytes);
   pageData_ = buf + indexBytes;
   pageCap_ = cap - indexBytes;
+  pageDataCap_ = pageCap_;
   pageUsed_ = 0;
 }
 
@@ -330,13 +349,15 @@ void CpFamily::prewarmPage(const freeink::book::Page& page) {
   struct Want {
     uint32_t key;
     uint32_t at;  // absolute file offset
-    uint16_t len;
+    uint16_t len;  // packed bytes
     uint8_t file;
+    uint8_t w, h;
   };
   const size_t maxWants = 512;
   if (pageCap_ < maxWants * sizeof(Want) + 4096) return;
   Want* wants = reinterpret_cast<Want*>(pageData_ + pageCap_ - maxWants * sizeof(Want));
   const size_t dataCap = pageCap_ - maxWants * sizeof(Want);
+  pageDataCap_ = dataCap;  // while the requests sit at the end of the store
   size_t n = 0;
   for (uint16_t r = 0; r < page.runCount && n < maxWants; ++r) {
     const freeink::book::PageTextRun& run = page.runs[r];
@@ -369,7 +390,7 @@ void CpFamily::prewarmPage(const freeink::book::Page& page) {
           mix(static_cast<uint32_t>(f->id) << 26 | static_cast<uint32_t>(style) << 24) ^ dataOffset;
       bool dup = false;
       for (size_t w = 0; w < n && !dup; ++w) dup = wants[w].key == key && wants[w].len == len;
-      if (!dup) wants[n++] = {key, s->bitmapsAt + dataOffset, len, f->id};
+      if (!dup) wants[n++] = {key, s->bitmapsAt + dataOffset, len, f->id, g[0], g[1]};
     }
   }
   std::sort(wants, wants + n, [](const Want& a, const Want& b) {
@@ -399,20 +420,22 @@ void CpFamily::prewarmPage(const freeink::book::Page& page) {
       uint32_t slot = mix(wants[w].key) % kPageSlots;
       for (uint32_t probe = 0; probe < kPageSlots; ++probe, slot = (slot + 1) % kPageSlots) {
         PageSlot& ps = pageIndex_[slot];
+        const uint32_t size = static_cast<uint32_t>(wants[w].w) * wants[w].h;
         if (ps.len == 0) {
-          if (pageUsed_ + wants[w].len > dataCap) break;
-          memcpy(pageData_ + pageUsed_, chunk + (wants[w].at - start), wants[w].len);
+          if (pageUsed_ + size > dataCap) break;
+          unpack2bit(chunk + (wants[w].at - start), size, pageData_ + pageUsed_);
           ps.key = wants[w].key;
           ps.offset = static_cast<uint32_t>(pageUsed_);
-          ps.len = wants[w].len;
-          pageUsed_ += wants[w].len;
+          ps.len = static_cast<uint16_t>(size);
+          pageUsed_ += size;
           break;
         }
-        if (ps.key == wants[w].key && ps.len == wants[w].len) break;
+        if (ps.key == wants[w].key && ps.len == size) break;
       }
     }
     i = j;
   }
+  pageDataCap_ = pageCap_;  // the request list is no longer needed
 }
 
 void CpFamily::endPageGlyphs() {
@@ -472,15 +495,15 @@ class CpFamily::Face : public freeink::font::RasterFont {
     uint8_t record[16];
     memcpy(record, g, 16);  // the cache slot may move on the bitmap read
     const uint16_t w = record[0], h = record[1];
-    pixels_.assign(static_cast<size_t>(w) * h, 0);
-    const uint8_t* src = w && h ? family_->bitmap(*f, style_, record) : nullptr;
-    if (src != nullptr) {
-      for (uint32_t i = 0; i < static_cast<uint32_t>(w) * h; ++i) {
-        const uint8_t level = (src[i >> 2] >> (6 - 2 * (i & 3))) & 3;  // MSB first, rows packed together
-        pixels_[i] = kCoverage[level];
-      }
+    const uint8_t* ready = family_->pageGlyph(*f, style_, record);  // unpacked, from the page store
+    if (ready != nullptr) {
+      bitmap_.pixels = ready;
+    } else {
+      pixels_.assign(static_cast<size_t>(w) * h, 0);
+      const uint8_t* src = w && h ? family_->bitmap(*f, style_, record) : nullptr;
+      if (src != nullptr) unpack2bit(src, static_cast<uint32_t>(w) * h, pixels_.data());
+      bitmap_.pixels = pixels_.data();
     }
-    bitmap_.pixels = pixels_.data();
     bitmap_.width = w;
     bitmap_.height = h;
     bitmap_.xoff = rds16(record + 4);
