@@ -78,7 +78,7 @@ Steps to flash the spike and read its log:
 4. Read the serial log at 115200 baud (pyserial from the PlatformIO Python). The spike runs a benchmark at boot and logs `[BENCH] done`.
 5. To restore CrossPoint, flash `crosspoint-2.1.0-x3-x4.bin` at 0x10000 the same way.
 
-Log tags: `[MEM]` heap, `[LAYOUT]` each chapter layout with its reason (`boot`, `prefetch`, `on press`, `benchmark`) and unzip time, `[PREP]` page preparation, `[INPUT]` every press decision, `[PAGE]` pass times plus glyph store use and draw list state, `[TURN]` press-to-page times.
+Log tags: `[MEM]` heap, `[LAYOUT]` each chapter layout with its reason (`boot`, `on press`, `next chapter, cached`, `benchmark`) and unzip time, `[PREP]` page preparation, `[INPUT]` every press decision, `[PAGE]` pass times plus glyph store use and draw list state, `[TURN]` press-to-page times.
 
 ## 5. Measured on the X4 (2026-12-21)
 
