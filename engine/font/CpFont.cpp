@@ -156,6 +156,28 @@ class CpFamily::Face : public freeink::font::RasterFont {
   freeink::font::GlyphBitmap bitmap_{};
 };
 
+class CpFamily::Fine : public freeink::book::FineMetrics {
+ public:
+  explicit Fine(CpFamily* family) : family_(family) {}
+  int32_t advance16(uint32_t codepoint, uint16_t sizePx, uint8_t styleFlags) override {
+    const SizeFile* f = family_->pick(sizePx);
+    const uint8_t* g = f != nullptr ? styleOf(*f, styleFlags).glyph(codepoint) : nullptr;
+    return g != nullptr ? rd16(g + 2) : 0;  // 12.4 fixed point = 1/16 px
+  }
+  int32_t kerning16(uint32_t left, uint32_t right, uint16_t sizePx, uint8_t styleFlags) override {
+    const SizeFile* f = family_->pick(sizePx);
+    return f != nullptr ? styleOf(*f, styleFlags).kern(left, right) : 0;  // 4.4 fixed point = 1/16 px
+  }
+
+ private:
+  // Style flags: bold 1, italic 2, as the style ids of the file.
+  static const Style& styleOf(const SizeFile& f, uint8_t styleFlags) {
+    const uint8_t id = styleFlags & 3;
+    return f.styles[id].present ? f.styles[id] : f.styles[0];
+  }
+  CpFamily* family_;
+};
+
 CpFamily::CpFamily() = default;
 CpFamily::~CpFamily() = default;
 
@@ -241,6 +263,18 @@ const CpFamily::SizeFile* CpFamily::pick(uint16_t sizePx) const {
     if (best == nullptr || std::abs(f->px - sizePx) < std::abs(best->px - sizePx)) best = f.get();
   }
   return best;
+}
+
+bool CpFamily::hasSizePx(uint16_t sizePx) const {
+  for (const auto& f : files_) {
+    if (f->px == sizePx) return true;
+  }
+  return false;
+}
+
+freeink::book::FineMetrics* CpFamily::fine() {
+  if (!fine_) fine_ = std::make_unique<Fine>(this);
+  return fine_.get();
 }
 
 freeink::font::RasterFont* CpFamily::face(uint8_t style) {

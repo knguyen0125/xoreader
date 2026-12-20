@@ -163,16 +163,20 @@ struct ImageBlit {
 }  // namespace
 
 uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const FrameTarget& target,
-                                  uint32_t* firstMissingOut) {
+                                  uint32_t* firstMissingOut, FineMetrics* fine) {
   uint32_t missing = 0;
   for (uint16_t r = 0; r < page.runCount; ++r) {
     const PageTextRun& run = page.runs[r];
-    int32_t penX = run.x;
+    int32_t pen16 = run.x * 16;  // XOReader: pen position in 1/16 px
     uint32_t i = 0;
     uint32_t prev = 0;
     while (i < run.len) {
       const uint32_t cp = decodeUtf8(run.text, run.len, i);
-      if (prev != 0) penX += fonts.kerning(prev, cp, run.sizePx, run.styleFlags);
+      if (prev != 0) {
+        pen16 += fine != nullptr ? fine->kerning16(prev, cp, run.sizePx, run.styleFlags)
+                                 : fonts.kerning(prev, cp, run.sizePx, run.styleFlags) * 16;
+      }
+      const int32_t penX = pen16 >= 0 ? (pen16 + 8) >> 4 : -((-pen16 + 8) >> 4);
       uint8_t faceFlags = 0;
       RenderFont* font = fonts.fontFor(cp, run.styleFlags, &faceFlags);
       const GlyphBitmap* glyph = font != nullptr ? font->rasterize(cp, run.sizePx) : nullptr;
@@ -194,14 +198,16 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
           }
         }
       }
-      penX += fonts.advance(cp, run.sizePx, run.styleFlags);
+      pen16 += fine != nullptr ? fine->advance16(cp, run.sizePx, run.styleFlags)
+                               : fonts.advance(cp, run.sizePx, run.styleFlags) * 16;
       prev = cp;
     }
     if (run.styleFlags & StyleUnderline) {
       const int32_t y = run.baselineY + (run.sizePx >= 24 ? 3 : 2);
       const int32_t thickness = run.sizePx >= 28 ? 2 : 1;
       for (int32_t t = 0; t < thickness; ++t) {
-        for (int32_t x = run.x; x < penX; ++x) inkPixel(target, x, y + t, 255);
+        const int32_t endX = (pen16 + 8) >> 4;
+        for (int32_t x = run.x; x < endX; ++x) inkPixel(target, x, y + t, 255);
       }
     }
   }
@@ -243,8 +249,8 @@ BookStatus PageRenderer::renderImages(const Page& page, BookSource& source,
 
 BookStatus PageRenderer::render(const Page& page, FontChain& fonts, BookSource& source,
                                 const ZipCatalog& zip, Arena& scratch,
-                                const FrameTarget& target) {
-  renderText(page, fonts, target);
+                                const FrameTarget& target, FineMetrics* fine) {
+  renderText(page, fonts, target, nullptr, fine);
   return renderImages(page, source, zip, scratch, target);
 }
 

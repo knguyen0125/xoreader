@@ -14,17 +14,9 @@ using freeink::font::StyleBold;
 using freeink::font::StyleItalic;
 using freeink::font::StyleNone;
 
-const char* renderModeName(RenderMode mode) {
-  switch (mode) {
-    case RenderMode::FreeInkDither: return "freeink-dither";
-    case RenderMode::Aa4: return "aa4";
-    case RenderMode::Bw: return "bw";
-  }
-  return "?";
-}
-
 namespace {
 
+#if !XO_ENGINE
 bool readFile(const std::string& path, std::vector<uint8_t>* out) {
   FILE* f = fopen(path.c_str(), "rb");
   if (f == nullptr) return false;
@@ -36,6 +28,7 @@ bool readFile(const std::string& path, std::vector<uint8_t>* out) {
   fclose(f);
   return ok;
 }
+#endif
 
 uint32_t fnv1a(const void* data, size_t len, uint32_t h = 2166136261u) {
   const auto* p = static_cast<const uint8_t*>(data);
@@ -123,13 +116,14 @@ bool Reader::open(const std::string& epubPath, const Options& options, std::stri
 
   params_.pageWidth = options_.pageWidth;
   params_.pageHeight = options_.pageHeight;
-  params_.baseSizePx = options_.sizePx;
+  params_.baseSizePx = options_.sizePx();
   params_.font = &fonts_;
   params_.stylesheet = &sheet_;
 #if XO_ENGINE
   // The built-in root alignment is left, as in browsers; the reader's
   // alignment comes from the user stylesheet.
   params_.defaultAlign = TextAlign::Left;
+  params_.fine = cpfont_->fine();
   userCss_ = userStylesheetText(options_);
   if (!userCss_.empty()) {
     CssStylesheetBuilder userBuilder;
@@ -188,18 +182,28 @@ int Reader::measure(const std::string& text, uint16_t sizePx, uint8_t styleFlags
       cp = (u[0] & 0x1Fu) << 6 | (u[1] & 0x3Fu);
       n = 2;
     }
-    if (prev != 0) width += fonts_.kerning(prev, cp, sizePx, style);
-    width += fonts_.advance(cp, sizePx, style);
+#if XO_ENGINE
+    if (prev != 0) width += params_.fine->kerning16(prev, cp, sizePx, style);
+    width += params_.fine->advance16(cp, sizePx, style);
+#else
+    if (prev != 0) width += fonts_.kerning(prev, cp, sizePx, style) * 16;
+    width += fonts_.advance(cp, sizePx, style) * 16;
+#endif
     prev = cp;
     i += n;
   }
-  return width;
+  return (width + 8) >> 4;  // 1/16 px
 }
 
 bool Reader::loadFonts(std::string* error) {
-  if (!options_.cpfontDir.empty()) {
+#if XO_ENGINE
+  {
     cpfont_ = std::make_unique<CpFamily>();
     if (!cpfont_->loadDir(options_.cpfontDir, error)) return false;
+    if (!cpfont_->hasSizePx(options_.sizePx())) {
+      fprintf(stderr, "warning: no .cpfont file for %u pt (%u px); using the nearest size (%s)\n",
+              options_.sizePt, options_.sizePx(), cpfont_->describe().c_str());
+    }
     fonts_.add(cpfont_->face(0), StyleNone);
     fonts_.add(cpfont_->face(1), StyleBold);
     fonts_.add(cpfont_->face(2), StyleItalic);
@@ -208,6 +212,7 @@ bool Reader::loadFonts(std::string* error) {
     fontPrint_ = cpfont_->fingerprint();
     return true;
   }
+#else
   fontDescription_ = "ttf " + options_.fontDir;
   const struct {
     const char* file;
@@ -236,6 +241,7 @@ bool Reader::loadFonts(std::string* error) {
     faces_.push_back(std::move(face));
   }
   return true;
+#endif
 }
 
 const ChapterInfo& Reader::layoutChapter(size_t index) {
@@ -303,7 +309,7 @@ bool Reader::forEachPage(size_t chapterIndex, const std::function<bool(const Pag
   return true;
 }
 
-bool Reader::renderPage(size_t chapterIndex, uint32_t pageIndex, RenderMode mode, Image* out) {
+bool Reader::renderPage(size_t chapterIndex, uint32_t pageIndex, Image* out) {
   Page page{};
   size_t mark = 0;
   if (!openPage(chapterIndex, pageIndex, &page, &mark)) return false;
@@ -314,29 +320,15 @@ bool Reader::renderPage(size_t chapterIndex, uint32_t pageIndex, RenderMode mode
   out->height = h;
   out->gray.assign(static_cast<size_t>(w) * h, 255);
 
-  BookStatus status;
-  if (mode == RenderMode::FreeInkDither) {
-    const int rowBytes = (w + 7) / 8;
-    std::vector<uint8_t> fb(static_cast<size_t>(rowBytes) * h, 0xFF);  // set bit = white
-    FrameTarget target{fb.data(), static_cast<int16_t>(w), static_cast<int16_t>(h),
-                       static_cast<int16_t>(rowBytes), FrameFormat::Mono1Dithered, FrameRotation::None};
-    status = PageRenderer::render(page, fonts_, source_, book_.zip(), renderArena_, target);
-    for (int y = 0; y < h; ++y) {
-      for (int x = 0; x < w; ++x) {
-        const bool white = fb[static_cast<size_t>(y) * rowBytes + x / 8] & (0x80 >> (x % 8));
-        out->gray[static_cast<size_t>(y) * w + x] = white ? 255 : 0;
-      }
-    }
-  } else {
-    std::vector<uint8_t> fb(static_cast<size_t>(w) * h, 255);
-    FrameTarget target{fb.data(), static_cast<int16_t>(w), static_cast<int16_t>(h), static_cast<int16_t>(w),
-                       FrameFormat::Gray8, FrameRotation::None};
-    status = PageRenderer::render(page, fonts_, source_, book_.zip(), renderArena_, target);
-    for (size_t i = 0; i < fb.size(); ++i) {
-      const uint8_t lv = level4(fb[i]);
-      out->gray[i] = mode == RenderMode::Aa4 ? kLevelGray[lv] : (lv ? 0 : 255);
-    }
-  }
+  std::vector<uint8_t> fb(static_cast<size_t>(w) * h, 255);
+  FrameTarget target{fb.data(), static_cast<int16_t>(w), static_cast<int16_t>(h), static_cast<int16_t>(w),
+                     FrameFormat::Gray8, FrameRotation::None};
+#if XO_ENGINE
+  const BookStatus status = PageRenderer::render(page, fonts_, source_, book_.zip(), renderArena_, target, params_.fine);
+#else
+  const BookStatus status = PageRenderer::render(page, fonts_, source_, book_.zip(), renderArena_, target);
+#endif
+  for (size_t i = 0; i < fb.size(); ++i) out->gray[i] = kLevelGray[level4(fb[i])];
   renderArena_.release(mark);
   return status == BookStatus::Ok;
 }

@@ -9,6 +9,7 @@
 #pragma once
 
 #include <Font.h>
+#include <text/FineMetrics.h>
 
 #include <cstdint>
 #include <memory>
@@ -29,6 +30,10 @@ class CpFamily {
   // True when every file carries the small-caps block (header flag 0x0002).
   bool hasSmallCapsBlock() const { return smallCaps_; }
   std::string describe() const;  // e.g. "12 sizes, 6-27 pt"
+  // True when a file was built for exactly this pixel size.
+  bool hasSizePx(uint16_t sizePx) const;
+  // Advances and kerning in 1/16 px, unrounded, for layout and render.
+  freeink::book::FineMetrics* fine();
   uint32_t fingerprint() const { return fingerprint_; }
 
   struct Style;
@@ -37,8 +42,10 @@ class CpFamily {
 
  private:
   class Face;
+  class Fine;
   std::vector<std::unique_ptr<SizeFile>> files_;
   std::vector<std::unique_ptr<Face>> faces_;
+  std::unique_ptr<Fine> fine_;
   bool smallCaps_ = true;
   uint32_t fingerprint_ = 2166136261u;
 };

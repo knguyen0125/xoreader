@@ -1,12 +1,13 @@
 // xo-sim: an SDL2 window that shows an EPUB as the Xteink X4 would, with
 // FreeInkBook doing the layout and rendering.
 //
-//   xo-sim [--scale N] [--mode aa4|bw|freeink-dither] [--size PX] book.epub
+//   xo-sim [--scale N] [--size PT] book.epub
+//
+// Pages show in the X4's 4 gray levels (aa4).
 //
 // Keys:
 //   Right, Space, PageDown   next page        Left, PageUp   previous page
 //   Down                     next chapter     Up             previous chapter
-//   M                        next render mode (aa4, bw, freeink-dither)
 //   S                        save the page as a PNG in out/shots
 //   Q, Escape                quit
 //
@@ -24,8 +25,6 @@
 #include "../core/reader.h"
 
 namespace {
-
-const xo::RenderMode kModes[] = {xo::RenderMode::Aa4, xo::RenderMode::Bw, xo::RenderMode::FreeInkDither};
 
 struct Position {
   size_t chapter = 0;
@@ -77,19 +76,13 @@ bool jumpChapter(xo::Reader& reader, Position& pos, int delta) {
 int main(int argc, char** argv) {
   xo::Options options;
   int scale = 1;
-  size_t modeIndex = 0;
   bool smoke = false;
   const char* bookPath = nullptr;
   for (int a = 1; a < argc; ++a) {
     const std::string arg = argv[a];
     if (arg == "--scale" && a + 1 < argc) scale = atoi(argv[++a]);
-    else if (arg == "--size" && a + 1 < argc) options.sizePx = static_cast<uint16_t>(strtoul(argv[++a], nullptr, 10));
-    else if (arg == "--mode" && a + 1 < argc) {
-      const std::string m = argv[++a];
-      for (size_t i = 0; i < 3; ++i) {
-        if (m == xo::renderModeName(kModes[i])) modeIndex = i;
-      }
-    } else if (arg == "--smoke") smoke = true;
+    else if (arg == "--size" && a + 1 < argc) options.sizePt = static_cast<uint16_t>(strtoul(argv[++a], nullptr, 10));
+    else if (arg == "--smoke") smoke = true;
     else if (arg == "--no-hyphenate") options.hyphenate = false;
     else if (arg == "--left") options.justify = false;
     else if (arg == "--fonts" && a + 1 < argc) options.fontDir = argv[++a];
@@ -100,7 +93,7 @@ int main(int argc, char** argv) {
     else if (arg[0] != '-') bookPath = argv[a];
   }
   if (bookPath == nullptr) {
-    fprintf(stderr, "usage: xo-sim [--scale N] [--mode aa4|bw|freeink-dither] [--size PX] book.epub\n");
+    fprintf(stderr, "usage: xo-sim [--scale N] [--size PT] book.epub\n");
     return 2;
   }
 
@@ -119,7 +112,7 @@ int main(int argc, char** argv) {
 
   if (smoke) {
     for (int i = 0; i < 3; ++i) {
-      if (!reader.renderPage(pos.chapter, pos.page, kModes[modeIndex], &image)) {
+      if (!reader.renderPage(pos.chapter, pos.page, &image)) {
         fprintf(stderr, "render failed at chapter %zu page %u\n", pos.chapter, pos.page);
         return 1;
       }
@@ -146,8 +139,7 @@ int main(int argc, char** argv) {
   std::vector<uint8_t> rgb(static_cast<size_t>(w) * h * 3);
 
   const auto draw = [&]() {
-    const xo::RenderMode mode = kModes[modeIndex];
-    if (!reader.renderPage(pos.chapter, pos.page, mode, &image)) {
+    if (!reader.renderPage(pos.chapter, pos.page, &image)) {
       image.gray.assign(static_cast<size_t>(w) * h, 255);
     }
     for (size_t i = 0; i < image.gray.size(); ++i) {
@@ -158,9 +150,9 @@ int main(int argc, char** argv) {
     SDL_RenderCopy(renderer, texture, nullptr, nullptr);
     SDL_RenderPresent(renderer);
     char title[256];
-    snprintf(title, sizeof(title), "%s  |  chapter %zu/%zu  page %u/%u  |  %s", reader.metadata().title,
+    snprintf(title, sizeof(title), "%s  |  chapter %zu/%zu  page %u/%u  |  %u pt", reader.metadata().title,
              pos.chapter + 1, reader.chapterCount(), pos.page + 1, reader.layoutChapter(pos.chapter).pages,
-             xo::renderModeName(mode));
+             reader.options().sizePt);
     SDL_SetWindowTitle(window, title);
   };
 
@@ -183,16 +175,11 @@ int main(int argc, char** argv) {
       case SDLK_PAGEUP: changed = step(reader, pos, -1); break;
       case SDLK_DOWN: changed = jumpChapter(reader, pos, +1); break;
       case SDLK_UP: changed = jumpChapter(reader, pos, -1); break;
-      case SDLK_m:
-        modeIndex = (modeIndex + 1) % 3;
-        changed = true;
-        break;
       case SDLK_s: {
         mkdir("out", 0755);
         mkdir("out/shots", 0755);
         char file[96];
-        snprintf(file, sizeof(file), "out/shots/ch%03zu_p%03u_%s.png", pos.chapter, pos.page,
-                 xo::renderModeName(kModes[modeIndex]));
+        snprintf(file, sizeof(file), "out/shots/ch%03zu_p%03u.png", pos.chapter, pos.page);
         if (xo::writeGrayPng(file, image.gray.data(), image.width, image.height)) printf("saved %s\n", file);
         break;
       }

@@ -152,6 +152,7 @@ int main(int argc, char** argv) {
     else if (arg == "--out" && a + 1 < argc) outDir = argv[++a];
     else if (arg == "--fonts" && a + 1 < argc) options.fontDir = argv[++a];
     else if (arg == "--cpfont" && a + 1 < argc) options.cpfontDir = argv[++a];
+    else if (arg == "--size" && a + 1 < argc) options.sizePt = static_cast<uint16_t>(strtoul(argv[++a], nullptr, 10));
     else if (arg == "--align" && a + 1 < argc) options.align = argv[++a];
     else if (arg == "--indent" && a + 1 < argc) options.indent = argv[++a];
     else if (arg == "--para-space" && a + 1 < argc) options.paraSpace = argv[++a];
@@ -263,6 +264,8 @@ int main(int argc, char** argv) {
   add("verse-no-blank-line", "span + br { display: none }", "line two follows line one directly", echo1,
       [&](const Run& r) {
         if (echo2 == nullptr || lineStep == 0) return std::make_pair(false, std::string("line two not found"));
+        // A page break between the lines leaves no gap to measure.
+        if (echo2->page != r.page) return std::make_pair(true, std::string("page break before line two"));
         // The line just above verse line two (line one may wrap onto several lines).
         int prev = r.baseline;
         for (const auto& o : runs) {

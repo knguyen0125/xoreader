@@ -14,8 +14,8 @@ SDK="$ROOT/freeink-sdk/libs"
 FONT="$SDK/font/FreeInkFont"
 VARIANT="${VARIANT:-xo}"
 case "$VARIANT" in
-  xo) BOOK="$ROOT/engine/FreeInkBook"; VARIANT_FLAG="-DXO_ENGINE=1" ;;
-  baseline) BOOK="$SDK/book/FreeInkBook"; VARIANT_FLAG="" ;;
+  xo) BOOK="$ROOT/engine/FreeInkBook"; VARIANT_FLAG="-DXO_ENGINE=1"; VARIANT_SRCS="$ROOT/engine/font/CpFont.cpp" ;;
+  baseline) BOOK="$SDK/book/FreeInkBook"; VARIANT_FLAG=""; VARIANT_SRCS="" ;;
   *) echo "VARIANT must be xo or baseline" >&2; exit 1 ;;
 esac
 BUILD="$ROOT/build/$VARIANT"
@@ -50,7 +50,7 @@ SDK_SRCS="$BOOK/src/FreeInkBook.cpp $BOOK/src/BookCatalog.cpp $BOOK/src/epub/Zip
   $BOOK/src/epub/PackageParsers.cpp $BOOK/src/epub/ImageProbe.cpp $BOOK/src/text/EntityFilter.cpp \
   $BOOK/src/text/Hyphenator.cpp $BOOK/src/css/Css.cpp $BOOK/src/layout/ChapterLayout.cpp \
   $BOOK/src/cache/PageCache.cpp $BOOK/src/render/ImageRenderer.cpp $FONT/src/TtfFont.cpp $BOOK/src/render/PageRenderer.cpp"
-CORE_SRCS="$ROOT/sim/core/host_storage.cpp $ROOT/sim/core/png.cpp $ROOT/sim/core/reader.cpp $ROOT/engine/font/CpFont.cpp"
+CORE_SRCS="$ROOT/sim/core/host_storage.cpp $ROOT/sim/core/png.cpp $ROOT/sim/core/reader.cpp $VARIANT_SRCS"
 CXX_FLAGS="$OPT -std=c++17 -Wall -Wextra $PROFILE_FLAG $VARIANT_FLAG $INCLUDES"
 
 OBJS=""

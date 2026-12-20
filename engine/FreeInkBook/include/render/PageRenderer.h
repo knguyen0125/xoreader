@@ -11,6 +11,7 @@
 // read plus this call — no parsing, no layout, no allocation beyond the
 // caller's scratch arena for image decode.
 
+#include "text/FineMetrics.h"
 #include <stdint.h>
 
 #include "BookArena.h"
@@ -57,8 +58,10 @@ class PageRenderer {
   // positions. Returns the number of codepoints no chain font could
   // rasterize (their advance still spaces the line — visible as gaps);
   // `firstMissingOut` (optional) receives the first such codepoint.
+  // XOReader: with `fine`, the pen moves in 1/16 px and each glyph is
+  // placed at the rounded pen position, as layout measured it.
   static uint32_t renderText(const Page& page, FontChain& fonts, const FrameTarget& target,
-                             uint32_t* firstMissingOut = nullptr);
+                             uint32_t* firstMissingOut = nullptr, FineMetrics* fine = nullptr);
 
   // Draws the page's images (streaming decode + Bayer dither). `source`/
   // `zip` are the open book; scratch is released before returning.
@@ -67,7 +70,8 @@ class PageRenderer {
 
   // Text + images.
   static BookStatus render(const Page& page, FontChain& fonts, BookSource& source,
-                           const ZipCatalog& zip, Arena& scratch, const FrameTarget& target);
+                           const ZipCatalog& zip, Arena& scratch, const FrameTarget& target,
+                           FineMetrics* fine = nullptr);
 };
 
 }  // namespace book

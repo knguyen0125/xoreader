@@ -1246,19 +1246,26 @@ class LayoutEngine : public XmlHandler {
     return params_.focusReading && (levels_[pos] & kFocusBold) ? StyleBold : StyleNone;
   }
 
-  int32_t advanceFor(uint32_t cp, uint32_t prevCp, const Span& span,
-                     uint8_t extraFlags = 0) const {
+  // XOReader: the advance in 1/16 px. With FineMetrics the font's own
+  // fractional values; without, whole pixels times 16.
+  int32_t advance16For(uint32_t cp, uint32_t prevCp, const Span& span,
+                       uint8_t extraFlags = 0) const {
     if (cp == '\n' || cp == 0xAD) return 0;  // soft hyphen: invisible until a break uses it
     const uint16_t sizePx = spanSizePx(span);
     const uint8_t flags = static_cast<uint8_t>(span.flags | extraFlags);
-    int32_t adv = params_.font->advance(cp, sizePx, flags);
+    FineMetrics* fine = params_.fine;
+    int32_t adv = fine != nullptr ? fine->advance16(cp, sizePx, flags)
+                                  : params_.font->advance(cp, sizePx, flags) * 16;
     if (prevCp != 0) {
-      adv += params_.font->kerning(prevCp, cp, sizePx, flags);
-      if (crossesScripts(prevCp, cp)) adv += sizePx / 4;
-      adv += cjkCompression(prevCp, cp, sizePx);
+      adv += fine != nullptr ? fine->kerning16(prevCp, cp, sizePx, flags)
+                             : params_.font->kerning(prevCp, cp, sizePx, flags) * 16;
+      if (crossesScripts(prevCp, cp)) adv += sizePx / 4 * 16;
+      adv += cjkCompression(prevCp, cp, sizePx) * 16;
     }
     return adv;
   }
+
+  static int32_t round16(int32_t v) { return v >= 0 ? (v + 8) >> 4 : -((-v + 8) >> 4); }
 
   // Width of parText_[from..to) with kerning, resetting kerning at `from`.
   int32_t measureRange(uint32_t from, uint32_t to) const {
@@ -1269,14 +1276,14 @@ class LayoutEngine : public XmlHandler {
       const uint32_t charStart = i;
       const Span& span = spanAt(charStart);
       if (charStart == span.start && span.marginBeforeRootPct > 0) {
-        width += marginBeforePx(span);
+        width += marginBeforePx(span) * 16;
         prev = 0;
       }
       const uint32_t cp = decodeShaped(to, i, span);
-      width += advanceFor(cp, prev, span, focusExtra(charStart));
+      width += advance16For(cp, prev, span, focusExtra(charStart));
       prev = cp;
     }
-    return width;
+    return round16(width);
   }
 
   // Attempts to hyphenate the word starting at `wordStart` so that a prefix
@@ -1354,6 +1361,7 @@ class LayoutEngine : public XmlHandler {
     uint32_t lineStart = 0;
     uint32_t i = 0;
     int32_t lineWidth = 0;
+    int32_t lineWidth16 = 0;
     uint32_t prevCp = 0;
     uint32_t lastBreakEnd = 0;
     uint32_t wordStart = 0;
@@ -1365,9 +1373,12 @@ class LayoutEngine : public XmlHandler {
       const uint32_t cp = decodeShaped(parLen_, i, shapeSpan);
       const int32_t leadingMargin =
           charStart == shapeSpan.start ? marginBeforePx(shapeSpan) : 0;
-      const int32_t adv =
-          leadingMargin + advanceFor(cp, leadingMargin > 0 ? 0 : prevCp, shapeSpan,
-                                     focusExtra(charStart));
+      // XOReader: add 1/16 px advances; the whole-pixel step is the change
+      // of the rounded line width.
+      const int32_t adv16 =
+          leadingMargin * 16 + advance16For(cp, leadingMargin > 0 ? 0 : prevCp, shapeSpan,
+                                            focusExtra(charStart));
+      const int32_t adv = round16(lineWidth16 + adv16) - round16(lineWidth16);
 
       if (cp != '\n' && lineWidth + adv > maxWidth && charStart > lineStart) {
         // Try a hyphen inside the overflowing word first; it beats breaking
@@ -1391,12 +1402,14 @@ class LayoutEngine : public XmlHandler {
         while (lineStart < parLen_ && parText_[lineStart] == ' ') ++lineStart;
         i = lineStart;
         lineWidth = 0;
+        lineWidth16 = 0;
         prevCp = 0;
         lastBreakEnd = 0;
         wordStart = lineStart;
         continue;
       }
       lineWidth += adv;
+      lineWidth16 += adv16;
       prevCp = cp;
 
       const char brk = breaks_[i - 1];  // opportunity after this character
@@ -1404,6 +1417,7 @@ class LayoutEngine : public XmlHandler {
         recordLine(lineStart, i, kLineLast);
         lineStart = i;
         lineWidth = 0;
+        lineWidth16 = 0;
         prevCp = 0;
         lastBreakEnd = 0;
         wordStart = i;
@@ -1711,9 +1725,10 @@ class LayoutEngine : public XmlHandler {
       uint32_t prev = 0;
       while (i < sg.end) {
         const uint32_t cp = decodeShaped(sg.end, i, *sg.span);
-        segWidth += advanceFor(cp, prev, *sg.span, sg.extraFlags);
+        segWidth += advance16For(cp, prev, *sg.span, sg.extraFlags);
         prev = cp;
       }
+      segWidth = round16(segWidth);
     }
     const uint8_t runFlags = static_cast<uint8_t>(sg.span->flags | sg.extraFlags);
     const uint32_t segLen = sg.end - sg.start;

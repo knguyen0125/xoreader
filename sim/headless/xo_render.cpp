@@ -3,16 +3,17 @@
 //
 //   xo-render [options] book.epub
 //     --out DIR        output folder (default out/render)
-//     --mode MODE      aa4 | bw | freeink-dither | all (default aa4)
 //     --pages N        first N pages of each chapter only (default: all)
 //     --no-png         report only
-//     --size PX        body size in pixels (default 28)
+//     --size PT        body size in pt at 150 DPI (default 14 = 29 px)
 //     --no-hyphenate   turn hyphenation off
 //     --left           left-aligned body text (baseline engine)
 //     --align A        XOReader: book | justify | left; add "!" to force
 //     --indent E       XOReader: book | size in em; add "!" to force
 //     --para-space E   XOReader: book | size in em; add "!" to force
-//     --cpfont DIR     use a .cpfont family (for example out/fonts/ND_Bitter_M_SC)
+//     --cpfont DIR     XOReader: .cpfont family (default out/fonts/ND_Bitter_M_SC)
+//     --fonts DIR      baseline: TTF folder (default assets/fonts/Bitter)
+//   Pages are rendered in the X4's 4 gray levels (aa4).
 
 #include <sys/stat.h>
 
@@ -63,7 +64,6 @@ void makeDirs(const std::string& dir) {
 
 int main(int argc, char** argv) {
   std::string outDir = "out/render";
-  std::string modeArg = "aa4";
   long maxPages = -1;
   bool png = true;
   xo::Options options;
@@ -71,10 +71,9 @@ int main(int argc, char** argv) {
   for (int a = 1; a < argc; ++a) {
     const std::string arg = argv[a];
     if (arg == "--out" && a + 1 < argc) outDir = argv[++a];
-    else if (arg == "--mode" && a + 1 < argc) modeArg = argv[++a];
     else if (arg == "--pages" && a + 1 < argc) maxPages = strtol(argv[++a], nullptr, 10);
     else if (arg == "--no-png") png = false;
-    else if (arg == "--size" && a + 1 < argc) options.sizePx = static_cast<uint16_t>(strtoul(argv[++a], nullptr, 10));
+    else if (arg == "--size" && a + 1 < argc) options.sizePt = static_cast<uint16_t>(strtoul(argv[++a], nullptr, 10));
     else if (arg == "--no-hyphenate") options.hyphenate = false;
     else if (arg == "--left") options.justify = false;
     else if (arg == "--fonts" && a + 1 < argc) options.fontDir = argv[++a];
@@ -90,18 +89,10 @@ int main(int argc, char** argv) {
     }
   }
   if (bookPath == nullptr) {
-    fprintf(stderr, "usage: xo-render [--out DIR] [--mode aa4|bw|freeink-dither|all] [--pages N] [--no-png] book.epub\n");
+    fprintf(stderr, "usage: xo-render [--out DIR] [--size PT] [--pages N] [--no-png] book.epub\n");
     return 2;
   }
-  std::vector<xo::RenderMode> modes;
-  if (modeArg == "all") modes = {xo::RenderMode::Aa4, xo::RenderMode::Bw, xo::RenderMode::FreeInkDither};
-  else if (modeArg == "aa4") modes = {xo::RenderMode::Aa4};
-  else if (modeArg == "bw") modes = {xo::RenderMode::Bw};
-  else if (modeArg == "freeink-dither") modes = {xo::RenderMode::FreeInkDither};
-  else {
-    fprintf(stderr, "unknown mode %s\n", modeArg.c_str());
-    return 2;
-  }
+
 
   xo::Reader reader;
   std::string error;
@@ -134,16 +125,12 @@ int main(int argc, char** argv) {
     const uint32_t limit = maxPages < 0 ? info.pages : static_cast<uint32_t>(maxPages) < info.pages
                                                            ? static_cast<uint32_t>(maxPages)
                                                            : info.pages;
-    for (xo::RenderMode mode : modes) {
-      const std::string modeDir = bookDir + "/" + xo::renderModeName(mode);
-      makeDirs(modeDir);
-      for (uint32_t p = 0; p < limit; ++p) {
-        xo::Image image;
-        if (!reader.renderPage(c, p, mode, &image)) continue;
-        char file[64];
-        snprintf(file, sizeof(file), "/ch%03zu_p%03u.png", c, p);
-        if (xo::writeGrayPng(modeDir + file, image.gray.data(), image.width, image.height)) ++written;
-      }
+    for (uint32_t p = 0; p < limit; ++p) {
+      xo::Image image;
+      if (!reader.renderPage(c, p, &image)) continue;
+      char file[64];
+      snprintf(file, sizeof(file), "/ch%03zu_p%03u.png", c, p);
+      if (xo::writeGrayPng(bookDir + file, image.gray.data(), image.width, image.height)) ++written;
     }
   }
 
@@ -154,7 +141,7 @@ int main(int argc, char** argv) {
   if (f == nullptr) return 1;
   fprintf(f,
           "{\n  \"book\": \"%s\",\n  \"title\": \"%s\",\n  \"author\": \"%s\",\n  \"language\": \"%s\",\n"
-          "  \"font\": \"%s\",\n  \"options\": {\"pageWidth\": %d, \"pageHeight\": %d, \"sizePx\": %u, \"hyphenate\": %s, \"justify\": %s},\n"
+          "  \"font\": \"%s\",\n  \"options\": {\"pageWidth\": %d, \"pageHeight\": %d, \"sizePt\": %u, \"sizePx\": %u, \"hyphenate\": %s, \"justify\": %s},\n"
           "  \"css\": {\"sheets\": %u, \"rules\": %u, \"skippedSheets\": %u, \"userCss\": \"%s\"},\n"
           "  \"arenas\": {\"bookHighWater\": %zu, \"bookBudget\": %zu, \"layoutPeak\": %zu, \"layoutBudget\": %zu,"
           " \"renderHighWater\": %zu, \"renderBudget\": %zu},\n"
@@ -162,7 +149,7 @@ int main(int argc, char** argv) {
           " \"layoutMs\": %.2f, \"pngWritten\": %u},\n"
           "  \"chapters\": [%s\n  ]\n}\n",
           jsonEscape(baseName(bookPath)).c_str(), jsonEscape(md.title).c_str(), jsonEscape(md.author).c_str(),
-          jsonEscape(md.language).c_str(), jsonEscape(reader.fontDescription()).c_str(), opt.pageWidth, opt.pageHeight, opt.sizePx, opt.hyphenate ? "true" : "false",
+          jsonEscape(md.language).c_str(), jsonEscape(reader.fontDescription()).c_str(), opt.pageWidth, opt.pageHeight, opt.sizePt, opt.sizePx(), opt.hyphenate ? "true" : "false",
           opt.justify ? "true" : "false", reader.cssSheets(), reader.cssRules(), reader.cssSkipped(), jsonEscape(reader.userCss()).c_str(),
           reader.bookArenaHighWater(), budget.book, layoutPeak, budget.layout, reader.renderArenaHighWater(),
           budget.render, reader.chapterCount(), okChapters, failedChapters, totalPages, totalMs, written,

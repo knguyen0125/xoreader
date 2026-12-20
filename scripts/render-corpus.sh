@@ -3,7 +3,7 @@
 # one sample book, then writes out/corpus/summary.md and summary.json.
 #
 #   scripts/render-corpus.sh [EPUB_FOLDER] [SAMPLE_BOOK.epub]
-#   XO_ARGS="--cpfont out/fonts/ND_Bitter_M_SC" TAG=cpfont scripts/render-corpus.sh
+#   XO_ARGS="--size 10" TAG=10pt scripts/render-corpus.sh   # extra xo-render options
 #
 # Defaults: ~/books/dist (compatible SE builds only, no
 # _advanced or kepub files), and the first book found there as the sample.
@@ -25,7 +25,7 @@ while IFS= read -r book; do
   "$BIN" $XO_ARGS --no-png --out "$OUT/reports" --cache "$OUT/cache" "$book" >> "$OUT/run.log" 2>&1 || true
 done < "$LIST"
 
-"$BIN" $XO_ARGS --mode all --pages 3 --out "$OUT/sample" --cache "$OUT/cache" "$SAMPLE" >> "$OUT/run.log" 2>&1 || true
+"$BIN" $XO_ARGS --pages 3 --out "$OUT/sample" --cache "$OUT/cache" "$SAMPLE" >> "$OUT/run.log" 2>&1 || true
 
 python3 -I "$ROOT/scripts/summarize_corpus.py" "$OUT/reports" "$OUT/summary.md" "$OUT/summary.json"
 echo "sample pages: $OUT/sample"

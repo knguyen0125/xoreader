@@ -18,7 +18,9 @@
 #include <string>
 #include <vector>
 
+#if XO_ENGINE
 #include "CpFont.h"
+#endif
 #include "host_storage.h"
 
 namespace xo {
@@ -26,21 +28,14 @@ namespace xo {
 using freeink::book::BookStatus;
 using freeink::book::Page;
 
-// How the page reaches the panel.
-enum class RenderMode {
-  FreeInkDither,  // FreeInkBook Mono1Dithered: its default for 1-bit Xteink panels
-  Aa4,            // Gray8 quantized to the X4's 4 levels (B/W pass + gray pass)
-  Bw,             // Gray8 quantized to 1 bit, as the X4 B/W pass alone shows it
-};
-const char* renderModeName(RenderMode mode);
-
 struct Options {
-  std::string fontDir = "assets/fonts/Bitter";
-  std::string cpfontDir;  // when set: pre-rendered .cpfont family instead of TTF (ADR 0002)
+  std::string fontDir = "assets/fonts/Bitter";            // baseline engine: TTF files
+  std::string cpfontDir = "out/fonts/ND_Bitter_M_SC";     // XOReader engine: .cpfont family (ADR 0002)
   std::string cacheDir = "out/cache";
   int16_t pageWidth = 480;   // X4 portrait
   int16_t pageHeight = 800;
-  uint16_t sizePx = 28;      // about 14 pt at 150 DPI, as CrossPoint's default size
+  uint16_t sizePt = 14;      // body size in pt at 150 DPI, as CrossPoint and the .cpfont files
+  uint16_t sizePx() const { return static_cast<uint16_t>((sizePt * 150 + 36) / 72); }
   bool hyphenate = true;     // built-in en-US patterns
   bool justify = true;       // baseline engine only (LayoutParams::defaultAlign)
   // XOReader engine: reader settings become a user-origin stylesheet.
@@ -92,7 +87,8 @@ class Reader {
 
   // Calls `visit` for each page of the chapter, from the page cache.
   bool forEachPage(size_t chapterIndex, const std::function<bool(const Page&)>& visit);
-  bool renderPage(size_t chapterIndex, uint32_t pageIndex, RenderMode mode, Image* out);
+  // Renders a page in the X4's 4 gray levels (aa4: B/W pass + gray pass).
+  bool renderPage(size_t chapterIndex, uint32_t pageIndex, Image* out);
 
   uint32_t cssRules() const { return sheet_.ruleCount; }
   const std::string& userCss() const { return userCss_; }
@@ -105,7 +101,6 @@ class Reader {
   const std::string& fontDescription() const { return fontDescription_; }
   // Width of UTF-8 text at a size and style, with kerning, in pixels.
   int measure(const std::string& text, uint16_t sizePx, uint8_t styleFlags);
-  bool smallCapsGlyphs() const { return cpfont_ != nullptr && cpfont_->hasSmallCapsBlock(); }
   const freeink::book::LayoutParams& params() const { return params_; }
 
  private:
@@ -137,7 +132,9 @@ class Reader {
   };
   std::vector<std::unique_ptr<Face>> faces_;
   freeink::font::FontChain fonts_;
+#if XO_ENGINE
   std::unique_ptr<CpFamily> cpfont_;
+#endif
   std::string fontDescription_;
   uint32_t fontPrint_ = 0;
 

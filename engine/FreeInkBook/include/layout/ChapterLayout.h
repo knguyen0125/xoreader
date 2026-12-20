@@ -14,6 +14,7 @@
 // sizes), left alignment, greedy breaking. Justification, hyphenation,
 // kerning, images, and CSS arrive in Phase 4 per the design doc.
 
+#include "text/FineMetrics.h"
 #include <stdint.h>
 
 #include "BookArena.h"
@@ -38,6 +39,8 @@ struct LayoutParams {
   uint16_t baseSizePx = 16;      // the reader's chosen body size
   const char* language = "en";   // BCP 47, for UAX #14 tailoring
   BookFont* font = nullptr;
+  // XOReader: optional 1/16 px advances and kerning (text/FineMetrics.h).
+  FineMetrics* fine = nullptr;
 
   // Typography (Phase 4).
   uint16_t lineSpacingPct = 100;                 // line height multiplier (CrossPoint parity)
