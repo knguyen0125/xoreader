@@ -1,0 +1,123 @@
+# CLAUDE.md — XOReader
+
+This file tells a new agent (or person) what XOReader is, what is done, how to build and test it, and the pitfalls found so far.
+
+**Rule: keep this file current.** When a change adds a feature, a measurement, a pitfall or an open task, update the matching section in the same commit. Update the "Last updated" line.
+
+Last updated: 2026-12-21 (commit after `b2ffb7b`).
+
+## 1. What XOReader is
+
+XOReader is a custom firmware for Xteink-class e-readers that focuses on typography. See `README.md` for the aims and the design principles.
+
+| Item | Where |
+|---|---|
+| Book engine | `engine/FreeInkBook/` (FreeInkBook copied from freeink-sdk `3b5b9b6`, then changed by XOReader) |
+| Original SDK (baseline, do not change) | `freeink-sdk/` (git submodule) |
+| `.cpfont` reader (2-bit pre-rendered glyphs, small caps, kerning classes) | `engine/font/CpFont.{h,cpp}` |
+| Reader core (book open, layout cache, page drawing) | `sim/core/reader.{h,cpp}` |
+| Host tools: `xo-render`, `xo-sim`, `se-probe` | `sim/` |
+| X4 test firmware (the "spike") | `device/x4-spike/` |
+| Decisions (ADRs) | `decisions/` |
+| POC report | `poc/README.md` |
+| Test books | `tests/se-probe/` (28 CSS checks), `tests/se-features/` (feature book with a checklist) |
+| X4 flash backups and device logs | `out/x4-backup/` (not in git) |
+
+## 2. Status
+
+### Done
+
+| Area | State |
+|---|---|
+| CSS | Selectors and cascade origins. Settings are a user-origin stylesheet. `text-transform`, `sup`/`sub` at 0.75 em, centered blocks, insets, % top margins, lists, tables (borders, whole rows, repeated `thead`), `!important` stored apart. The built-in sheet is in flash (`BuiltInSheet.inc`). |
+| Text | aa4 (4 gray levels) is the only render mode. Size in pt (default 14). Glyph positions in 1/16 px. Hyphenation off by default. |
+| Fonts | `.cpfont` read on demand through small caches. Real small caps, old-style and fraction figures, ff/ffi/ffl ligatures (U+EB00 blocks and U+FB00–FB04 from `scripts/figure_blocks.py`). |
+| X4 spike | Runs on the user's X4. Per-chapter layout with prefetch of the next chapter. Next page prepared and its first pass drawn while idle. Draw list replays glyphs in the later passes. Chapters, CSS and images extracted to the SD cache before use. 64 KB work block. Everything is logged. |
+
+### Not started or open
+
+1. **ADR 0001 (accepted): hybrid glyph path with a new `.xofont` format and its own converter.** Production quality, with a local `test.sh`. KOReader-like search is not in scope. It waits for the X4 limits, which are now known (section 5).
+2. **Vietnamese and other-script pages do not fit the glyph store.** The store keeps glyphs unpacked at 8 bits per pixel. These pages need up to 53 KB. Then the draw list is not used, and the gray passes take 0.8–1.2 s. Planned fix: keep the 2-bit glyphs packed in the store, and read 2-bit values in the blit.
+3. **Missed prefetch.** A press that the X4 keeps during the gray pass of a chapter's last page skips the prefetch. The next chapter is then laid out on the press (2.5–8 s turn). Planned fix: prefetch earlier.
+4. **Back turns are slower (about 1 s).** Only the next page is prepared.
+5. **Write the measured X4 limits into `poc/README.md`.**
+6. **Later:** reading position saved over restarts, a book block for very long books (the 642-chapter book needs 140 KB), refresh-frequency setting (the user chose a full refresh every 10th page).
+
+## 3. Build and test (host)
+
+```sh
+scripts/build.sh                          # XOReader engine -> build/xo/bin
+VARIANT=baseline scripts/build.sh         # SDK engine -> build/baseline/bin. Must still build: see pitfall 10.
+rm -rf out/cache out/m && build/xo/bin/se-probe --out out/m build/se-probe.epub   # expect 28 passed
+build/xo/bin/xo-render --check-x4-planes --out out/m2 --cache out/m2/cache build/se-features/test-author_xoreader-feature-test.epub
+                                          # expect "27 pixels differ" (glyph overlaps)
+build/xo/bin/xo-render --work 64 --x4-limit 300 ...   # one 64 KB work block, as on the X4; prints the X4 memory estimate
+XO_STORE_TRACE=1 build/xo/bin/xo-render --work 64 --check-x4-planes ...  # glyph store use and draw list per page
+XO_MEM_TRACE=1 build/xo/bin/xo-render ...             # layout block split: engine object, init buffers, parser
+```
+
+The corpus is in `~/books` (303 EPUB files). A layout change must give the same pages at `--work 64` and `--work 100` on the corpus.
+
+## 4. X4 device
+
+Warning: Flash only the app at 0x10000. Do not erase or write other regions. The bootloader, partition table and NVS must not change.
+
+| Item | Value |
+|---|---|
+| Device | Xteink X4: ESP32-C3, 16 MB flash, SSD1677 800×480. No unlocker needed. |
+| Port | `/dev/cu.usbmodem*` (was `/dev/cu.usbmodem1`) |
+| Full flash backup (verified) | `out/x4-backup/witch-reader-full-2026-12-20.bin` |
+| CrossPoint 2.1.0 app (baseline) | `out/x4-backup/crosspoint-2.1.0-x3-x4.bin` |
+| SD card | `/xo/book.epub`, `/xo/fonts/*.cpfont`, `/xo/cache/`. Stage with `scripts/stage-x4-sd.sh`. |
+
+Steps to flash the spike and read its log:
+
+1. Build: `cd device/x4-spike && ~/.platformio/penv/bin/pio run -e x4`.
+2. Make sure that no log recorder holds the port: `lsof /dev/cu.usbmodem*`.
+3. Flash with `--no-stub`:
+   `$HOME/.platformio/penv/bin/python $HOME/.platformio/packages/tool-esptoolpy/esptool.py --chip esp32c3 --port <port> --no-stub write_flash 0x10000 device/x4-spike/.pio/build/x4/firmware.bin`
+4. Read the serial log at 115200 baud (pyserial from the PlatformIO Python). The spike runs a benchmark at boot and logs `[BENCH] done`.
+5. To restore CrossPoint, flash `crosspoint-2.1.0-x3-x4.bin` at 0x10000 the same way.
+
+Log tags: `[MEM]` heap, `[LAYOUT]` each chapter layout with its reason (`boot`, `prefetch`, `on press`, `benchmark`) and unzip time, `[PREP]` page preparation, `[INPUT]` every press decision, `[PAGE]` pass times plus glyph store use and draw list state, `[TURN]` press-to-page times.
+
+## 5. Measured on the X4 (2026-12-21)
+
+| Item | Value |
+|---|---|
+| Heap at boot | 252 KB free; one free piece of 114,676 B. About 200 KB after display and SD. |
+| Work block (layout and drawing) | 64 KB. Layout peak 37–42 KB. |
+| Lowest free heap while reading | 54–64 KB (was 13.5 KB with a 100 KB block and no extraction) |
+| Book open | 0.16 s; 0.73 s the first time (CSS files extracted once) |
+| Book open to first chapter ready | 0.05–0.4 s more (was 29 s for whole-book layout) |
+| New chapter, first time | unzip 0.1–0.4 s + layout 0.4–3 s. Later: from the SD cache. |
+| Forward turn to a prepared page | press to refresh start 0–1 ms. Page done 0.82–0.85 s: B/W refresh 585 ms, gray passes 60–80 ms, gray refresh 145 ms, restore 30–43 ms. |
+| Full refresh (every 10th page) | 1.8 s refresh, about 2.05 s turn |
+| Image page, first visit | about 1.4–1.5 s (decoded once to a `.lvl` file) |
+| CrossPoint 2.1.0 for comparison | free 91–96 KB while reading, refresh 470 + 144 ms |
+
+## 6. Pitfalls (read before you change anything)
+
+1. **esptool needs `--no-stub`.** With the stub, large reads fail with "Serial data stream stopped".
+2. **A log recorder holds the USB port.** Flashing then fails with "multiple access on port". Stop the recorder (your own task or process only), then flash.
+3. **The X4 heap has one large free piece (114,676 B).** Allocate the work block first. A smaller block taken first breaks the piece, and the spike boot-loops with `std::bad_alloc`.
+4. **Layout, extraction and page drawing share one work block.** Close any open or prepared page (`reader->endPage()`) before a layout or an extraction. The spike does this in `prepareNext()` and in `loop()`.
+5. **The glyph store takes the rest of the work block.** Anything else allocated from the block (the draw list, image decode) makes the store smaller. If the store is too small, the draw list stops and the gray passes become 3–10 times slower. Check `[PAGE] … draw list used` after a memory change. This caused a regression once (a fixed 24.5 KB draw list at 64 KB).
+6. **Host sizes are not device sizes.** Pointers are 8 B on the host and 4 B on the X4, so host arena peaks and store caps differ. Confirm memory changes on the X4.
+7. **expat uses the heap (10–14 KB), outside the arenas.** It is counted in `XmlSax::heapPeak()`. Parse chunk 512 B.
+8. **Extracted files are keyed by the entry and the book file size, not by the settings.** Name `x_<hash>.bin` in the cache folder. A copy is valid only if its size equals the entry's uncompressed size.
+9. **Bump `kLayoutRevision` (`engine/FreeInkBook/src/cache/PageCache.cpp`) after a layout change.** Old caches are otherwise reused. On the X4 this is also the way to force a cold layout.
+10. **Keep the baseline build working.** XOReader-only code in `sim/` needs `#if XO_ENGINE` guards. The draw list once broke the baseline build without a warning.
+11. **CSS parsed through the inflater needs about 43 KB more scratch.** Extract CSS before parsing. Without this, a large compressed CSS file lost rules at a 64 KB block (`corpus-10`: 2,576 pages instead of 2,310).
+12. **The built-in stylesheet is generated.** After a change to the built-in CSS, run `scripts/gen-builtin-sheet.sh`. `--check` tests that the generated file is current.
+13. **Reader mode on the display does not change the 585 ms refresh.** CrossPoint's logged 470 ms most likely does not include the SPI transfer.
+14. **Input rules (the user's choice):** a press before the new page is visible is dropped. One press during the gray pass is kept and turns the page next. A burst gives one turn.
+15. **Edit scripts must assert that the old text occurs exactly once.** Unchecked edits once failed silently, and the old firmware was flashed.
+16. **Fonts:** `.cpfont` files come from `scripts/build-cpfonts.sh` (needs the crosspoint-reader font pipeline). Ligatures and figure blocks come from `scripts/figure_blocks.py`. The fonts use autohinting and `--darken-aa`, so about 84 % of ink pixels are black.
+
+## 7. Working agreements with the user
+
+- Talk and write in STE (Simplified Technical English). Refer to the user as "Human" and to the agent as "Claude".
+- Ask with the Ask tool. Implement only after an explicit approval of a plan.
+- Conventional Commits. One commit per step group.
+- A message that starts with `q:` asks for an answer only: no file changes.
