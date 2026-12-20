@@ -71,6 +71,41 @@ inline void setBit(const FrameTarget& t, int32_t x, int32_t y) {
   t.framebuffer[py * t.widthBytes + (px >> 3)] |= static_cast<uint8_t>(0x80u >> (px & 7));
 }
 
+// XOReader: a glyph into an X4 plane, portrait rotation, with the plane
+// rule and the rotation set up once per glyph. In portrait, a glyph row is
+// one panel column (px = y) and x runs down the panel rows (py = H-1-x), so
+// each pixel is one bit at a fixed mask, one panel row apart.
+inline bool blitGlyphX4Portrait(const FrameTarget& t, const GlyphBitmap& g, int32_t x0, int32_t y0) {
+  if (t.rotation != FrameRotation::Portrait) return false;
+  uint8_t lo, hi;  // coverage >> 4 must be in [lo, hi)
+  bool setBits;    // gray planes set bits, the B/W plane clears them
+  switch (t.format) {
+    case FrameFormat::X4Bw: lo = 3; hi = 16; setBits = false; break;
+    case FrameFormat::X4GrayLsb: lo = 6; hi = 10; setBits = true; break;
+    case FrameFormat::X4GrayMsb: lo = 3; hi = 10; setBits = true; break;
+    default: return false;
+  }
+  const int32_t lw = t.height;  // logical width in portrait
+  const int32_t lh = t.width;
+  for (uint16_t gy = 0; gy < g.height; ++gy) {
+    const int32_t y = y0 + gy;
+    if (y < 0 || y >= lh) continue;
+    const uint8_t mask = static_cast<uint8_t>(0x80u >> (y & 7));
+    const uint8_t* src = g.pixels + static_cast<uint32_t>(gy) * g.width;
+    int32_t gx = 0, gxEnd = g.width;
+    if (x0 < 0) gx = -x0;
+    if (x0 + gxEnd > lw) gxEnd = lw - x0;
+    uint8_t* dst = t.framebuffer + static_cast<int32_t>(t.height - 1 - (x0 + gx)) * t.widthBytes + (y >> 3);
+    for (; gx < gxEnd; ++gx, dst -= t.widthBytes) {
+      const uint8_t c4 = src[gx] >> 4;
+      if (c4 < lo || c4 >= hi) continue;
+      if (setBits) *dst |= mask;
+      else *dst &= static_cast<uint8_t>(~mask);
+    }
+  }
+  return true;
+}
+
 // Applies one glyph coverage sample (0 = transparent, 255 = full ink).
 inline void inkPixel(const FrameTarget& t, int32_t x, int32_t y, uint8_t coverage) {
   if (coverage == 0) return;
@@ -210,6 +245,7 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
         const int strikes =
             (run.styleFlags & StyleBold) != 0 && (faceFlags & StyleBold) == 0 ? 2 : 1;
         for (int s = 0; s < strikes; ++s) {
+          if (blitGlyphX4Portrait(target, *glyph, penX + glyph->xoff + s, run.baselineY + glyph->yoff)) continue;
           for (uint16_t gy = 0; gy < glyph->height; ++gy) {
             const uint8_t* srcRow = glyph->pixels + static_cast<uint32_t>(gy) * glyph->width;
             const int32_t dy = run.baselineY + glyph->yoff + gy;
