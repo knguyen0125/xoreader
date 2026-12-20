@@ -58,6 +58,7 @@ struct ChapterInfo {
   BookStatus status = BookStatus::Ok;
   uint32_t pages = 0;
   double layoutMs = 0;
+  double extractMs = 0;  // XOReader: unzip of the chapter and its images to the cache
   size_t layoutHighWater = 0;  // bytes of the layout arena used at peak
   std::string cacheName;
 };
@@ -103,6 +104,12 @@ class Reader {
   bool beginPage(size_t chapterIndex, uint32_t pageIndex);
   BookStatus drawOpenPage(const freeink::book::FrameTarget& target);
   void endPage();
+  // XOReader: the open page's glyph store use, and whether its draw list is complete.
+#if XO_ENGINE
+  size_t pageStoreUsed() const { return family_ != nullptr ? family_->pageStoreUsed() : 0; }
+  size_t pageStoreCap() const { return family_ != nullptr ? family_->pageStoreCap() : 0; }
+  bool drawListComplete() const { return drawList_.complete; }
+#endif
   size_t layoutArenaHighWater() const { return layoutArena_.highWater(); }
   size_t sheetArenaHighWater() const { return sheetArena_.highWater(); }
   size_t sheetBytes() const { return sheetInBook_ > 0 ? 0 : sheetBuf_.size(); }  // 0: inside the book block
@@ -141,6 +148,35 @@ class Reader {
 
  private:
   bool loadFonts(std::string* error);
+
+#if XO_ENGINE
+  // XOReader: compressed chapters and images are extracted to the cache once
+  // (as CrossPoint does for chapters); ZipEntryReader then reads the copy,
+  // with no 43 KB inflate state.
+  class CacheFileSource : public freeink::book::BookSource {
+   public:
+    freeink::book::CacheStorage* store = nullptr;
+    std::string name;
+    uint64_t bytes = 0;
+    int32_t readAt(uint64_t offset, void* dst, uint32_t len) override {
+      return store->readAt(name.c_str(), static_cast<uint32_t>(offset), dst, len);
+    }
+    uint64_t size() const override { return bytes; }
+  };
+  struct Extracted {
+    uint32_t offset;  // the entry's local header offset: its key
+    bool ok;          // a complete copy exists
+  };
+  std::vector<Extracted> extracted_;
+  CacheFileSource extractSources_[8];
+  uint8_t nextSource_ = 0;
+  bool extracting_ = false;
+  void extractName(const freeink::book::ZipEntry& entry, char* out, size_t cap) const;
+  bool isExtracted(const freeink::book::ZipEntry& entry);
+  bool extractEntry(const freeink::book::ZipEntry& entry);
+  void extractChapterFiles(const ChapterInfo& info, const freeink::book::ZipEntry& entry);
+  static freeink::book::BookSource* redirectEntry(const freeink::book::ZipEntry& entry, void* user);
+#endif
   bool openPage(size_t chapterIndex, uint32_t pageIndex, Page* page, size_t* mark);
 
   Options options_;
@@ -150,7 +186,9 @@ class Reader {
   Page openPage_{};
   size_t openMark_ = 0;
   bool pageOpen_ = false;
+#if XO_ENGINE
   freeink::book::DrawList drawList_{};  // the open page's text, recorded in its first pass
+#endif
 #if XO_ENGINE
   // Images: each one decoded once into a 2-bit level file in the page cache.
   static void imageLevelsName(const freeink::book::PageImage& image, char* out, size_t cap);

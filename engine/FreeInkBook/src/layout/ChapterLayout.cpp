@@ -2828,6 +2828,19 @@ void prescanImages(BookSource& bookSource, const ZipCatalog* zip, BookSource& ch
 
 }  // namespace
 
+BookStatus ChapterLayout::collectImages(BookSource& chapterSource, const ZipEntry& entry,
+                                        const char* chapterHref, Arena& scratch,
+                                        void (*fn)(uint32_t hrefHash, void* user), void* user) {
+  const size_t mark = scratch.mark();
+  ProbedImage* table = scratch.allocArray<ProbedImage>(kMaxProbedImages);
+  if (table == nullptr) return BookStatus::OutOfMemory;
+  ImageCollector collector(chapterHref, scratch, table, kMaxProbedImages);
+  const BookStatus st = XmlSax::parseEntry(chapterSource, entry, scratch, collector, /*filterHtmlEntities=*/true);
+  for (uint16_t i = 0; i < collector.count(); ++i) fn(table[i].hrefHash, user);
+  scratch.release(mark);
+  return st;
+}
+
 // --- ChapterLayoutSession ----------------------------------------------------
 
 class ChapterLayoutSession::CountingSink : public PageSink {

@@ -90,6 +90,13 @@ class ZipEntryReader {
   }
 
   BookStatus open(BookSource& source, const ZipEntry& entry, Arena& scratch);
+
+  // XOReader: a compressed entry that was extracted to its own file earlier
+  // is read from that file, with no inflate state (about 43 KB). `redirect`
+  // returns the file as a source (data at offset 0), or nullptr to inflate
+  // from the container as before. One process-wide hook; nullptr clears it.
+  using Redirect = BookSource* (*)(const ZipEntry& entry, void* user);
+  static void setRedirect(Redirect redirect, void* user);
   int32_t read(void* dst, uint32_t len);
   uint32_t totalProduced() const { return produced_; }
   const ZipEntry* entry() const { return entry_; }
@@ -114,6 +121,7 @@ class ZipEntryReader {
   uint32_t pendingPos_ = 0;  // start of decoded-but-undelivered bytes
   uint32_t pendingLen_ = 0;
   bool done_ = false;
+  bool redirected_ = false;  // XOReader: reading an extracted copy (stored)
 };
 
 }  // namespace book

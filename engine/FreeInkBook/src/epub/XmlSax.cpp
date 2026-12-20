@@ -45,7 +45,7 @@ void* countingRealloc(void* ptr, size_t size) {
 }
 const XML_Memory_Handling_Suite kCountingMemory = {countingMalloc, countingRealloc, countingFree};
 
-constexpr uint32_t kParseChunk = 2048;
+constexpr uint32_t kParseChunk = 512;
 
 void XMLCALL startElement(void* userData, const XML_Char* name, const XML_Char** atts) {
   static_cast<XmlHandler*>(userData)->onStartElement(name, atts);

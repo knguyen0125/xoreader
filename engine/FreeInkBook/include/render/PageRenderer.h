@@ -67,11 +67,10 @@ struct DrawItem {
   const uint8_t* pixels;  // nullptr: a solid box (underline)
   int16_t x;
   int16_t y;
-  int16_t w;
-  int16_t h;
+  uint16_t w;
+  uint8_t h;
   uint8_t strikes;  // 2 for synthetic bold
-  uint8_t pad;
-};
+};  // 12 bytes on the X4
 struct DrawList {
   DrawItem* items = nullptr;
   uint16_t cap = 0;

@@ -4,6 +4,7 @@
 #include <render/PageRenderer.h>
 #include <text/hyph_en_us.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -71,7 +72,101 @@ std::string userStylesheetText(const Options& o) {
 }
 
 Reader::Reader() = default;
+#if XO_ENGINE
+Reader::~Reader() { freeink::book::ZipEntryReader::setRedirect(nullptr, nullptr); }
+
+void Reader::extractName(const ZipEntry& entry, char* out, size_t cap) const {
+  // Keyed by the entry and the book file, not by the settings: a copy stays
+  // valid when the reader changes the font size.
+  uint32_t h = 2166136261u;
+  const uint32_t parts[5] = {entry.nameHash, entry.localHeaderOffset, entry.compressedSize, entry.uncompressedSize,
+                             static_cast<uint32_t>(src_->size())};
+  for (uint32_t v : parts) h = (h ^ v) * 16777619u;
+  snprintf(out, cap, "x_%08x.bin", static_cast<unsigned>(h));
+}
+
+bool Reader::isExtracted(const ZipEntry& entry) {
+  for (const Extracted& e : extracted_) {
+    if (e.offset == entry.localHeaderOffset) return e.ok;
+  }
+  char name[48];
+  extractName(entry, name, sizeof(name));
+  const bool ok = store_->fileSize(name) == static_cast<int64_t>(entry.uncompressedSize);
+  extracted_.push_back({entry.localHeaderOffset, ok});
+  return ok;
+}
+
+BookSource* Reader::redirectEntry(const ZipEntry& entry, void* user) {
+  Reader* self = static_cast<Reader*>(user);
+  if (self->extracting_ || self->store_ == nullptr || !self->isExtracted(entry)) return nullptr;
+  char name[48];
+  self->extractName(entry, name, sizeof(name));
+  for (CacheFileSource& s : self->extractSources_) {
+    if (s.name == name) return &s;
+  }
+  CacheFileSource& s = self->extractSources_[self->nextSource_];
+  self->nextSource_ = static_cast<uint8_t>((self->nextSource_ + 1) % 8);
+  s.store = self->store_;
+  s.name = name;
+  s.bytes = entry.uncompressedSize;
+  return &s;
+}
+
+// Inflates `entry` into its cache file, with the work block as scratch.
+// The work block must be free (no layout or open page).
+bool Reader::extractEntry(const ZipEntry& entry) {
+  char name[48];
+  extractName(entry, name, sizeof(name));
+  layoutArena_.init(layoutBuf_.data(), layoutBuf_.size());
+  extracting_ = true;
+  freeink::book::ZipEntryReader in;
+  bool ok = in.open(*src_, entry, layoutArena_) == BookStatus::Ok && store_->beginWrite(name);
+  if (ok) {
+    constexpr uint32_t kChunk = 4096;
+    uint8_t* buf = static_cast<uint8_t*>(layoutArena_.alloc(kChunk, 16));
+    ok = buf != nullptr;
+    uint32_t total = 0;
+    while (ok) {
+      const int32_t n = in.read(buf, kChunk);
+      if (n < 0) ok = false;
+      if (n <= 0) break;
+      ok = store_->write(buf, static_cast<uint32_t>(n));
+      total += static_cast<uint32_t>(n);
+    }
+    ok = store_->endWrite() && ok && total == entry.uncompressedSize;
+  }
+  extracting_ = false;
+  layoutArena_.reset();
+  if (!ok) store_->remove(name);
+  for (Extracted& e : extracted_) {
+    if (e.offset == entry.localHeaderOffset) e.ok = ok;
+  }
+  if (std::none_of(extracted_.begin(), extracted_.end(),
+                   [&](const Extracted& e) { return e.offset == entry.localHeaderOffset; })) {
+    extracted_.push_back({entry.localHeaderOffset, ok});
+  }
+  return ok;
+}
+
+// Extracts the chapter, then each compressed image it refers to, so that
+// layout (and later drawing) reads them with no inflate state.
+void Reader::extractChapterFiles(const ChapterInfo& info, const ZipEntry& entry) {
+  constexpr uint8_t kDeflate = 8;
+  if (entry.method == kDeflate && !isExtracted(entry)) extractEntry(entry);
+  std::vector<uint32_t> hashes;
+  layoutArena_.init(layoutBuf_.data(), layoutBuf_.size());
+  ChapterLayout::collectImages(
+      *src_, entry, info.href.c_str(), layoutArena_,
+      [](uint32_t hash, void* user) { static_cast<std::vector<uint32_t>*>(user)->push_back(hash); }, &hashes);
+  layoutArena_.reset();
+  for (uint32_t h : hashes) {
+    const ZipEntry* image = book_.zip().findByHash(h);
+    if (image != nullptr && image->method == kDeflate && !isExtracted(*image)) extractEntry(*image);
+  }
+}
+#else
 Reader::~Reader() = default;
+#endif
 
 #if !defined(ARDUINO)
 bool Reader::open(const std::string& epubPath, const Options& options, std::string* error) {
@@ -95,6 +190,10 @@ bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& op
   options_ = options;
   src_ = &source;
   store_ = &cache;
+#if XO_ENGINE
+  extracted_.clear();
+  freeink::book::ZipEntryReader::setRedirect(&Reader::redirectEntry, this);
+#endif
   // Layout and render never run at the same time (a chapter is laid out
   // completely before its pages are read), so they share one block. It is
   // the largest block, so it is allocated first: on the X4 the heap has one
@@ -135,6 +234,14 @@ bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& op
       if (!count) ++cssSheets_;
     }
   };
+  // Extract compressed CSS files first: parsing one through the inflater
+  // needs the 43 KB inflate state on top of the parse scratch.
+  for (size_t m = 0; m < book_.manifestCount(); ++m) {
+    const ManifestItem* item = book_.manifestItem(m);
+    if (strcmp(item->mediaType, "text/css") != 0) continue;
+    const ZipEntry* entry = book_.zip().find(item->href);
+    if (entry != nullptr && entry->method == 8 && !isExtracted(*entry)) extractEntry(*entry);
+  }
   CssStylesheetBuilder counter;
   counter.beginCount();
   addSheets(counter, true);
@@ -350,6 +457,11 @@ const ChapterInfo& Reader::layoutChapter(size_t index) {
     info.status = BookStatus::NotFound;
     return info;
   }
+#if XO_ENGINE
+  const auto tx = std::chrono::steady_clock::now();
+  extractChapterFiles(info, *entry);
+  info.extractMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tx).count();
+#endif
   indexArena_.reset();
   layoutArena_.init(layoutBuf_.data(), layoutBuf_.size());  // also resets the high-water mark
   PageCacheWriter writer;
@@ -490,9 +602,14 @@ bool Reader::beginPage(size_t chapterIndex, uint32_t pageIndex) {
   if (family_ != nullptr) {
     // The draw list (about 1,500 glyphs), then the page's glyph bitmaps in
     // the rest of the work block.
-    constexpr uint16_t kDrawCap = 1536;
-    drawList_.items = renderArena_.allocArray<DrawItem>(kDrawCap);
-    drawList_.cap = drawList_.items != nullptr ? kDrawCap : 0;
+    // One entry per glyph the page can draw (at most one per UTF-8 byte),
+    // plus one underline box per run: sized to the page, so the glyph store
+    // keeps the rest of the block.
+    uint32_t drawCap = openPage_.runCount;
+    for (uint16_t r = 0; r < openPage_.runCount; ++r) drawCap += openPage_.runs[r].len;
+    if (drawCap > 4096) drawCap = 4096;
+    drawList_.items = renderArena_.allocArray<DrawItem>(drawCap);
+    drawList_.cap = drawList_.items != nullptr ? static_cast<uint16_t>(drawCap) : 0;
     drawList_.user = family_;
     drawList_.stable = [](const uint8_t* px, void* user) { return static_cast<CpFamily*>(user)->inPageStore(px); };
     // The rest of the work block holds this page's glyph bitmaps.

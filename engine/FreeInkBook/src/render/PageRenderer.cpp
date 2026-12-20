@@ -228,12 +228,13 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
   }
   const auto add = [&](const uint8_t* pixels, int32_t x, int32_t y, int32_t w, int32_t h, int strikes) {
     if (record == nullptr || !record->recording) return;
-    if (record->count >= record->cap || (pixels != nullptr && !record->stable(pixels, record->user))) {
+    if (record->count >= record->cap || h > 255 || w > 65535 ||
+        (pixels != nullptr && !record->stable(pixels, record->user))) {
       record->recording = false;
       return;
     }
     record->items[record->count++] = {pixels, static_cast<int16_t>(x), static_cast<int16_t>(y),
-                                      static_cast<int16_t>(w), static_cast<int16_t>(h), static_cast<uint8_t>(strikes), 0};
+                                      static_cast<uint16_t>(w), static_cast<uint8_t>(h), static_cast<uint8_t>(strikes)};
   };
   for (uint16_t r = 0; r < page.runCount; ++r) {
     const PageTextRun& run = page.runs[r];

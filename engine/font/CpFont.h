@@ -71,6 +71,8 @@ class CpFamily {
   // sorted by file offset, joining nearby bitmaps into one read.
   void prewarmPage(const freeink::book::Page& page);
   // True when `p` points into the page store (it stays valid until endPageGlyphs).
+  size_t pageStoreUsed() const { return pageUsed_; }
+  size_t pageStoreCap() const { return pageCap_; }
   bool inPageStore(const uint8_t* p) const { return pageData_ != nullptr && p >= pageData_ && p < pageData_ + pageCap_; }
 
   struct Style;

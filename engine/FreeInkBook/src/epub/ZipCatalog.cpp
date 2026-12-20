@@ -213,7 +213,18 @@ const ZipEntry* ZipCatalog::findByHash(const uint32_t nameHash) const {
   return nullptr;
 }
 
+namespace {
+ZipEntryReader::Redirect gRedirect = nullptr;
+void* gRedirectUser = nullptr;
+}  // namespace
+
+void ZipEntryReader::setRedirect(Redirect redirect, void* user) {
+  gRedirect = redirect;
+  gRedirectUser = user;
+}
+
 BookStatus ZipEntryReader::open(BookSource& source, const ZipEntry& entry, Arena& scratch) {
+  redirected_ = false;
   source_ = &source;
   entry_ = &entry;
   produced_ = 0;
@@ -252,6 +263,15 @@ BookStatus ZipEntryReader::open(BookSource& source, const ZipEntry& entry, Arena
   }
   if (entry.method != kMethodDeflate) return BookStatus::Unsupported;
 
+  if (gRedirect != nullptr) {
+    if (BookSource* extracted = gRedirect(entry, gRedirectUser)) {
+      source_ = extracted;
+      dataOffset_ = 0;
+      redirected_ = true;
+      return BookStatus::Ok;
+    }
+  }
+
   decompressor_ = scratch.alloc(sizeof(tinfl_decompressor), alignof(uint64_t));
   window_ = static_cast<uint8_t*>(scratch.alloc(TINFL_LZ_DICT_SIZE, 16));
   inBuf_ = static_cast<uint8_t*>(scratch.alloc(kInBufSize, 16));
@@ -265,7 +285,7 @@ BookStatus ZipEntryReader::open(BookSource& source, const ZipEntry& entry, Arena
 int32_t ZipEntryReader::read(void* dst, uint32_t len) {
   if (source_ == nullptr || entry_ == nullptr) return -1;
   if (len == 0) return 0;
-  return entry_->method == kMethodStored ? readStored(static_cast<uint8_t*>(dst), len)
+  return entry_->method == kMethodStored || redirected_ ? readStored(static_cast<uint8_t*>(dst), len)
                                          : readDeflated(static_cast<uint8_t*>(dst), len);
 }
 

@@ -133,6 +133,12 @@ class ChapterLayout {
   // neither arena needs to be a single ~100 KB block. On fragmented
   // PSRAM-less heaps two ~50 KB blocks fit where one large one cannot.
   // When null, everything comes from `scratch` (the classic behavior).
+  // XOReader: calls `fn` once for each image the chapter refers to (the
+  // hash of its resolved container path, as ZipCatalog::findByHash takes).
+  static BookStatus collectImages(BookSource& chapterSource, const ZipEntry& entry,
+                                  const char* chapterHref, Arena& scratch,
+                                  void (*fn)(uint32_t hrefHash, void* user), void* user);
+
   static BookStatus layout(BookSource& source, const ZipCatalog& zip, const ZipEntry& entry,
                            const char* chapterHref, const LayoutParams& params, Arena& scratch,
                            PageSink& sink, uint32_t* pageCountOut = nullptr,
