@@ -76,6 +76,12 @@ class PageRenderer {
   static BookStatus renderImages(const Page& page, BookSource& source, const ZipCatalog& zip,
                                  Arena& scratch, const FrameTarget& target);
 
+  // XOReader: draws one row of 2-bit image levels (ImageRenderer.h
+  // ditherRowLevels4) at (x, y) in any frame format.
+  static void drawLevelsRow(const FrameTarget& target, int32_t x, int32_t y, const uint8_t* packed, uint16_t width);
+  // XOReader: draws only the rules (#xo:rule boxes) of the page's images.
+  static void renderRules(const Page& page, const FrameTarget& target);
+
   // Text + images.
   static BookStatus render(const Page& page, FontChain& fonts, BookSource& source,
                            const ZipCatalog& zip, Arena& scratch, const FrameTarget& target,

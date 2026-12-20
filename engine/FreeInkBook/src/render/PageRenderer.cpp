@@ -271,6 +271,42 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
   return missing;
 }
 
+void PageRenderer::drawLevelsRow(const FrameTarget& t, int32_t x, int32_t y, const uint8_t* packed, uint16_t width) {
+  for (uint16_t i = 0; i < width; ++i) {
+    const uint8_t level = (packed[i >> 2] >> (6 - 2 * (i & 3))) & 3;
+    switch (t.format) {
+      case FrameFormat::Gray8: {
+        int32_t px, py;
+        if (!toPanel(t, x + i, y, px, py)) break;
+        t.framebuffer[py * t.widthBytes + px] = kLevelLuminance[level];
+        break;
+      }
+      case FrameFormat::X4Bw:
+        if (level > 0) setBlack(t, x + i, y);
+        break;
+      case FrameFormat::X4GrayLsb:
+        if (level == 2) setBit(t, x + i, y);
+        break;
+      case FrameFormat::X4GrayMsb:
+        if (level == 1 || level == 2) setBit(t, x + i, y);
+        break;
+      default:
+        if (level >= 2) setBlack(t, x + i, y);
+        break;
+    }
+  }
+}
+
+void PageRenderer::renderRules(const Page& page, const FrameTarget& target) {
+  for (uint16_t m = 0; m < page.imageCount; ++m) {
+    const PageImage& image = page.images[m];
+    if (image.href == nullptr || strncmp(image.href, "#xo:rule", 8) != 0) continue;
+    for (int32_t y = image.y; y < image.y + image.height; ++y) {
+      for (int32_t x = image.x; x < image.x + image.width; ++x) inkPixel(target, x, y, 255);
+    }
+  }
+}
+
 BookStatus PageRenderer::renderImages(const Page& page, BookSource& source,
                                       const ZipCatalog& zip, Arena& scratch,
                                       const FrameTarget& target) {

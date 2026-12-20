@@ -765,5 +765,33 @@ BookStatus ImageRenderer::render(BookSource& source, const ZipCatalog& zip,
   return status;
 }
 
+const uint8_t kLevelLuminance[4] = {255, 196, 124, 17};
+
+void ditherRowLevels4(const uint8_t* gray, uint16_t width, int16_t* err, int16_t* errNext, uint8_t* packed) {
+  memset(packed, 0, (width + 3u) / 4u);
+  memset(errNext, 0, (width + 2u) * sizeof(int16_t));
+  for (uint16_t i = 0; i < width; ++i) {
+    int32_t v = gray[i] + err[i + 1];
+    if (v < 0) v = 0;
+    if (v > 255) v = 255;
+    uint8_t level = 0;
+    int32_t best = 1 << 30;
+    for (uint8_t l = 0; l < 4; ++l) {
+      const int32_t d = v - kLevelLuminance[l];
+      if (d * d < best) {
+        best = d * d;
+        level = l;
+      }
+    }
+    packed[i >> 2] |= static_cast<uint8_t>(level << (6 - 2 * (i & 3)));
+    const int32_t residual = v - kLevelLuminance[level];
+    err[i + 2] = static_cast<int16_t>(err[i + 2] + residual * 7 / 16);
+    errNext[i] = static_cast<int16_t>(errNext[i] + residual * 3 / 16);
+    errNext[i + 1] = static_cast<int16_t>(errNext[i + 1] + residual * 5 / 16);
+    errNext[i + 2] = static_cast<int16_t>(errNext[i + 2] + residual / 16);
+  }
+  memcpy(err, errNext, (width + 2u) * sizeof(int16_t));
+}
+
 }  // namespace book
 }  // namespace freeink

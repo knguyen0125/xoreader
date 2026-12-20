@@ -1,5 +1,6 @@
 #include "reader.h"
 
+#include <render/ImageRenderer.h>
 #include <render/PageRenderer.h>
 #include <text/hyph_en_us.h>
 
@@ -401,17 +402,91 @@ BookStatus Reader::renderPageTo(size_t chapterIndex, uint32_t pageIndex, const F
   return status;
 }
 
+#if XO_ENGINE
+void Reader::imageLevelsName(const PageImage& image, char* out, size_t cap) {
+  const uint32_t h = fnv1a(image.href, strlen(image.href));
+  snprintf(out, cap, "img_%08x_%ux%u.lvl", static_cast<unsigned>(h), image.width, image.height);
+}
+
+namespace {
+struct LevelWriter {
+  CacheStorage* store;
+  uint16_t width;
+  uint16_t rowsDone;
+  int16_t* err;
+  int16_t* errNext;
+  uint8_t* packed;
+  bool ok;
+  static bool onRow(void* user, uint16_t y, const uint8_t* gray, uint16_t width) {
+    auto* self = static_cast<LevelWriter*>(user);
+    if (y != self->rowsDone) return true;  // rows arrive in order; ignore repeats
+    const uint16_t w = width < self->width ? width : self->width;
+    ditherRowLevels4(gray, w, self->err, self->errNext, self->packed);
+    const uint32_t bpr = (self->width + 3u) / 4u;
+    self->ok = self->ok && self->store->write(self->packed, bpr);
+    ++self->rowsDone;
+    return self->ok;
+  }
+};
+}  // namespace
+
+bool Reader::ensureImageLevels(const PageImage& image) {
+  char name[48];
+  imageLevelsName(image, name, sizeof(name));
+  const uint32_t bpr = (image.width + 3u) / 4u;
+  if (store_->exists(name) && store_->fileSize(name) == static_cast<int64_t>(bpr) * image.height) return true;
+  const size_t mark = renderArena_.mark();
+  LevelWriter w{store_, image.width, 0,
+                renderArena_.allocArray<int16_t>(image.width + 2u), renderArena_.allocArray<int16_t>(image.width + 2u),
+                static_cast<uint8_t*>(renderArena_.alloc(bpr, 1)), true};
+  if (w.err == nullptr || w.errNext == nullptr || w.packed == nullptr || !store_->beginWrite(name)) {
+    renderArena_.release(mark);
+    return false;
+  }
+  memset(w.err, 0, (image.width + 2u) * sizeof(int16_t));
+  const BookStatus st = ImageRenderer::render(*src_, book_.zip(), image, renderArena_, LevelWriter::onRow, &w);
+  // Rows the decoder did not deliver stay white.
+  memset(w.packed, 0, bpr);
+  while (w.ok && w.rowsDone < image.height) {
+    w.ok = store_->write(w.packed, bpr);
+    ++w.rowsDone;
+  }
+  const bool ok = store_->endWrite() && w.ok && st == BookStatus::Ok;
+  renderArena_.release(mark);
+  if (!ok) store_->remove(name);
+  return ok;
+}
+
+void Reader::drawImageLevels(const PageImage& image, const FrameTarget& target) {
+  char name[48];
+  imageLevelsName(image, name, sizeof(name));
+  const uint32_t bpr = (image.width + 3u) / 4u;
+  uint8_t chunk[2048];
+  const uint32_t rowsPerRead = bpr > 0 && bpr <= sizeof(chunk) ? sizeof(chunk) / bpr : 0;
+  if (rowsPerRead == 0) return;
+  for (uint32_t y = 0; y < image.height;) {
+    const uint32_t rows = image.height - y < rowsPerRead ? image.height - y : rowsPerRead;
+    if (store_->readAt(name, y * bpr, chunk, rows * bpr) != static_cast<int32_t>(rows * bpr)) return;
+    for (uint32_t r = 0; r < rows; ++r) {
+      PageRenderer::drawLevelsRow(target, image.x, static_cast<int32_t>(image.y + y + r), chunk + r * bpr, image.width);
+    }
+    y += rows;
+  }
+}
+#endif
+
 bool Reader::beginPage(size_t chapterIndex, uint32_t pageIndex) {
   if (pageOpen_) endPage();
   if (!openPage(chapterIndex, pageIndex, &openPage_, &openMark_)) return false;
   pageOpen_ = true;
 #if XO_ENGINE
-  bool images = false;
+  // Decode each image once into its level file (the decode uses the free
+  // part of the work block, released before the glyph store is set up).
   for (uint16_t i = 0; i < openPage_.imageCount; ++i) {
-    const char* href = openPage_.images[i].href;
-    if (href != nullptr && strncmp(href, "#xo:", 4) != 0) images = true;
+    const PageImage& image = openPage_.images[i];
+    if (image.href != nullptr && strncmp(image.href, "#xo:", 4) != 0) ensureImageLevels(image);
   }
-  if (!images && family_ != nullptr) {
+  if (family_ != nullptr) {
     // The rest of the work block holds this page's glyph bitmaps.
     const size_t freeBytes = layoutBuf_.size() - renderArena_.mark();
     const size_t cap = freeBytes > 64 * 1024 ? 64 * 1024 : freeBytes;
@@ -428,7 +503,13 @@ bool Reader::beginPage(size_t chapterIndex, uint32_t pageIndex) {
 BookStatus Reader::drawOpenPage(const FrameTarget& target) {
   if (!pageOpen_) return BookStatus::NotFound;
 #if XO_ENGINE
-  return PageRenderer::render(openPage_, fonts_, *src_, book_.zip(), renderArena_, target, params_.fine);
+  PageRenderer::renderText(openPage_, fonts_, target, nullptr, params_.fine);
+  PageRenderer::renderRules(openPage_, target);
+  for (uint16_t i = 0; i < openPage_.imageCount; ++i) {
+    const PageImage& image = openPage_.images[i];
+    if (image.href != nullptr && strncmp(image.href, "#xo:", 4) != 0) drawImageLevels(image, target);
+  }
+  return BookStatus::Ok;
 #else
   return PageRenderer::render(openPage_, fonts_, *src_, book_.zip(), renderArena_, target);
 #endif

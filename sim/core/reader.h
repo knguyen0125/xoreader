@@ -145,7 +145,13 @@ class Reader {
   size_t sheetInBook_ = 0;  // bytes of the book block that hold the stylesheet
   Page openPage_{};
   size_t openMark_ = 0;
-  bool pageOpen_ = false;  // layoutBuf_: layout and render
+  bool pageOpen_ = false;
+#if XO_ENGINE
+  // Images: each one decoded once into a 2-bit level file in the page cache.
+  static void imageLevelsName(const freeink::book::PageImage& image, char* out, size_t cap);
+  bool ensureImageLevels(const freeink::book::PageImage& image);
+  void drawImageLevels(const freeink::book::PageImage& image, const freeink::book::FrameTarget& target);
+#endif  // layoutBuf_: layout and render
   freeink::book::Arena bookArena_, layoutArena_, renderArena_, sheetArena_, indexArena_;
 
 #if !defined(ARDUINO)
