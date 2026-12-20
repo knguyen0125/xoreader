@@ -324,6 +324,97 @@ void CpFamily::beginPageGlyphs(uint8_t* buf, size_t cap) {
   pageUsed_ = 0;
 }
 
+void CpFamily::prewarmPage(const freeink::book::Page& page) {
+  if (pageIndex_ == nullptr) return;
+  // Requests at the end of the store, the bitmaps at its start.
+  struct Want {
+    uint32_t key;
+    uint32_t at;  // absolute file offset
+    uint16_t len;
+    uint8_t file;
+  };
+  const size_t maxWants = 512;
+  if (pageCap_ < maxWants * sizeof(Want) + 4096) return;
+  Want* wants = reinterpret_cast<Want*>(pageData_ + pageCap_ - maxWants * sizeof(Want));
+  const size_t dataCap = pageCap_ - maxWants * sizeof(Want);
+  size_t n = 0;
+  for (uint16_t r = 0; r < page.runCount && n < maxWants; ++r) {
+    const freeink::book::PageTextRun& run = page.runs[r];
+    const SizeFile* f = pick(run.sizePx);
+    if (f == nullptr) continue;
+    const uint8_t style = resolveStyle(*f, run.styleFlags & 3);
+    Style* s = styleTables(*f, style);
+    if (s == nullptr) continue;
+    for (uint32_t i = 0; i < run.len && n < maxWants;) {
+      const auto* u = reinterpret_cast<const uint8_t*>(run.text + i);
+      uint32_t cp = u[0];
+      uint32_t k = 1;
+      if (u[0] >= 0xF0 && i + 3 < run.len) {
+        cp = (u[0] & 0x07u) << 18 | (u[1] & 0x3Fu) << 12 | (u[2] & 0x3Fu) << 6 | (u[3] & 0x3Fu);
+        k = 4;
+      } else if (u[0] >= 0xE0 && i + 2 < run.len) {
+        cp = (u[0] & 0x0Fu) << 12 | (u[1] & 0x3Fu) << 6 | (u[2] & 0x3Fu);
+        k = 3;
+      } else if (u[0] >= 0xC0 && i + 1 < run.len) {
+        cp = (u[0] & 0x1Fu) << 6 | (u[1] & 0x3Fu);
+        k = 2;
+      }
+      i += k;
+      const uint8_t* g = glyphRecord(*f, style, cp);
+      if (g == nullptr) continue;
+      const uint16_t len = rd16(g + 8);
+      if (len == 0) continue;
+      const uint32_t dataOffset = rd32(g + 12);
+      const uint32_t key =
+          mix(static_cast<uint32_t>(f->id) << 26 | static_cast<uint32_t>(style) << 24) ^ dataOffset;
+      bool dup = false;
+      for (size_t w = 0; w < n && !dup; ++w) dup = wants[w].key == key && wants[w].len == len;
+      if (!dup) wants[n++] = {key, s->bitmapsAt + dataOffset, len, f->id};
+    }
+  }
+  std::sort(wants, wants + n, [](const Want& a, const Want& b) {
+    return a.file != b.file ? a.file < b.file : a.at < b.at;
+  });
+  // Join bitmaps less than 256 bytes apart, up to 2 KB, into one read.
+  uint8_t chunk[2048];
+  size_t i = 0;
+  while (i < n) {
+    size_t j = i + 1;
+    while (j < n && wants[j].file == wants[i].file && wants[j].at >= wants[j - 1].at &&
+           wants[j].at - (wants[j - 1].at + wants[j - 1].len) < 256 && wants[j].at + wants[j].len - wants[i].at <= sizeof(chunk)) {
+      ++j;
+    }
+    const uint32_t start = wants[i].at;
+    const uint32_t end = wants[j - 1].at + wants[j - 1].len;
+    const SizeFile* f = nullptr;
+    for (const auto& file : files_) {
+      if (file->id == wants[i].file) f = file.get();
+    }
+    if (f == nullptr || end - start > sizeof(chunk) || !read(*f, start, chunk, end - start)) {
+      i = j;
+      continue;
+    }
+    for (size_t w = i; w < j; ++w) {
+      // Insert into the page index, like a miss in bitmap().
+      uint32_t slot = mix(wants[w].key) % kPageSlots;
+      for (uint32_t probe = 0; probe < kPageSlots; ++probe, slot = (slot + 1) % kPageSlots) {
+        PageSlot& ps = pageIndex_[slot];
+        if (ps.len == 0) {
+          if (pageUsed_ + wants[w].len > dataCap) break;
+          memcpy(pageData_ + pageUsed_, chunk + (wants[w].at - start), wants[w].len);
+          ps.key = wants[w].key;
+          ps.offset = static_cast<uint32_t>(pageUsed_);
+          ps.len = wants[w].len;
+          pageUsed_ += wants[w].len;
+          break;
+        }
+        if (ps.key == wants[w].key && ps.len == wants[w].len) break;
+      }
+    }
+    i = j;
+  }
+}
+
 void CpFamily::endPageGlyphs() {
   pageIndex_ = nullptr;
   pageData_ = nullptr;

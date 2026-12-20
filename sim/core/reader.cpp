@@ -418,6 +418,7 @@ bool Reader::beginPage(size_t chapterIndex, uint32_t pageIndex) {
     if (cap > 8 * 1024) {
       auto* store = static_cast<uint8_t*>(renderArena_.alloc(cap - 64, alignof(max_align_t)));
       family_->beginPageGlyphs(store, store != nullptr ? cap - 64 : 0);
+      family_->prewarmPage(openPage_);
     }
   }
 #endif

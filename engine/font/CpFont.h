@@ -15,6 +15,7 @@
 #pragma once
 
 #include <Font.h>
+#include <layout/ChapterLayout.h>
 #include <text/FineMetrics.h>
 
 #include <cstdint>
@@ -66,6 +67,9 @@ class CpFamily {
   // read from the file once per page. endPageGlyphs() before `buf` is reused.
   void beginPageGlyphs(uint8_t* buf, size_t cap);
   void endPageGlyphs();
+  // Reads the bitmaps of every glyph that `page` draws into the page store,
+  // sorted by file offset, joining nearby bitmaps into one read.
+  void prewarmPage(const freeink::book::Page& page);
 
   struct Style;
   struct SizeFile;
