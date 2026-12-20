@@ -54,6 +54,28 @@ uint8_t level4(uint8_t gray) {
 
 }  // namespace
 
+std::string userStylesheetText(const Options& o) {
+#if XO_ENGINE
+  std::string css;
+  const auto forced = [](const std::string& v) { return !v.empty() && v.back() == '!'; };
+  const auto bare = [&](const std::string& v) { return forced(v) ? v.substr(0, v.size() - 1) : v; };
+  const auto imp = [&](const std::string& v) { return forced(v) ? " !important" : ""; };
+  const std::string align = bare(o.align);
+  if (align == "justify" || align == "left") {
+    css += forced(o.align) ? "body, p, li" : "body";
+    css += " { text-align: " + align + imp(o.align) + "; }\n";
+  }
+  if (bare(o.indent) != "book") css += "p { text-indent: " + bare(o.indent) + "em" + imp(o.indent) + "; }\n";
+  if (bare(o.paraSpace) != "book") {
+    css += "p { margin-bottom: " + bare(o.paraSpace) + "em" + imp(o.paraSpace) + "; }\n";
+  }
+  return css;
+#else
+  (void)o;
+  return std::string();
+#endif
+}
+
 Reader::Reader() = default;
 Reader::~Reader() = default;
 
@@ -104,7 +126,22 @@ bool Reader::open(const std::string& epubPath, const Options& options, std::stri
   params_.baseSizePx = options_.sizePx;
   params_.font = &fonts_;
   params_.stylesheet = &sheet_;
+#if XO_ENGINE
+  // The built-in root alignment is left, as in browsers; the reader's
+  // alignment comes from the user stylesheet.
+  params_.defaultAlign = TextAlign::Left;
+  userCss_ = userStylesheetText(options_);
+  if (!userCss_.empty()) {
+    CssStylesheetBuilder userBuilder;
+    if (userBuilder.begin(sheetArena_, CssOrigin::User, 16, 32)) {
+      userBuilder.addText(userCss_.data(), static_cast<uint32_t>(userCss_.size()));
+      userSheet_ = userBuilder.finish();
+      params_.userStylesheet = &userSheet_;
+    }
+  }
+#else
   params_.defaultAlign = options_.justify ? TextAlign::Justify : TextAlign::Left;
+#endif
   params_.language = book_.metadata().language[0] != '\0' ? book_.metadata().language : "en";
   if (hyphenator_.ready()) params_.hyphenator = &hyphenator_;
 

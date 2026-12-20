@@ -40,8 +40,16 @@ struct Options {
   int16_t pageHeight = 800;
   uint16_t sizePx = 28;      // about 14 pt at 150 DPI, as CrossPoint's default size
   bool hyphenate = true;     // built-in en-US patterns
-  bool justify = true;
+  bool justify = true;       // baseline engine only (LayoutParams::defaultAlign)
+  // XOReader engine: reader settings become a user-origin stylesheet.
+  // A value ending in "!" is forced (!important) over the book's CSS.
+  std::string align = "justify";  // book | justify | left, optional "!"
+  std::string indent = "book";    // book | <em>, optional "!"
+  std::string paraSpace = "book"; // book | <em>, optional "!"
 };
+
+// The user stylesheet text for `options` (empty for the baseline engine).
+std::string userStylesheetText(const Options& options);
 
 struct ChapterInfo {
   std::string href;
@@ -85,6 +93,7 @@ class Reader {
   bool renderPage(size_t chapterIndex, uint32_t pageIndex, RenderMode mode, Image* out);
 
   uint32_t cssRules() const { return sheet_.ruleCount; }
+  const std::string& userCss() const { return userCss_; }
   uint32_t cssSheets() const { return cssSheets_; }
   uint32_t cssSkipped() const { return cssSkipped_; }
   size_t bookArenaHighWater() const { return bookArena_.highWater(); }
@@ -106,6 +115,8 @@ class Reader {
   HostCacheStorage cache_;
   freeink::book::Book book_;
   freeink::book::CssStylesheet sheet_;
+  freeink::book::CssStylesheet userSheet_;
+  std::string userCss_;
   uint32_t cssSheets_ = 0;
   uint32_t cssSkipped_ = 0;
   freeink::book::Hyphenator hyphenator_;

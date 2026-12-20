@@ -95,6 +95,9 @@ int main(int argc, char** argv) {
     else if (arg == "--strict") strict = true;
     else if (arg == "--out" && a + 1 < argc) outDir = argv[++a];
     else if (arg == "--fonts" && a + 1 < argc) options.fontDir = argv[++a];
+    else if (arg == "--align" && a + 1 < argc) options.align = argv[++a];
+    else if (arg == "--indent" && a + 1 < argc) options.indent = argv[++a];
+    else if (arg == "--para-space" && a + 1 < argc) options.paraSpace = argv[++a];
     else if (arg[0] != '-') bookPath = argv[a];
   }
   if (bookPath == nullptr) {
@@ -148,6 +151,12 @@ int main(int argc, char** argv) {
     if (next > 0) lineStep = next - alpha->baseline;
   }
 
+  add("body-justified", "reader setting: justify (SE sets no alignment on p)", "justified (several runs on a full line)",
+      alpha, [&](const Run& r) {
+        int n = 0;
+        for (const auto& o : runs) n += (o.chapter == r.chapter && o.page == r.page && o.baseline == r.baseline) ? 1 : 0;
+        return std::make_pair(n > 1, fmt("%.0f run(s) on the first line", n));
+      });
   add("body-size", "p (body text keeps its size)", fmt("%.0f px", base), bravo, [&](const Run& r) {
     return std::make_pair(std::abs(r.size - base) <= 1, fmt("%.0f px", r.size));
   });

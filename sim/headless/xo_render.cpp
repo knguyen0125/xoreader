@@ -8,7 +8,10 @@
 //     --no-png         report only
 //     --size PX        body size in pixels (default 28)
 //     --no-hyphenate   turn hyphenation off
-//     --left           left-aligned body text (default: justified)
+//     --left           left-aligned body text (baseline engine)
+//     --align A        XOReader: book | justify | left; add "!" to force
+//     --indent E       XOReader: book | size in em; add "!" to force
+//     --para-space E   XOReader: book | size in em; add "!" to force
 
 #include <sys/stat.h>
 
@@ -74,6 +77,9 @@ int main(int argc, char** argv) {
     else if (arg == "--no-hyphenate") options.hyphenate = false;
     else if (arg == "--left") options.justify = false;
     else if (arg == "--fonts" && a + 1 < argc) options.fontDir = argv[++a];
+    else if (arg == "--align" && a + 1 < argc) options.align = argv[++a];
+    else if (arg == "--indent" && a + 1 < argc) options.indent = argv[++a];
+    else if (arg == "--para-space" && a + 1 < argc) options.paraSpace = argv[++a];
     else if (arg == "--cache" && a + 1 < argc) options.cacheDir = argv[++a];
     else if (arg[0] != '-') bookPath = argv[a];
     else {
@@ -147,7 +153,7 @@ int main(int argc, char** argv) {
   fprintf(f,
           "{\n  \"book\": \"%s\",\n  \"title\": \"%s\",\n  \"author\": \"%s\",\n  \"language\": \"%s\",\n"
           "  \"options\": {\"pageWidth\": %d, \"pageHeight\": %d, \"sizePx\": %u, \"hyphenate\": %s, \"justify\": %s},\n"
-          "  \"css\": {\"sheets\": %u, \"rules\": %u, \"skippedSheets\": %u},\n"
+          "  \"css\": {\"sheets\": %u, \"rules\": %u, \"skippedSheets\": %u, \"userCss\": \"%s\"},\n"
           "  \"arenas\": {\"bookHighWater\": %zu, \"bookBudget\": %zu, \"layoutPeak\": %zu, \"layoutBudget\": %zu,"
           " \"renderHighWater\": %zu, \"renderBudget\": %zu},\n"
           "  \"totals\": {\"chapters\": %zu, \"okChapters\": %u, \"failedChapters\": %u, \"pages\": %u,"
@@ -155,7 +161,7 @@ int main(int argc, char** argv) {
           "  \"chapters\": [%s\n  ]\n}\n",
           jsonEscape(baseName(bookPath)).c_str(), jsonEscape(md.title).c_str(), jsonEscape(md.author).c_str(),
           jsonEscape(md.language).c_str(), opt.pageWidth, opt.pageHeight, opt.sizePx, opt.hyphenate ? "true" : "false",
-          opt.justify ? "true" : "false", reader.cssSheets(), reader.cssRules(), reader.cssSkipped(),
+          opt.justify ? "true" : "false", reader.cssSheets(), reader.cssRules(), reader.cssSkipped(), jsonEscape(reader.userCss()).c_str(),
           reader.bookArenaHighWater(), budget.book, layoutPeak, budget.layout, reader.renderArenaHighWater(),
           budget.render, reader.chapterCount(), okChapters, failedChapters, totalPages, totalMs, written,
           chaptersJson.c_str());
