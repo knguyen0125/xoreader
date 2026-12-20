@@ -67,6 +67,7 @@ void makeDirs(const std::string& dir) {
 
 int main(int argc, char** argv) {
   bool checkPlanes = false;
+  int workKb = 0;  // --work KB: one block for layout and drawing, as on the X4
   int x4LimitKb = 0;
   uint32_t planePages = 0;
   uint64_t planeDiff = 0;
@@ -86,6 +87,7 @@ int main(int argc, char** argv) {
     else if (arg == "--no-repeat-thead") options.repeatTableHeader = false;
     else if (arg == "--check-x4-planes") checkPlanes = true;
     else if (arg == "--x4-limit" && a + 1 < argc) x4LimitKb = atoi(argv[++a]);
+    else if (arg == "--work" && a + 1 < argc) workKb = atoi(argv[++a]);
     else if (arg == "--left") options.justify = false;
     else if (arg == "--fonts" && a + 1 < argc) options.fontDir = argv[++a];
     else if (arg == "--cpfont" && a + 1 < argc) options.cpfontDir = argv[++a];
@@ -106,6 +108,13 @@ int main(int argc, char** argv) {
 
 
   xo::Reader reader;
+  if (workKb > 0) {
+    // As on the X4: one work block for layout and drawing.
+    xo::ArenaBudget b = reader.budget();
+    b.layout = static_cast<size_t>(workKb) * 1024;
+    b.render = 0;
+    reader.setBudget(b);
+  }
   std::string error;
   if (!reader.open(bookPath, options, &error)) {
     fprintf(stderr, "%s: %s\n", bookPath, error.c_str());
@@ -154,6 +163,10 @@ int main(int argc, char** argv) {
           FrameTarget t{planes[k], static_cast<int16_t>(pw), static_cast<int16_t>(ph), static_cast<int16_t>(wb),
                         formats[k], FrameRotation::Portrait};
           reader.drawOpenPage(t);
+        }
+        if (getenv("XO_STORE_TRACE") != nullptr) {
+          fprintf(stderr, "[store] ch %zu p %u used %zu cap %zu list %s\n", c, p, reader.pageStoreUsed(),
+                  reader.pageStoreCap(), reader.drawListComplete() ? "ok" : "NO");
         }
         reader.endPage();
         static const uint8_t kGray[4] = {255, 196, 124, 17};  // white, light, dark, black (simulator aa4)
