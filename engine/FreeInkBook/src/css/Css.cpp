@@ -199,9 +199,31 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
       decl->textIndentSet = true;
     }
   } else if (propIs("margin-left")) {
-    if (lengthToPct(value, valueLen, &pct)) decl->marginLeftPct = clampPct(pct, 0, 1000);
+    if (valueIs("auto")) decl->marginLeftAuto = 1;
+    else if (lengthToPct(value, valueLen, &pct)) {
+      decl->marginLeftPct = clampPct(pct, 0, 1000);
+      decl->marginLeftAuto = 0;
+    }
+  } else if (propIs("margin-right")) {
+    if (valueIs("auto")) decl->marginRightAuto = 1;
+    else if (lengthToPct(value, valueLen, &pct)) {
+      decl->marginRightPct = clampPct(pct, 0, 1000);
+      decl->marginRightAuto = 0;
+    }
+  } else if (propIs("padding-right")) {
+    if (lengthToPct(value, valueLen, &pct)) decl->paddingRightPct = clampPct(pct, 0, 1000);
+  } else if (propIs("max-width")) {
+    if (valueLen > 1 && value[valueLen - 1] == '%' && lengthToPct(value, valueLen, &pct) && pct > 0) {
+      decl->maxWidthPct = static_cast<int8_t>(pct > 100 ? 100 : pct);
+    }
   } else if (propIs("margin-top")) {
-    if (lengthToPct(value, valueLen, &pct)) decl->marginTopPct = clampPct(pct, 0, 1000);
+    // XOReader: a % margin is a share of the text width, as in CSS.
+    if (valueLen > 1 && value[valueLen - 1] == '%' && lengthToPct(value, valueLen, &pct)) {
+      decl->marginTopWidthPct = static_cast<int8_t>(pct < 0 ? 0 : (pct > 100 ? 100 : pct));
+    } else if (lengthToPct(value, valueLen, &pct)) {
+      decl->marginTopPct = clampPct(pct, 0, 1000);
+      decl->marginTopWidthPct = 0;
+    }
   } else if (propIs("margin-bottom")) {
     if (lengthToPct(value, valueLen, &pct)) decl->marginBottomPct = clampPct(pct, 0, 1000);
   } else if (propIs("padding-left")) {
@@ -213,16 +235,24 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
     if (count == 0) return;
     const uint32_t bottomIdx = count >= 3 ? 2 : 0;
     const uint32_t leftIdx = count >= 4 ? 3 : (count >= 2 ? 1 : 0);
-    int32_t top = 0, bottom = 0, left = 0;
+    const uint32_t rightIdx = count >= 2 ? 1 : 0;
+    int32_t top = 0, bottom = 0, left = 0, right = 0;
     const bool hasTop = lengthToPct(parts[0], lens[0], &top);
     const bool hasBottom = lengthToPct(parts[bottomIdx], lens[bottomIdx], &bottom);
     const bool hasLeft = lengthToPct(parts[leftIdx], lens[leftIdx], &left);
+    const bool hasRight = lengthToPct(parts[rightIdx], lens[rightIdx], &right);
+    const auto isAuto = [&](uint32_t k) { return lens[k] == 4 && strncmp(parts[k], "auto", 4) == 0; };
     if (propIs("margin")) {
       if (hasTop) decl->marginTopPct = clampPct(top, 0, 1000);
       if (hasBottom) decl->marginBottomPct = clampPct(bottom, 0, 1000);
       if (hasLeft) decl->marginLeftPct = clampPct(left, 0, 1000);
-    } else if (hasLeft) {
-      decl->paddingLeftPct = clampPct(left, 0, 1000);
+      if (hasRight) decl->marginRightPct = clampPct(right, 0, 1000);
+      // XOReader: auto side margins (centered blocks).
+      if (hasLeft || isAuto(leftIdx)) decl->marginLeftAuto = isAuto(leftIdx) ? 1 : 0;
+      if (hasRight || isAuto(rightIdx)) decl->marginRightAuto = isAuto(rightIdx) ? 1 : 0;
+    } else {
+      if (hasLeft) decl->paddingLeftPct = clampPct(left, 0, 1000);
+      if (hasRight) decl->paddingRightPct = clampPct(right, 0, 1000);
     }
   } else if (propIs("display")) {
     if (valueIs("none")) {
@@ -502,6 +532,12 @@ void CssDecl::applyOver(const CssDecl& over) {
   if (over.marginTopPct >= 0) marginTopPct = over.marginTopPct;
   if (over.marginBottomPct >= 0) marginBottomPct = over.marginBottomPct;
   if (over.paddingLeftPct >= 0) paddingLeftPct = over.paddingLeftPct;
+  if (over.marginRightPct >= 0) marginRightPct = over.marginRightPct;
+  if (over.paddingRightPct >= 0) paddingRightPct = over.paddingRightPct;
+  if (over.marginLeftAuto >= 0) marginLeftAuto = over.marginLeftAuto;
+  if (over.marginRightAuto >= 0) marginRightAuto = over.marginRightAuto;
+  if (over.maxWidthPct >= 0) maxWidthPct = over.maxWidthPct;
+  if (over.marginTopWidthPct >= 0) marginTopWidthPct = over.marginTopWidthPct;
   if (over.displayNone >= 0) displayNone = over.displayNone;
   if (over.displayBlock >= 0) displayBlock = over.displayBlock;
   if (over.underline >= 0) underline = over.underline;

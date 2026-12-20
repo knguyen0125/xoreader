@@ -689,6 +689,7 @@ class LayoutEngine : public XmlHandler {
     root.textIndentPct = 0;
     root.displayNone = false;
     root.insetPx = 0;
+    root.rightInsetPx = 0;
     root.transform = 0;
     root.oldstyle = false;
     stack_[0] = root;
@@ -984,6 +985,7 @@ class LayoutEngine : public XmlHandler {
     int16_t textIndentPct;
     bool displayNone;
     int16_t insetPx;  // XOReader: left margin + padding of the enclosing blocks
+    int16_t rightInsetPx;  // XOReader: right margin + padding of the enclosing blocks
     uint8_t transform;  // XOReader: text-transform, 0 none, 1 uppercase, 2 lowercase
     bool oldstyle;      // XOReader: font-variant-numeric: oldstyle-nums
   };
@@ -993,6 +995,7 @@ class LayoutEngine : public XmlHandler {
     uint8_t baseFlags;
     TextAlign align;
     int16_t indentPx;
+    int16_t rightIndentPx;  // XOReader
     int16_t textIndentPct;
     uint16_t spaceBeforePct;
     uint16_t spaceAfterPct;
@@ -1036,6 +1039,25 @@ class LayoutEngine : public XmlHandler {
                             100;
       const int32_t total = parent.insetPx + inset;
       next.insetPx = static_cast<int16_t>(total > params_.pageWidth / 2 ? params_.pageWidth / 2 : total);
+      // XOReader: right inset, and centered blocks (a % width or max-width
+      // with auto side margins, as SE's dedication and epigraph pages).
+      const int32_t rightInset = static_cast<int32_t>(sizePxForPct(next.sizePct)) *
+                                 ((decl.marginRightPct > 0 && decl.marginRightAuto != 1 ? decl.marginRightPct : 0) +
+                                  (decl.paddingRightPct > 0 ? decl.paddingRightPct : 0)) /
+                                 100;
+      int32_t right = parent.rightInsetPx + rightInset;
+      int32_t left = next.insetPx;
+      const int32_t content = params_.pageWidth - params_.marginLeft - params_.marginRight;
+      const int8_t widthPct = decl.maxWidthPct > 0 ? decl.maxWidthPct : decl.widthPct;
+      if (decl.marginLeftAuto == 1 && decl.marginRightAuto == 1 && widthPct > 0 && widthPct < 100) {
+        const int32_t avail = content - parent.insetPx - parent.rightInsetPx;
+        const int32_t extra = avail * (100 - widthPct) / 200;
+        left = parent.insetPx + extra;
+        right = parent.rightInsetPx + extra;
+      }
+      if (left + right > content * 3 / 4) right = content * 3 / 4 - left > 0 ? content * 3 / 4 - left : 0;
+      next.insetPx = static_cast<int16_t>(left);
+      next.rightInsetPx = static_cast<int16_t>(right);
     }
     if (stackTop_ + 1 < kMaxElemDepth) {
       stack_[++stackTop_] = next;
@@ -1122,9 +1144,14 @@ class LayoutEngine : public XmlHandler {
     para_.baseFlags = state.flags;
     para_.align = state.align;
     para_.indentPx = state.insetPx;
+    para_.rightIndentPx = state.rightInsetPx;
     (void)local;
     para_.textIndentPct = state.textIndentPct;
     para_.spaceBeforePct = decl.marginTopPct >= 0 ? static_cast<uint16_t>(decl.marginTopPct) : 0;
+    if (decl.marginTopWidthPct > 0) {  // XOReader: % of the text width
+      const int32_t px = (params_.pageWidth - params_.marginLeft - params_.marginRight) * decl.marginTopWidthPct / 100;
+      if (px > carryBeforePx_) carryBeforePx_ = px;
+    }
     para_.spaceAfterPct =
         decl.marginBottomPct >= 0 ? static_cast<uint16_t>(decl.marginBottomPct) : 0;
     resetParagraphLinks();
@@ -1140,6 +1167,7 @@ class LayoutEngine : public XmlHandler {
     para_.baseFlags = state.flags;
     para_.align = state.align;
     para_.indentPx = state.insetPx;
+    para_.rightIndentPx = state.rightInsetPx;
     para_.textIndentPct = 0;
     para_.spaceBeforePct = 0;
     para_.spaceAfterPct = 0;
@@ -1179,7 +1207,10 @@ class LayoutEngine : public XmlHandler {
   }
 
   void advanceY(int16_t dy) {
-    if (pageY_ > params_.marginTop) pageY_ += dy;  // no leading gaps at page top
+    // No leading gaps at a page top, except at the start of the chapter
+    // file (XOReader): there the CSS top margin places the first block,
+    // as SE's chapter titles, dedication and epigraph pages expect.
+    if (pageY_ > params_.marginTop || (pageCount_ == 0 && runCount_ == 0 && imageCount_ == 0)) pageY_ += dy;
   }
 
   // --- images ----------------------------------------------------------------
@@ -1415,7 +1446,7 @@ class LayoutEngine : public XmlHandler {
     }
 
     const int32_t baseMaxWidth =
-        params_.pageWidth - params_.marginLeft - params_.marginRight - para_.indentPx;
+        params_.pageWidth - params_.marginLeft - params_.marginRight - para_.indentPx - para_.rightIndentPx;
     const uint16_t sizePx = paragraphSizePx();
     const int32_t textIndentPx =
         static_cast<int32_t>(sizePx) * para_.textIndentPct / 100;
@@ -1612,7 +1643,7 @@ class LayoutEngine : public XmlHandler {
     }
 
     const int32_t baseMaxWidth =
-        params_.pageWidth - params_.marginLeft - params_.marginRight - para_.indentPx;
+        params_.pageWidth - params_.marginLeft - params_.marginRight - para_.indentPx - para_.rightIndentPx;
     const int32_t textIndentPx =
         firstLine && !continued_ && para_.textIndentPct != 0
             ? static_cast<int32_t>(sizePx) * para_.textIndentPct / 100
@@ -1892,7 +1923,7 @@ class LayoutEngine : public XmlHandler {
   uint16_t spanCount_ = 0;
   uint32_t pendingMarginRootPct_ = 0;
   uint32_t lineCount_ = 0;
-  ParaStyle para_{100, StyleNone, TextAlign::Left, 0, 0, 0, 40};
+  ParaStyle para_{100, StyleNone, TextAlign::Left, 0, 0, 0, 0, 40};
   bool pendingSpace_ = false;
   bool continued_ = false;
 
@@ -1972,7 +2003,8 @@ class LayoutEngine : public XmlHandler {
     const int32_t bottom = decl.marginBottomPct >= 0 ? sizePx * decl.marginBottomPct / 100 : sizePx / 2;
     const int32_t thickness = sizePx / 14 > 1 ? sizePx / 14 : 1;
     const int32_t inset = stack_[stackTop_].insetPx;
-    const int32_t contentW = params_.pageWidth - params_.marginLeft - params_.marginRight - inset;
+    const int32_t contentW =
+        params_.pageWidth - params_.marginLeft - params_.marginRight - inset - stack_[stackTop_].rightInsetPx;
     const int32_t w = contentW * (decl.widthPct > 0 ? decl.widthPct : 100) / 100;
     if (pageY_ + top + thickness + bottom > params_.pageHeight - params_.marginBottom &&
         (runCount_ > 0 || imageCount_ > 0)) {

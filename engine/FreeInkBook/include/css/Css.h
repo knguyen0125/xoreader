@@ -55,6 +55,12 @@ struct CssDecl {
   int16_t marginTopPct = -1;
   int16_t marginBottomPct = -1;
   int16_t paddingLeftPct = -1;
+  int16_t marginRightPct = -1;    // XOReader: -1 unset; % of em
+  int16_t paddingRightPct = -1;   // XOReader
+  int8_t marginLeftAuto = -1;     // XOReader: -1 unset, 1 auto, 0 a length
+  int8_t marginRightAuto = -1;    // XOReader
+  int8_t maxWidthPct = -1;        // XOReader: -1 unset; max-width in % of the container
+  int8_t marginTopWidthPct = -1;  // XOReader: -1 unset; margin-top in % of the text width (CSS %)
   int8_t displayNone = -1;        // -1 unset, 1 = display:none, 0 = shown
   int8_t displayBlock = -1;       // -1 unset, 1 = block, 0 = inline
   int8_t underline = -1;

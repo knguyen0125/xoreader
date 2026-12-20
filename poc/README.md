@@ -129,9 +129,11 @@ Remaining at 7 pt: word spaces look narrow. The space is 2.8 px, and the hinted 
 | `text-transform: uppercase`, `lowercase`, `none` | SE's compatible build writes `all-small-caps` as `small-caps` + `text-transform: lowercase`. Before this change, "AD" and acronyms stayed in full capitals. |
 | Superscript raise and size | Raised by a third of the paragraph size (about 10 px at 14 pt), not of the superscript's own size (about 4 px). `sup` and `sub` are 0.75 em, not 0.5 em, so "st" in "1st" reaches the top of the digit. |
 | Old-style figures and fractions | `scripts/figure_blocks.py` wraps the crosspoint-reader font build and adds Bitter's `onum`, `numr` and `dnom` digits at U+EB00–U+EB29 (header flag 0x0004). The engine reads `font-variant-numeric` and maps digits around a fraction slash (U+2044). Bitter has superior figures (`sups`) only for digits, so `<sup>` keeps the scaled glyphs. |
+| Right margins and centered blocks | Blocks get a right inset (blockquotes and letters have their 2.5 em right margin). A block with a % `width` or `max-width` and auto side margins is centered (SE dedication and epigraph pages). |
+| Top margin at a chapter start | The CSS top margin of the first block of a chapter file stays (SE chapter titles, epigraph, half title and part pages). A % `margin-top` is a share of the text width. Before, every page started at the top edge. |
 | Feature test book | `tests/se-features/` has a test for each SE pattern and a checklist with the results. |
 
-Corpus at 14 pt with these changes: 2,841 chapters (0 failed), 106,618 pages, 31.9 s host layout time, layout arena peak 109.5 KB. The probe has 23 checks now (old-style figures added) and passes all of them at 7, 14 and 20 pt. The baseline at the same settings: 56,782 pages, 21.5 s.
+Corpus at 14 pt with these changes: 2,841 chapters (0 failed), 108,066 pages, 32.1 s host layout time, layout arena peak 112.3 KB (the bigger CSS declaration adds about 3 KB). The probe has 23 checks and passes all of them at 7 and 14 pt. At 20 pt it fails `signature-right`: the letter column is now narrower (2.5 em right margin), so "Indiaword" breaks without a hyphen and the probe cannot find it. The baseline at the same settings: 56,782 pages, 21.5 s.
 
 ### Results after the update
 

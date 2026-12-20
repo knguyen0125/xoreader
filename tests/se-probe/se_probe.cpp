@@ -321,8 +321,13 @@ int main(int argc, char** argv) {
         return std::make_pair(r.x <= dx + 1, fmt("x = %.0f, salutation x = %.0f", r.x, dx));
       });
   add("signature-right", "footer { text-align: right }", "right-aligned", find(runs, "Indiaword"), [&](const Run& r) {
+    // The letter is a blockquote with a right margin: the signature ends
+    // where the justified letter lines end ("Hotelword" starts one).
     const auto g = lineGaps(reader, runs, r);
-    return std::make_pair(g.first > 8 && g.second <= 4, fmt("space left %.0f, right %.0f px", g.first, g.second));
+    const Run* body = find(runs, "Hotelword");
+    const int edge = body != nullptr ? lineGaps(reader, runs, *body).second : 0;
+    return std::make_pair(g.first > 8 && std::abs(g.second - edge) <= 4,
+                          fmt("space right %.0f px, letter lines %.0f px", g.second, edge));
   });
   {
     const Run* hidden = find(runs, "Probetitle");

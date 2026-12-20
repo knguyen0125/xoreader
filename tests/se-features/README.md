@@ -49,7 +49,7 @@ Notes:
 
 ## Results: 2026-12-20, 14 pt, aa4, hyphenation off
 
-Updated after the fixes for all small caps, `text-transform`, the superscript raise and size, and old-style and fraction figures (layout revision 1005).
+Updated after the fixes for all small caps, `text-transform`, the superscript raise and size, old-style and fraction figures, right margins, centered blocks and chapter-start top margins (layout revision 1007).
 
 Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or **Fail**.
 
@@ -60,14 +60,14 @@ Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or 
 | Title page | SVG title as an image, full width, 3 em top margin; hidden text | **Partial**: image shows, text hidden; image small, not full width | **Partial**: same |
 | Imprint | Centered logo; justified paragraphs, 75 % wide, smaller | **Partial**: logo and text show; `width: 75%` and `font-size: smaller` ignored | **Fail**: no paragraphs |
 | Dedication | Centered, upright, top margin | **Pass** | **Fail**: no text |
-| Full-page epigraph | Centered block, italic, `em` upright, citation in small caps | **Partial**: styles correct; no top margin; the block is not centered (`display: inline-block`, `margin: auto` and `max-width: 80%` are not supported) | **Fail**: only the citation shows |
-| Half title page | Title one fifth down the page | **Partial**: title correct, but at the top of the page | **Fail**: not shown |
-| Part title page | "Part I" bold small caps, title in small caps, one fifth down | **Partial**: text correct; no top margin (`hgroup:has(h2)` and the top margin at a page top are not applied) | **Fail**: heading only |
+| Full-page epigraph | Centered block, italic, `em` upright, citation in small caps | **Pass**: centered block, 80 % wide, below its 3 em top margin | **Fail**: only the citation shows |
+| Half title page | Title one fifth down the page | **Pass** | **Fail**: not shown |
+| Part title page | "Part I" bold small caps, title in small caps, one fifth down | **Pass** (`hgroup:has(h2)` sets 4.5 em in SE; the engine skips `:has()` and uses the 3 em heading margin) | **Fail**: heading only |
 | Ordinal heading, first paragraph, indents | Centered small caps; no indent after a heading, `hr` or `p.continued` | **Pass** | **Fail**: paragraphs not shown |
 | `<br>` address | Each line on its own line, no leading space | **Pass** | **Fail** |
 | Scene break | Centered rule, 25 % wide | **Pass** | **Fail** |
 | Bridgehead | Centered italic | **Pass** | **Fail** |
-| Blockquote | 2.5 em margins on both sides | **Partial**: left margin only; the right margin is ignored | **Fail** |
+| Blockquote | 2.5 em margins on both sides | **Pass** | **Fail** |
 | `i`, `em` in `i`, `b`, `strong` | Italic; upright inside; small caps at regular weight | **Pass** | **Fail** |
 | Era abbreviation "AD" | All small caps | **Pass** | **Fail** |
 | `sup` | Raised superscript, as in "1st" and "mc²" | **Pass**: 0.75 em, raised by a third of the paragraph size (about 10 px); the top of "st" lines up with the top of "1" | **Fail** |
@@ -79,7 +79,7 @@ Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or 
 | Heading with epigraph in `<header>` | Centered, italic epigraph, citation below | **Pass** | **Partial**: only the citation |
 | Poem | Block centered; hanging lines; `i1`, `i2` indents; blank line between stanzas | **Partial**: lines, indents and stanzas correct; the block is not centered (`display: table`) | **Fail** |
 | Song | Same as the poem | **Partial**: same as the poem | **Fail** |
-| Letter | Right dateline, no indent after salutation, right valediction, small-caps signature, left postscript | **Pass** (right margin of the blockquote ignored) | **Fail** |
+| Letter | Right dateline, no indent after salutation, right valediction, small-caps signature, left postscript | **Pass** | **Fail** |
 | Drama | Two columns; persona right-aligned in small caps; stage directions italic in parentheses | **Partial**: no table layout (cells stack); parentheses from `::before` and `::after` missing | **Partial**: cells stack, persona right-aligned |
 | Ordered and nested lists | Numbers and bullets, indents | **Partial**: indents correct; no numbers, no bullets | **Fail** |
 | Table | Three columns | **Fail**: cells stack, one per line | **Fail** |
@@ -143,13 +143,12 @@ Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or 
 
 | Finding | Effect | Where to look |
 |---|---|---|
+| Fixed: right margins, centered blocks, top margins | The engine had only a left inset. It now has a right inset, centers blocks with a % `width` or `max-width` and auto side margins (`display: inline-block` counts as a block), keeps the CSS top margin of the first block of a chapter file, and reads a % `margin-top` as a share of the text width. | `pushState` and `latchParagraph` in `ChapterLayout.cpp` |
 | Fixed: old-style figures and fractions | The `.cpfont` build leaves out glyphs without a codepoint. `scripts/figure_blocks.py` adds Bitter's `onum`, `numr` and `dnom` digits at U+EB00–U+EB29. The engine reads `font-variant-numeric`, and maps digits around U+2044 to numerators and denominators. | `text/FigureBlock.h`, `scripts/figure_blocks.py` |
 | Fixed: all small caps and `sup` | `se build` writes `all-small-caps` as `small-caps` + `text-transform: lowercase`. The engine now reads `text-transform`. The superscript raise is now a third of the paragraph size, not of the superscript size. | `text/CaseMap.h`, `ChapterLayout.cpp` |
 | Baseline hides almost all text | The SDK matcher uses only the last part of a selector, so `se.css`'s title-page rule (`... p { position: absolute; left: -999em }`) hides every `p` | SDK FreeInkBook (the reason for ADR 0003) |
 | Book `!important` not applied to `text-align` | A book cannot force alignment | Cascade in `Css.cpp` |
 | No list markers, no table layout | Lists lose numbers; tables and SE drama stack cells | Layout |
-| Blockquote right margin ignored | Letters and quotes are wider than SE intends | `ElemState.insetPx` has a left inset only |
-| No top margin at a page top | Half title, part pages and epigraphs start at the top | Known from the POC |
 | Zero-width space drawn as a space | Gaps in words | `onText` (U+200B) |
 | Missing fallback glyphs | Polytonic Greek, Hebrew, Arabic, CJK, ↩, №, emoji | `scripts/build-cpfonts.sh` uses a reduced fallback set |
 | No ff, ffi, ffl ligatures | "office" shows f + ﬁ | `.cpfont` ligature pairs from the font pipeline |
