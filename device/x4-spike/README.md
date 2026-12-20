@@ -30,12 +30,11 @@ Warning: Do not flash this firmware on an X4 that needed the "Xteink Unlocker". 
 
 Note: The commands flash only the app at 0x10000. The bootloader, the partition table and the CrossPoint settings (NVS) do not change. The partition table in this folder is a copy of CrossPoint's.
 
-1. Copy the files to the SD card:
+1. Make the `/xo` folder in `out/sd/xo` and copy it to the SD card root:
 
    ```sh
-   mkdir -p /Volumes/<SD>/xo/fonts
-   cp out/fonts/ND_Bitter_M_SC/*.cpfont /Volumes/<SD>/xo/fonts/
-   cp <book>.epub /Volumes/<SD>/xo/book.epub
+   scripts/stage-x4-sd.sh                 # the SE feature test book, or: scripts/stage-x4-sd.sh <book>.epub
+   cp -R out/sd/xo /Volumes/<SD>/
    ```
 
 2. Build the firmware:
