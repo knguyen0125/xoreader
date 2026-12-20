@@ -264,6 +264,9 @@ void setup() {
   freeink::applyXteinkDisplayController();
   SPI.begin(8, 7, 10, 21);
   input.begin();
+  // A background task reads the buttons and queues each press, so a press
+  // during a page refresh (1-2 s) is not lost. loop() drains the queue.
+  input.beginAsync();
   if (!SdMan.begin()) {
     message("SD card did not start");
     return;
@@ -395,18 +398,27 @@ void setup() {
 }
 
 void loop() {
-  input.update();
   if (!ready) {
     delay(50);
     return;
   }
-  bool moved = false;
-  if (input.wasPressed(InputManager::BTN_DOWN) || input.wasPressed(InputManager::BTN_RIGHT)) moved = step(+1);
-  if (input.wasPressed(InputManager::BTN_UP) || input.wasPressed(InputManager::BTN_LEFT)) moved = step(-1);
-  if (input.wasPressed(InputManager::BTN_CONFIRM)) {
-    logHeap("on request");
-    logFonts();
+  // All queued presses count: three quick presses turn three pages.
+  int turns = 0;
+  uint8_t button = 0;
+  while (input.popPress(button)) {
+    if (button == InputManager::BTN_DOWN || button == InputManager::BTN_RIGHT) ++turns;
+    if (button == InputManager::BTN_UP || button == InputManager::BTN_LEFT) --turns;
+    if (button == InputManager::BTN_CONFIRM) {
+      logHeap("on request");
+      logFonts();
+    }
   }
-  if (moved) showPage();
+  bool moved = false;
+  for (; turns > 0; --turns) moved = step(+1) || moved;
+  for (; turns < 0; ++turns) moved = step(-1) || moved;
+  if (moved) {
+    Serial.printf("[INPUT] turn to ch %u p %u\n", static_cast<unsigned>(chapter), static_cast<unsigned>(page + 1));
+    showPage();
+  }
   delay(10);
 }
