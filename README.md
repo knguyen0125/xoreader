@@ -64,12 +64,13 @@ XOReader is built on the FreeInk SDK. The book engine is XOReader's own: either 
 |---|---|---|
 | [0001](decisions/0001-render-text-with-a-hybrid-glyph-path.md) | Render text with a hybrid glyph path | Proposed |
 | [0002](decisions/0002-use-pre-rendered-bitmap-fonts.md) | Use pre-rendered bitmap fonts (`.cpfont`) | Accepted |
+| [0003](decisions/0003-extend-freeinkbook.md) | Extend FreeInkBook as the book engine | Accepted |
 
 ## Open questions
 
 These questions are not decided. Each one probably needs its own ADR.
 
-1. **Book engine: extend FreeInkBook, or write a new one?** Extending keeps FreeInkBook's memory model, cache and tests, and the changes can go upstream to the FreeInk SDK. It needs a new CSS matcher (full selectors and a cascade with origins), a shaping path and fonts by glyph ID. A new engine can take those parts from CrossPoint (MIT) from the start, but it leaves the SDK's book code behind. Decide this before the CSS and font work starts.
+1. **Where the FreeInkBook changes live.** [ADR 0003](decisions/0003-extend-freeinkbook.md) extends FreeInkBook. The changes can go upstream as pull requests, into a fork of the FreeInk SDK, or into a copy inside XOReader. Decide before the first code change.
 2. **Upstream or own code?** XOReader's platform work (drivers, board support, FreeInkUI fixes) belongs upstream in the FreeInk SDK. Decide whether book-engine changes also go upstream to FreeInkBook, or stay in XOReader.
 3. **"Offload elsewhere" needs a boundary.** Fonts built on a computer are safe. A layout cache built on a computer is not: it breaks after every firmware update or settings change, and the cache folder name depends on a 32-bit hash of the SD path. Device-side preparation while charging gives the same speed without that risk.
 4. **Measurable targets.** "Fast" needs numbers: page turn time, first-page time of a new chapter, chapter build time on the X4. None are set.
