@@ -99,7 +99,7 @@ class Reader {
   BookStatus renderPageTo(size_t chapterIndex, uint32_t pageIndex, const freeink::book::FrameTarget& target);
   size_t layoutArenaHighWater() const { return layoutArena_.highWater(); }
   size_t sheetArenaHighWater() const { return sheetArena_.highWater(); }
-  size_t sheetBytes() const { return sheetBuf_.size(); }
+  size_t sheetBytes() const { return sheetInBook_ > 0 ? 0 : sheetBuf_.size(); }  // 0: inside the book block
   size_t indexArenaHighWater() const { return indexArena_.highWater(); }
 
   const freeink::book::BookMetadata& metadata() const { return book_.metadata(); }
@@ -135,7 +135,8 @@ class Reader {
 
   Options options_;
   ArenaBudget budget_;
-  std::vector<uint8_t> bookBuf_, layoutBuf_, sheetBuf_, indexBuf_;  // layoutBuf_: layout and render
+  std::vector<uint8_t> bookBuf_, layoutBuf_, sheetBuf_, indexBuf_;
+  size_t sheetInBook_ = 0;  // bytes of the book block that hold the stylesheet  // layoutBuf_: layout and render
   freeink::book::Arena bookArena_, layoutArena_, renderArena_, sheetArena_, indexArena_;
 
 #if !defined(ARDUINO)

@@ -94,10 +94,13 @@ bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& op
   options_ = options;
   src_ = &source;
   store_ = &cache;
-  bookBuf_.assign(budget_.book, 0);
   // Layout and render never run at the same time (a chapter is laid out
-  // completely before its pages are read), so they share one block.
+  // completely before its pages are read), so they share one block. It is
+  // the largest block, so it is allocated first: on the X4 the heap has one
+  // large free piece, and a smaller block taken from it first can leave too
+  // little contiguous memory.
   layoutBuf_.assign(budget_.layout > budget_.render ? budget_.layout : budget_.render, 0);
+  bookBuf_.assign(budget_.book, 0);
   indexBuf_.assign(budget_.index, 0);
   bookArena_.init(bookBuf_.data(), bookBuf_.size());
   layoutArena_.init(layoutBuf_.data(), layoutBuf_.size());
@@ -148,8 +151,21 @@ bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& op
     importants = static_cast<uint32_t>(importants * scale);
     bookBytes = rules * sizeof(CssRule) + compounds * sizeof(CssCompound) + importants * sizeof(CssDecl) + 96;
   }
-  sheetBuf_.assign(bookBytes + userBytes, 0);
-  sheetArena_.init(sheetBuf_.data(), sheetBuf_.size());
+  // The sheet goes into the free part of the book block when it fits (one
+  // block less to place in a fragmented heap); else into its own block.
+  {
+    const size_t need = bookBytes + userBytes;
+    void* inBook = bookArena_.alloc(need, alignof(max_align_t));
+    if (inBook != nullptr) {
+      sheetBuf_.clear();
+      sheetInBook_ = need;
+      sheetArena_.init(inBook, need);
+    } else {
+      sheetBuf_.assign(need, 0);
+      sheetInBook_ = 0;
+      sheetArena_.init(sheetBuf_.data(), sheetBuf_.size());
+    }
+  }
   CssStylesheetBuilder builder;
   builder.begin(sheetArena_, CssOrigin::Book, static_cast<uint16_t>(rules > 0 ? rules : 1),
                 static_cast<uint16_t>(compounds > 0 ? compounds : 1), static_cast<uint16_t>(importants));

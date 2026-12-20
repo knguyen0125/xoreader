@@ -18,6 +18,7 @@
 #include <esp_heap_caps.h>
 
 #include <memory>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -312,7 +313,13 @@ void setup() {
   options.sizePt = 14;
   std::string error;
   const uint32_t t0 = millis();
-  if (!reader->openWith(bookSource, cacheStorage, options, &error)) {
+  bool opened = false;
+  try {
+    opened = reader->openWith(bookSource, cacheStorage, options, &error);
+  } catch (const std::bad_alloc&) {
+    error = "memory allocation failed (std::bad_alloc)";
+  }
+  if (!opened) {
     Serial.printf("[ERR] open %s: %s\n", bookPath.c_str(), error.c_str());
     logHeap("open failed");
     return;
@@ -328,7 +335,15 @@ void setup() {
   double totalMs = 0;
   size_t layoutPeak = 0;
   for (size_t c = 0; c < reader->chapterCount(); ++c) {
-    const xo::ChapterInfo& info = reader->layoutChapter(c);
+    const xo::ChapterInfo* infoPtr = nullptr;
+    try {
+      infoPtr = &reader->layoutChapter(c);
+    } catch (const std::bad_alloc&) {
+      Serial.printf("[ERR] chapter %u: memory allocation failed\n", static_cast<unsigned>(c));
+      logHeap("bad_alloc");
+      return;
+    }
+    const xo::ChapterInfo& info = *infoPtr;
     pages += info.pages;
     totalMs += info.layoutMs;
     if (info.layoutHighWater > layoutPeak) layoutPeak = info.layoutHighWater;
