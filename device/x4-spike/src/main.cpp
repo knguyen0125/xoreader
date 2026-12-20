@@ -216,13 +216,19 @@ void drawTextBw(uint8_t* fb, const char* text, int32_t x, int32_t baseline, uint
 }
 
 // Shows `text` in a box over the current page, in one fast refresh.
-void showWaitBox(const char* text) {
+// `fbHoldsPage`: the frame buffer still holds the shown page's B/W pass
+// (from its restore pass), so the box is drawn straight over it, with no
+// redraw (0.1-0.5 s less before the box shows).
+void showWaitBox(const char* text, bool fbHoldsPage) {
+  const uint32_t t0 = millis();
   uint8_t* fb = display.getFrameBuffer();
-  FrameTarget target{fb, 800, 480, 100, FrameFormat::X4Bw, FrameRotation::Portrait};
-  memset(fb, 0xFF, 48000);
-  if (reader->beginPage(chapter, page)) {
-    reader->drawOpenPage(target);
-    reader->endPage();
+  if (!fbHoldsPage) {
+    FrameTarget target{fb, 800, 480, 100, FrameFormat::X4Bw, FrameRotation::Portrait};
+    memset(fb, 0xFF, 48000);
+    if (reader->beginPage(chapter, page)) {
+      reader->drawOpenPage(target);
+      reader->endPage();
+    }
   }
   // A white box with a black frame, 360 x 80, at the page centre.
   const int32_t bx = 60, by = 360, bw = 360, bh = 80;
@@ -237,6 +243,8 @@ void showWaitBox(const char* text) {
   }
   drawTextBw(fb, text, bx + 28, by + 50, 24);
   display.displayBuffer(EInkDisplay::FAST_REFRESH);
+  Serial.printf("[WAIT] box shown %u ms after the press handling started (%s)\n",
+                static_cast<unsigned>(millis() - t0), fbHoldsPage ? "over the frame buffer" : "page redrawn");
 }
 
 // Draws one page in 4 gray levels, as CrossPoint draws a reader page: the
@@ -482,6 +490,18 @@ void setup() {
     message("cannot create /xo/cache");
     return;
   }
+#ifdef XO_CLEAR_CACHE
+  // Test build (env x4-cold): start with an empty cache on every boot.
+  {
+    int removed = 0;
+    for (int round = 0; round < 50; ++round) {
+      const std::vector<String> names = SdMan.listFiles("/xo/cache", 200);
+      if (names.empty()) break;
+      for (const String& n : names) removed += SdMan.remove((String("/xo/cache/") + n).c_str()) ? 1 : 0;
+    }
+    Serial.printf("[CACHE] cleared: %d files removed\n", removed);
+  }
+#endif
 
   // Memory blocks for the X4. The host uses 256/192/128/128/64 KB; these
   // are the first guess, and the log shows each block's peak.
@@ -557,6 +577,13 @@ void setup() {
   // body text, the image pages (PNG and JPEG) of chapter VIII, then the title
   // page. The last one stays on screen.
   ready = true;
+#ifdef XO_NO_BENCH
+  // Test build (env x4-cold): no benchmark, so no chapter is laid out in
+  // advance. Start at the title page.
+  chapter = 0;
+  page = 0;
+  showPage();
+#else
   struct Stop {
     size_t chapter;
     uint32_t page;
@@ -607,6 +634,7 @@ void setup() {
     showPage(pressedAt);
   }
   Serial.println("[BENCH] done");
+#endif
   dropQueuedPresses("during the benchmark");
   prepareNext();
 }
@@ -645,13 +673,16 @@ void loop() {
   // show a message, because the layout can take some seconds.
   const size_t into = dir == 0 ? SIZE_MAX : stepInto(dir);
   if (into != SIZE_MAX && !reader->chapter(into).laidOut) {
+    // The frame buffer holds the shown page unless a prepared page was
+    // drawn into it while waiting.
+    const bool fbHoldsPage = !prepDrawn;
     if (prepared) {
       reader->endPage();
       prepared = false;
       prepDrawn = false;
     }
     const bool cached = reader->chapterReady(into);
-    if (!cached) showWaitBox("Preparing chapter\u2026");
+    if (!cached) showWaitBox("Preparing chapter\u2026", fbHoldsPage);
     ensureStepLaidOut(dir, chapter, page, cached ? "on press, cached" : "on press");
   }
   const bool moved_ok = dir != 0 && step(dir);
