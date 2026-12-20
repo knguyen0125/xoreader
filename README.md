@@ -17,8 +17,8 @@ The simulator runs the FreeInk SDK's book engine (FreeInkBook) and font code (Fr
 ```sh
 git submodule update --init
 scripts/build.sh                 # XOReader engine; VARIANT=baseline for the SDK engine. Needs C++17; xo-sim needs SDL2
-scripts/build-cpfonts.sh         # .cpfont fonts (needs the crosspoint-reader font pipeline)
-scripts/run-sim.sh --cpfont out/fonts/ND_Bitter_M_SC book.epub
+scripts/build-cpfonts.sh         # .cpfont fonts for the XOReader build (needs the crosspoint-reader font pipeline)
+scripts/run-sim.sh --size 14 book.epub   # body size in pt; pages in the X4's 4 gray levels (aa4)
 scripts/render-corpus.sh         # baseline over a folder of EPUBs
 ```
 

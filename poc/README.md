@@ -78,45 +78,73 @@ Notes:
 
 | Finding | Effect | Fix |
 |---|---|---|
-| The `.cpfont` reader is 2.5 times slower than TTF in layout | 53 s against 20 s for the corpus | Cache the chosen size file for each size, and keep an advance table (CrossPoint keeps one) |
+| The `.cpfont` reader is slower than TTF in layout | 35.8 s against 21.9 s for the corpus (was 53 s before the update) | Cache the chosen size file for each size, and keep an advance table (CrossPoint keeps one) |
 | The book stylesheet reserves 64 KB | Large for the X4 heap | Parse twice (count, then fill), or grow in chunks |
 | Forced settings break SE books | See the settings table | Classify paragraphs (Kobalt) before forced overrides |
 | Small caps are stored as U+E800 characters in the page text | Search and copy of small-caps text give private-use characters | Keep the source text beside the glyphs (ADR 0001's glyph tokens) |
-| Font sizes are fixed | 28 px uses the 29 px file | More built sizes, or the nearest size for the body |
+| Font sizes are fixed | Only the 12 built sizes are exact | `--size` is in pt now, so the setting matches a built file. Other sizes use the nearest file, with a warning. |
 | No top margin at the top of a page | SE's space above chapter titles is lost when a title opens a page | A chapter-start rule, as Kobalt has |
-| Whole-pixel advances and kerning | Uneven letter and word spacing at small sizes (see "Open issue") | Fractional pen position (1/16 px) in layout and render |
+| Whole-pixel advances and kerning | Uneven letter and word spacing at small sizes | **Fixed**: 1/16 px advances in layout and render (see "Update") |
 | `~` sees 3 earlier siblings | Rare selectors can miss | Enough for SE; raise if a corpus needs it |
 | `BookCatalog` no longer stores the stylesheet | Callers build it at book open | Store the compound array too |
 
-## Open issue: uneven spacing at small sizes
+## Update: decisions and the spacing fix
 
-At `--size 14` (14 px), the letters and the word spaces are uneven. Some words run together, and some words have gaps in them ("Delt aword", "sce ne").
+Human made three decisions after the first report:
 
-![Line at 14 px with the .cpfont family, enlarged 4 times](images/size14-spacing.png)
+| Decision | Change |
+|---|---|
+| `--size` is in pt | pt at 150 DPI, as the `.cpfont` file names and CrossPoint. Default 14 pt (29 px). A size with no built file uses the nearest file and prints a warning. |
+| aa4 is the only render mode | `bw` and `freeink-dither` are removed from `Reader`, `xo-render`, `xo-sim` and `render-corpus.sh`. PNG files are now in the book folder, with no mode subfolder. |
+| The XOReader build uses `.cpfont`, not TTF | The default family is `out/fonts/ND_Bitter_M_SC`. Only the baseline build reads TTF. |
+
+### Uneven spacing at small sizes (fixed)
+
+At 7 pt (the 15 px file), the letter and word spacing was uneven. Some words ran together, and some words had gaps in them ("Delt aword", "sce ne").
+
+| Before: whole-pixel advances | After: 1/16 px advances |
+|---|---|
+| ![Line at 7 pt before the fix, enlarged 4 times](images/size14-spacing.png) | ![Line at 7 pt after the fix, enlarged 4 times](images/size7-spacing-fixed.png) |
 
 Cause:
 
-* Layout and render use whole-pixel advances and whole-pixel kerning. The `Font` interface of FreeInkFont returns `int16_t` pixels.
-* The `.cpfont` file stores advances in 1/16 px (12.4) and kerning in 1/16 px (4.4). `CpFont` rounds each value to a whole pixel.
-* Each glyph adds a rounding error of up to 0.5 px, and each kerning pair adds another. At 15 px glyphs, this error is a large part of a letter gap. At 28 px, the same error is not visible.
-* The word space at the 15 px file is 2.8 px, so one rounding error can almost remove it.
-* The 14 px request uses the nearest file, 7 pt (15 px). The text is 7 % larger than asked, but layout and render use the same metrics, so this does not cause the spacing problem.
+* Layout and render used whole-pixel advances and kerning, because the `Font` interface of FreeInkFont returns `int16_t` pixels.
+* The `.cpfont` file stores advances in 1/16 px (12.4) and kerning in 1/16 px (4.4). `CpFont` rounded each value.
+* Each glyph added a rounding error of up to 0.5 px, and each kerning pair added another. At 15 px glyphs, this error is a large part of a letter gap.
 
-Proposed fix (not done):
+Fix (`engine/FreeInkBook/include/text/FineMetrics.h`):
 
-1. Add an optional fractional-metrics interface to the vendored engine: advance and kerning in 1/16 px.
-2. Implement the interface in `CpFont` with the values from the file, with no rounding.
-3. In `ChapterLayout::measureRange`, add the fractional values and round once for each word.
-4. In `PageRenderer::renderText`, keep the pen position in 1/16 px, and round only the position of each glyph.
-5. Keep the SDK `Font` interface unchanged. TTF fonts keep the current path.
+* `FineMetrics` is an optional interface for advance and kerning in 1/16 px. `CpFont` implements it with the values from the file.
+* Layout adds 1/16 px widths and rounds once for each run (`measureRange`, the line loop and `emitSeg`).
+* The renderer keeps the pen position in 1/16 px and rounds only the position of each glyph.
+* The SDK `Font` interface does not change. `kLayoutRevision` is 1002.
 
-Open questions:
+Remaining at 7 pt: word spaces look narrow. The space is 2.8 px, and the hinted and darkened glyph bitmaps are wider than their advance (for example `a`: 8 px wide, 8.06 px advance, 1 px left offset). This comes from the font build, not from layout.
 
-| Question | Note |
-|---|---|
-| Is `--size` in px or in pt? | Now px. The `.cpfont` files are named in pt at 150 DPI, and CrossPoint settings use pt. A 14 pt setting is 29 px. |
-| Is aa4 the only render mode to tune? | aa4 is the default in `xo-render` and `xo-sim` now. `render-corpus.sh` still renders all three modes for the sample book. |
-| Must the fix also cover TTF fonts? | It needs a change to FreeInkFont in the SDK, or a vendored copy of it. |
+### Results after the update
+
+SE probe, XOReader engine with `.cpfont`:
+
+| Size | Checks | Note |
+|---|---|---|
+| 7 pt | 22 / 22 | |
+| 10 pt | 22 / 22 | |
+| 14 pt (default) | 22 / 22 | |
+| 20 pt | 22 / 22 | The verse check now accepts a page break between the two lines |
+| 27 pt | 20 / 22 | Probe limit: at 56 px, the letter block is so narrow that words break without hyphens, and the probe cannot find the marker words |
+
+Corpus, 63 books at 14 pt (29 px), aa4:
+
+| | Baseline (SDK, TTF) | XOReader, `.cpfont`, 1/16 px |
+|---|---|---|
+| Chapters (failed) | 2,841 (0) | 2,841 (0) |
+| Pages | 56,525 | 105,423 |
+| Host layout time, all books | 21.9 s | 35.8 s |
+| Slowest chapter (host) | 176 ms | 260 ms |
+| Layout arena peak | 95.3 KB | 108.6 KB |
+| Book arena peak, max | 139.5 KB | 139.5 KB |
+
+Note: the `.cpfont` reader still has no size cache or advance table. It is 1.6 times slower than the baseline on the host, down from 2.5 times.
 
 ## Limits
 
@@ -125,15 +153,15 @@ Open questions:
 * Small caps use the Private Use block from the crosspoint-reader `feat/cpfont-small-caps` branch, not ADR 0001's glyph tokens.
 * The extra font sizes use fewer fallback fonts than the crosspoint-reader build (no CJK).
 * The xo-sim window was built, but not opened in this run.
+* The tables in "Result" and "Corpus" are from the first run (28 px body, three render modes, whole-pixel advances). "Update" has the current numbers.
 
 ## Next steps
 
 1. **X4 bring-up spike**: the same engine on the device, to measure heap, layout time and page-turn time. This is the largest open risk.
-2. Fractional advances and kerning for small sizes.
-3. Speed up the `.cpfont` reader (a size cache and an advance table).
-4. Reduce the book stylesheet reservation.
-5. Paragraph classification, then forced settings.
-6. ADR 0001 glyph tokens, to replace the Private Use small caps.
+2. Speed up the `.cpfont` reader (a size cache and an advance table).
+3. Reduce the book stylesheet reservation.
+4. Paragraph classification, then forced settings.
+5. ADR 0001 glyph tokens, to replace the Private Use small caps.
 
 ## Reproduce
 
@@ -141,7 +169,7 @@ Open questions:
 scripts/build.sh && VARIANT=baseline scripts/build.sh
 scripts/build-cpfonts.sh                                   # needs ~/Projects/crosspoint-reader/fonts
 python3 tests/se-probe/make_probe_epub.py build/se-probe.epub
-build/xo/bin/se-probe --cpfont out/fonts/ND_Bitter_M_SC build/se-probe.epub
-VARIANT=xo TAG=cpfont XO_ARGS="--cpfont $PWD/out/fonts/ND_Bitter_M_SC" scripts/render-corpus.sh
-scripts/run-sim.sh --cpfont out/fonts/ND_Bitter_M_SC book.epub
+build/xo/bin/se-probe --size 14 build/se-probe.epub          # --size is in pt
+VARIANT=baseline scripts/render-corpus.sh && VARIANT=xo scripts/render-corpus.sh
+scripts/run-sim.sh --size 14 book.epub
 ```

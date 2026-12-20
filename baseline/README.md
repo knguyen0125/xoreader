@@ -1,5 +1,7 @@
 # Baseline: FreeInk SDK as it is
 
+Note: this record is from 2026-12-20, before `--size` changed to pt and before the `bw` and `freeink-dither` modes were removed. The record used a 28 px body and three render modes. The current tools use pt and aa4 only.
+
 This folder records how the FreeInk SDK renders books with no XOReader changes. Later work is measured against it.
 
 * Date: 2026-12-20
