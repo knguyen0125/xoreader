@@ -49,7 +49,7 @@ Notes:
 
 ## Results: 2026-12-20, 14 pt, aa4, hyphenation off
 
-Updated after the fixes for all small caps, `text-transform` and the superscript raise (layout revision 1003).
+Updated after the fixes for all small caps, `text-transform`, the superscript raise and the superscript size (layout revision 1004).
 
 Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or **Fail**.
 
@@ -70,7 +70,7 @@ Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or 
 | Blockquote | 2.5 em margins on both sides | **Partial**: left margin only; the right margin is ignored | **Fail** |
 | `i`, `em` in `i`, `b`, `strong` | Italic; upright inside; small caps at regular weight | **Pass** | **Fail** |
 | Era abbreviation "AD" | All small caps | **Pass** | **Fail** |
-| `sup` | Raised superscript | **Pass**: raised by a third of the paragraph size (about 10 px). The glyph is half the body size, smaller than in browsers. | **Fail** |
+| `sup` | Raised superscript, as in "1st" and "mc²" | **Pass**: 0.75 em, raised by a third of the paragraph size (about 10 px); the top of "st" lines up with the top of "1" | **Fail** |
 | `sub`, noteref | Lowered subscript; small raised noteref | **Pass** | **Fail** |
 | Old-style figures | `oldstyle-nums` | **Fail**: lining figures (no OpenType figures in `.cpfont`) | **Fail** |
 | Quotes, dashes, ellipses, no-break spaces | Curly quotes; dashes and ellipses do not start a line | **Pass** | **Fail** |

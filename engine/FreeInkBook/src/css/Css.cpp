@@ -764,8 +764,8 @@ const char* builtInStylesheet() {
          "i,em,cite,var,dfn{font-style:italic}"
          "small{font-size:.8em}"
          "big{font-size:1.2em}"
-         "sub{font-size:.5em;vertical-align:sub}"
-         "sup{font-size:.5em;vertical-align:super}"
+         "sub{font-size:.75em;vertical-align:sub}"
+         "sup{font-size:.75em;vertical-align:super}"
          "u,ins{text-decoration:underline}"
          "hr{margin-top:.5em;margin-bottom:.5em}"
          "head,script,style,title{display:none}";

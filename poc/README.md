@@ -127,7 +127,7 @@ Remaining at 7 pt: word spaces look narrow. The space is 2.8 px, and the hinted 
 |---|---|
 | Hyphenation is off by default | `--hyphenate` turns it on. `--no-hyphenate` stays. The probe passes 22 of 22 with and without hyphenation. |
 | `text-transform: uppercase`, `lowercase`, `none` | SE's compatible build writes `all-small-caps` as `small-caps` + `text-transform: lowercase`. Before this change, "AD" and acronyms stayed in full capitals. |
-| Superscript raise | A third of the paragraph size (about 10 px at 14 pt). Before, it was a third of the superscript's own size (about 4 px). |
+| Superscript raise and size | Raised by a third of the paragraph size (about 10 px at 14 pt), not of the superscript's own size (about 4 px). `sup` and `sub` are 0.75 em, not 0.5 em, so "st" in "1st" reaches the top of the digit. |
 | Feature test book | `tests/se-features/` has a test for each SE pattern and a checklist with the results. |
 
 Corpus at 14 pt with these changes: 2,841 chapters (0 failed), 106,606 pages, 34.7 s host layout time, layout arena peak 109.4 KB. The baseline at the same settings: 56,782 pages, 21.5 s.
