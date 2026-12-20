@@ -5,7 +5,7 @@ A test firmware that measures the XOReader engine on the Xteink X4 (ESP32-C3). I
 At boot it:
 
 1. Starts the display, the buttons and the SD card, and loads the `.cpfont` files from `/xo/fonts`.
-2. Opens `/xo/book.epub` (or the first `.epub` in `/xo`) and lays out the first chapter into `/xo/cache`. Other chapters are laid out when needed: the next chapter while the last page of a chapter shows ("prefetch"), or on a press, after a "Preparing chapter…" box. Compressed chapters, CSS files and images are first extracted to `/xo/cache` once.
+2. Opens `/xo/book.epub` (or the first `.epub` in `/xo`) and lays out the first chapter into `/xo/cache`. Other chapters are laid out on the press that needs them, after a "Preparing chapter…" box, as CrossPoint does. A chapter in the cache loads in about 50 ms, with no box. Compressed chapters, CSS files and images are first extracted to `/xo/cache` once.
 3. Runs a benchmark (text pages, chapters 5–7, the image pages of chapter VIII, the title page, then 5 prepared turns) and logs heap, memory-block peaks and times over USB serial (115200 baud).
 4. Waits for presses. While it waits, it prepares the next page and draws its first pass.
 
@@ -18,7 +18,7 @@ Buttons: Down or Right = next page, Up or Left = previous page, Confirm = log he
 | `[MEM]` | Free heap, minimum free heap since boot, largest free block, at each step; the memory blocks and whether they fit |
 | `[FONT]` | Font files; font memory and cache hits and misses |
 | `[BOOK]` | Chapters, CSS rules, open time, book and stylesheet block peaks |
-| `[LAYOUT]` | Each chapter layout: reason (`boot`, `prefetch`, `on press`, `benchmark`), pages, time, unzip time, layout block peak, minimum heap |
+| `[LAYOUT]` | Each chapter layout: reason (`boot`, `on press`, `next chapter, cached`, `benchmark`), pages, time, unzip time, layout block peak, minimum heap |
 | `[PREP]` | Preparation of the next page while the device waits |
 | `[INPUT]` | Each press and what the spike did with it (turn, dropped and why, kept during the gray pass) |
 | `[PAGE]` | Each page: pass and refresh times, glyph store use, and whether the draw list was used |

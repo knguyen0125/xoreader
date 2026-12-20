@@ -348,8 +348,19 @@ void prepareNext() {
     prepared = false;
     prepDrawn = false;
   }
-  // On a chapter's last page, lay out the next chapter now (prefetch).
-  ensureStepLaidOut(+1, chapter, page, "prefetch");
+  // As CrossPoint: no layout in advance. On a chapter's last page, prepare
+  // the next chapter's first page only if that chapter is laid out or in
+  // the cache (reading its index takes about 50 ms). Otherwise a press lays
+  // it out behind the "Preparing chapter" box, so a press never waits on a
+  // silent layout.
+  const size_t into = stepInto(+1);
+  if (into != SIZE_MAX && !reader->chapter(into).laidOut) {
+    if (!reader->chapterReady(into)) {
+      Serial.printf("[PREP] ch %u not laid out: it is laid out on the press\n", static_cast<unsigned>(into));
+      return;
+    }
+    ensureStepLaidOut(+1, chapter, page, "next chapter, cached");
+  }
   size_t c = 0;
   uint32_t p = 0;
   if (!peek(+1, &c, &p)) return;
