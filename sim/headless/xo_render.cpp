@@ -7,6 +7,7 @@
 //     --no-png         report only
 //     --size PT        body size in pt at 150 DPI (default 14 = 29 px)
 //     --hyphenate      turn hyphenation on (default off); --no-hyphenate turns it off
+//     --no-repeat-thead  XOReader: do not repeat table header rows on continued pages
 //     --left           left-aligned body text (baseline engine)
 //     --align A        XOReader: book | justify | left; add "!" to force
 //     --indent E       XOReader: book | size in em; add "!" to force
@@ -76,6 +77,7 @@ int main(int argc, char** argv) {
     else if (arg == "--size" && a + 1 < argc) options.sizePt = static_cast<uint16_t>(strtoul(argv[++a], nullptr, 10));
     else if (arg == "--no-hyphenate") options.hyphenate = false;
     else if (arg == "--hyphenate") options.hyphenate = true;
+    else if (arg == "--no-repeat-thead") options.repeatTableHeader = false;
     else if (arg == "--left") options.justify = false;
     else if (arg == "--fonts" && a + 1 < argc) options.fontDir = argv[++a];
     else if (arg == "--cpfont" && a + 1 < argc) options.cpfontDir = argv[++a];

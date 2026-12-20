@@ -14,6 +14,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -160,6 +161,7 @@ int main(int argc, char** argv) {
     else if (arg == "--cpfont" && a + 1 < argc) options.cpfontDir = argv[++a];
     else if (arg == "--no-hyphenate") options.hyphenate = false;
     else if (arg == "--hyphenate") options.hyphenate = true;
+    else if (arg == "--no-repeat-thead") options.repeatTableHeader = false;
     else if (arg == "--size" && a + 1 < argc) options.sizePt = static_cast<uint16_t>(strtoul(argv[++a], nullptr, 10));
     else if (arg == "--align" && a + 1 < argc) options.align = argv[++a];
     else if (arg == "--indent" && a + 1 < argc) options.indent = argv[++a];
@@ -295,6 +297,17 @@ int main(int argc, char** argv) {
     const int lines = verticalLines[{r.chapter, r.page}];
     return std::make_pair(lines >= 3, fmt("%.0f vertical lines (expected 3)", lines));
   });
+  {
+    std::set<std::pair<size_t, uint32_t>> headerPages;
+    for (const auto& r : runs) {
+      if (r.text.find("Yearword") != std::string::npos) headerPages.insert({r.chapter, r.page});
+    }
+    const Run* first = find(runs, "Yearword");
+    add("table-header-repeats", "thead rows on each page of a long table", "on every page", first, [&](const Run&) {
+      const bool ok = headerPages.size() >= 2 || !reader.options().repeatTableHeader;
+      return std::make_pair(ok, fmt("header on %.0f pages", static_cast<double>(headerPages.size())));
+    });
+  }
   add("i-em-upright", "i > em { font-style: normal }", "upright", find(runs, "Nestedword"), [&](const Run& r) {
     return std::make_pair((r.flags & StyleItalic) == 0, (r.flags & StyleItalic) ? "italic" : "upright");
   });

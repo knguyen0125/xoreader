@@ -65,7 +65,7 @@ static BookStatus decodePageBlob(const uint8_t* blob, uint32_t blobLen, uint32_t
 // breaking rules, spacing math) — stale caches would otherwise render with
 // mismatched widths after a firmware update.
 // XOReader: 1000+ marks the XOReader engine; bump on every layout behavior change.
-constexpr uint32_t kLayoutRevision = 1013;  // 1001: XOReader CSS cascade, insets, rules, margin carry; 1002: 1/16 px advances; 1003: text-transform, superscript raise; 1004: sup and sub at .75em; 1005: old-style and fraction figures; 1006: right insets, centered blocks, chapter-start top margin; 1007: % top margins; 1008: list markers, table columns; 1009: automatic column widths; 1010: measured column widths; 1011: small-cap widths; 1012: list indent on ol and ul; 1013: table borders
+constexpr uint32_t kLayoutRevision = 1015;  // 1001: XOReader CSS cascade, insets, rules, margin carry; 1002: 1/16 px advances; 1003: text-transform, superscript raise; 1004: sup and sub at .75em; 1005: old-style and fraction figures; 1006: right insets, centered blocks, chapter-start top margin; 1007: % top margins; 1008: list markers, table columns; 1009: automatic column widths; 1010: measured column widths; 1011: small-cap widths; 1012: list indent on ol and ul; 1013: table borders; 1014: whole tables, repeated headers; 1015: whole rows
                                           // (previously always 0, unlike TtfFont's own check)
                                           // (9: uniform per-paragraph line grid (CrossPoint parity),
                                           //  8: inline CSS sizes/margins + line box sizing,
@@ -92,6 +92,7 @@ uint32_t layoutGenerationHash(const LayoutParams& params, uint32_t fontFingerpri
   hash = hashMix(hash, static_cast<uint32_t>(params.orphanLines) << 8 | params.widowLines);
   hash = hashMix(hash, params.stylesheet != nullptr ? params.stylesheet->contentHash : 0);
   hash = hashMix(hash, params.userStylesheet != nullptr ? params.userStylesheet->contentHash : 0);
+  hash = hashMix(hash, params.repeatTableHeader ? 1u : 0u);
   hash = hashMix(hash, params.hyphenator != nullptr && params.hyphenator->ready() ? 1u : 0u);
   for (const char* p = params.language; p != nullptr && *p != '\0'; ++p) {
     hash = hashMix(hash, static_cast<uint8_t>(*p));

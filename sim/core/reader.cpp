@@ -120,6 +120,9 @@ bool Reader::open(const std::string& epubPath, const Options& options, std::stri
   params_.font = &fonts_;
   params_.stylesheet = &sheet_;
 #if XO_ENGINE
+  params_.repeatTableHeader = options_.repeatTableHeader;
+#endif
+#if XO_ENGINE
   // The built-in root alignment is left, as in browsers; the reader's
   // alignment comes from the user stylesheet.
   params_.defaultAlign = TextAlign::Left;

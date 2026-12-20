@@ -633,12 +633,14 @@ struct TableInfo {
   uint8_t cols;
   uint16_t maxWord[8];
   uint16_t maxCell[8];
+  uint16_t rows;
+  uint16_t estLines;  // estimated text lines of all rows (each row: its tallest cell)
 };
 
 class TableCollector : public XmlHandler {
  public:
-  TableCollector(TableInfo* tables, uint16_t cap, BookFont* font, uint16_t sizePx)
-      : tables_(tables), cap_(cap), font_(font), sizePx_(sizePx) {}
+  TableCollector(TableInfo* tables, uint16_t cap, BookFont* font, uint16_t sizePx, int32_t textWidth)
+      : tables_(tables), cap_(cap), font_(font), sizePx_(sizePx), textWidth_(textWidth > 0 ? textWidth : 1) {}
   void onStartElement(const char* name, const char** atts) override {
     (void)atts;
     const char* local = localName(name);
@@ -653,6 +655,7 @@ class TableCollector : public XmlHandler {
       cell_ = -1;
     } else if (depth_ > 0 && depth_ <= 4 && strcmp(local, "tr") == 0) {
       cells_[depth_ - 1] = 0;
+      rowCells_ = 0;
     } else if (depth_ > 0 && depth_ <= 4 && (strcmp(local, "td") == 0 || strcmp(local, "th") == 0)) {
       const uint16_t t = stack_[depth_ - 1];
       const uint16_t n = ++cells_[depth_ - 1];
@@ -672,7 +675,22 @@ class TableCollector : public XmlHandler {
     } else if (strcmp(local, "td") == 0 || strcmp(local, "th") == 0) {
       endWord();
       if (cell_ >= 0) bump(tables_[cellTable_].maxCell[cell_], cellPx_);
+      if (rowCells_ < 8) rowPx_[rowCells_++] = cellPx_;
       cell_ = -1;
+    } else if (strcmp(local, "tr") == 0 && depth_ > 0 && depth_ <= 4) {
+      // Estimate the row's lines: each cell gets an equal share of the width.
+      const uint16_t t = stack_[depth_ - 1];
+      if (t != UINT16_MAX && rowCells_ > 0) {
+        uint32_t lines = 1;
+        for (uint8_t k = 0; k < rowCells_; ++k) {
+          const uint32_t l = (rowPx_[k] * rowCells_ * 115 / 100 + textWidth_ - 1) / textWidth_;
+          if (l > lines) lines = l;
+        }
+        TableInfo& info = tables_[t];
+        if (info.rows < 65535) ++info.rows;
+        info.estLines = static_cast<uint16_t>(info.estLines + lines > 65535 ? 65535 : info.estLines + lines);
+      }
+      rowCells_ = 0;
     }
   }
   void onText(const char* text, int len) override {
@@ -730,6 +748,9 @@ class TableCollector : public XmlHandler {
   uint16_t cellTable_ = 0;
   BookFont* font_;
   uint16_t sizePx_;
+  int32_t textWidth_;
+  uint32_t rowPx_[8] = {};
+  uint8_t rowCells_ = 0;
   uint32_t cellPx_ = 0;
   uint32_t wordPx_ = 0;
   bool space_ = true;
@@ -882,6 +903,7 @@ class LayoutEngine : public XmlHandler {
       listStart(local, atts);
       tableStart(local, decl);
     }
+    if (strcmp(local, "thead") == 0) theadStart();
     if (tracked) {
       cssBottomPx_[cssDepth_ - 1] =
           decl.marginBottomPct > 0
@@ -981,6 +1003,7 @@ class LayoutEngine : public XmlHandler {
       listEnd(local);
       tableEnd(local);
     } else {
+      if (strcmp(local, "thead") == 0) theadEnd();
       noteStyleChange();
     }
   }
@@ -2057,6 +2080,7 @@ class LayoutEngine : public XmlHandler {
     linkCount_ = 0;
     pageArena_.reset();
     pageY_ = params_.marginTop;
+    if (tableDepth_ > 0) tableRepeatHeader();  // XOReader
   }
 
   BookSource& source_;
@@ -2215,6 +2239,16 @@ class LayoutEngine : public XmlHandler {
     bool vActive;        // vertical lines run on this page from vStartY
     int16_t vStartY;
     int16_t lastRowBottomY;
+    int16_t pageTopY;    // where table rows start on a continued page (below a repeated header)
+    // Repeated header (<thead>): copied runs and lines, y relative to its top.
+    bool inHead;
+    bool headStarted;
+    bool headStored;
+    uint32_t headPage;
+    int16_t headTopY;
+    int16_t headHeight;
+    uint16_t headRunStart;
+    uint16_t headImageStart;
   };
   static constexpr uint8_t kMaxTables = 2;
   TableState tables_[kMaxTables] = {};
@@ -2256,6 +2290,20 @@ class LayoutEngine : public XmlHandler {
       t.baseRight = stack_[stackTop_].rightInsetPx;
       t.avail = static_cast<int16_t>(params_.pageWidth - params_.marginLeft - params_.marginRight - t.baseLeft -
                                      t.baseRight);
+      t.pageTopY = static_cast<int16_t>(params_.marginTop);
+      // Keep a table whole: when its estimated height does not fit in the
+      // space left but fits on an empty page, start it on the next page.
+      {
+        const int32_t em = sizePxForPct(currentSizePct());
+        const int32_t lineH = static_cast<int32_t>(params_.font->lineHeight(static_cast<uint16_t>(em))) *
+                              params_.lineSpacingPct / 100;
+        const int32_t est = static_cast<int32_t>(info->estLines) * lineH + info->rows * (em / 2 + 2);
+        const int32_t bottom = params_.pageHeight - params_.marginBottom;
+        if (pageY_ > params_.marginTop && pageY_ + est > bottom && est <= bottom - params_.marginTop &&
+            (runCount_ > 0 || imageCount_ > 0)) {
+          emitPage();
+        }
+      }
       // A table narrower than the text width, with auto side margins, is
       // centered (estimate: max-content widths with 1 em of cell padding).
       if (decl.marginLeftAuto == 1 && decl.marginRightAuto == 1) {
@@ -2275,8 +2323,14 @@ class LayoutEngine : public XmlHandler {
     if (t == nullptr) return;
     if (strcmp(local, "tr") == 0) {
       flushParagraph();
+      // Keep a row whole: it needs the table's average row height (from the
+      // pre-scan estimate), at least one line.
       const int32_t lineH = params_.font->lineHeight(sizePxForPct(currentSizePct()));
-      if (pageY_ + lineH > params_.pageHeight - params_.marginBottom && (runCount_ > 0 || imageCount_ > 0)) {
+      const TableInfo* info = tableInfo_[tableDepth_ - 1];
+      const int32_t rowLines = info != nullptr && info->rows > 0 ? (info->estLines + info->rows - 1) / info->rows : 1;
+      const int32_t rowH = lineH * (rowLines > 0 ? rowLines : 1) * params_.lineSpacingPct / 100 +
+                           sizePxForPct(currentSizePct()) / 2;
+      if (pageY_ + rowH > params_.pageHeight - params_.marginBottom && (runCount_ > 0 || imageCount_ > 0)) {
         emitPage();
       }
       advanceY(static_cast<int16_t>(carryBeforePx_));
@@ -2290,6 +2344,13 @@ class LayoutEngine : public XmlHandler {
       t->rowMaxY = static_cast<int16_t>(pageY_);
       t->rowMaxPage = pageCount_;
       t->rowGap = 0;
+      if (t->inHead && !t->headStarted) {
+        t->headStarted = true;
+        t->headPage = pageCount_;
+        t->headTopY = t->rowTopY;
+        t->headRunStart = runCount_;
+        t->headImageStart = imageCount_;
+      }
       return;
     }
     if (strcmp(local, "td") != 0 && strcmp(local, "th") != 0) return;
@@ -2349,10 +2410,10 @@ class LayoutEngine : public XmlHandler {
     if (decl.border[2] > 0) t->rowBottomLine = maxU8(t->rowBottomLine, decl.border[2]);
     if (!t->vActive && hasEdges(*t)) {
       t->vActive = true;
-      t->vStartY = pageCount_ == t->rowTopPage ? t->rowTopY : params_.marginTop;
+      t->vStartY = pageCount_ == t->rowTopPage ? t->rowTopY : t->pageTopY;
     }
     const int32_t padT = decl.paddingTopPct > 0 ? sizePx * decl.paddingTopPct / 100 : 0;
-    pageY_ = static_cast<int16_t>((pageCount_ == t->rowTopPage ? t->rowTopY : params_.marginTop) +
+    pageY_ = static_cast<int16_t>((pageCount_ == t->rowTopPage ? t->rowTopY : t->pageTopY) +
                                   (pageCount_ == t->rowTopPage ? t->rowTopLine : 0) + padT);
     carryBeforePx_ = 0;
     const int32_t padB = decl.paddingBottomPct > 0 ? sizePx * decl.paddingBottomPct / 100 : 0;
@@ -2412,6 +2473,73 @@ class LayoutEngine : public XmlHandler {
       if (t.vActive) t.vStartY = static_cast<int16_t>(params_.marginTop);
     }
   }
+
+  // After a page break inside a table body: the copied <thead> rows at the
+  // page top; rows go on below them.
+  void tableRepeatHeader() {
+    for (uint8_t d = 0; d < tableDepth_ && d < kMaxTables; ++d) {
+      TableState& t = tables_[d];
+      t.pageTopY = static_cast<int16_t>(params_.marginTop);
+      if (t.cols == 0 || !t.headStored || t.inHead || !params_.repeatTableHeader) continue;
+      const int32_t dy = params_.marginTop - t.headTopY;
+      for (uint8_t k = 0; k < headRunCount_ && runCount_ < kMaxRunsPerPage; ++k) {
+        PageTextRun r = headRuns_[k];
+        r.baselineY = static_cast<int16_t>(r.baselineY + dy);
+        runs_[runCount_++] = r;
+      }
+      for (uint8_t k = 0; k < headLineCount_; ++k) {
+        const PageImage& l = headLines_[k];
+        addRuleBox(l.x, l.y + dy, l.width, l.height);
+      }
+      t.pageTopY = static_cast<int16_t>(params_.marginTop + t.headHeight);
+      pageY_ = t.pageTopY;
+      if (t.vActive) t.vStartY = static_cast<int16_t>(params_.marginTop);
+    }
+  }
+
+  // <thead>: remember where its rows start; at its end, copy them.
+  void theadStart() {
+    TableState* t = activeTable();
+    if (t == nullptr) return;
+    t->inHead = true;
+    t->headStarted = false;
+  }
+
+  void theadEnd() {
+    TableState* t = activeTable();
+    if (t == nullptr || !t->inHead) return;
+    t->inHead = false;
+    if (!t->headStarted || pageCount_ != t->headPage) return;
+    headRunCount_ = 0;
+    headLineCount_ = 0;
+    headTextLen_ = 0;
+    for (uint16_t k = t->headRunStart; k < runCount_ && headRunCount_ < kHeadRuns; ++k) {
+      const PageTextRun& r = runs_[k];
+      if (headTextLen_ + r.len > sizeof(headText_)) break;
+      memcpy(headText_ + headTextLen_, r.text, r.len);
+      headRuns_[headRunCount_] = r;
+      headRuns_[headRunCount_].text = headText_ + headTextLen_;
+      headTextLen_ += r.len;
+      ++headRunCount_;
+    }
+    for (uint16_t k = t->headImageStart; k < imageCount_ && headLineCount_ < kHeadLines; ++k) {
+      if (images_[k].href != nullptr && strncmp(images_[k].href, "#xo:rule", 8) == 0) {
+        headLines_[headLineCount_++] = images_[k];
+      }
+    }
+    t->headHeight = static_cast<int16_t>(pageY_ - t->headTopY);
+    t->headStored = headRunCount_ > 0 && t->headHeight > 0 &&
+                    t->headHeight < (params_.pageHeight - params_.marginTop - params_.marginBottom) / 3;
+  }
+
+  static constexpr uint8_t kHeadRuns = 32;
+  static constexpr uint8_t kHeadLines = 12;
+  PageTextRun headRuns_[kHeadRuns] = {};
+  PageImage headLines_[kHeadLines] = {};
+  char headText_[1024] = {};
+  uint16_t headTextLen_ = 0;
+  uint8_t headRunCount_ = 0;
+  uint8_t headLineCount_ = 0;
 
   // Widths from the pre-scan, measured at the base size in the regular
   // style; scaled to the cell's size, with 10 % for bold and small caps.
@@ -2728,7 +2856,8 @@ BookStatus ChapterLayoutSession::begin(BookSource& bookSource, const ZipCatalog*
     constexpr uint16_t kMaxTables = 64;
     tableCols = scratch.allocArray<TableInfo>(kMaxTables);
     if (tableCols != nullptr) {
-      TableCollector collector(tableCols, kMaxTables, params.font, params.baseSizePx);
+      TableCollector collector(tableCols, kMaxTables, params.font, params.baseSizePx,
+                               params.pageWidth - params.marginLeft - params.marginRight);
       XmlSax::parseEntry(chapterSource, entry, prescanArena, collector, /*filterHtmlEntities=*/true);
       tableCount = collector.count();
     }

@@ -53,7 +53,7 @@
 					</tr>
 				</tbody>
 			</table>
-			<p class="xo-expect">Expected: the same table with a one-pixel line around every cell (CSS <code>border: 1px solid</code>), single lines between cells.</p>
+			<p class="xo-expect">Expected: the same table with a one-pixel line around every cell (CSS <code>border: 1px solid</code>), single lines between cells. The table fits on one page, so it is not split: if it does not fit in the space left, it starts on the next page.</p>
 			<table class="xo-grid">
 				<thead>
 					<tr>
@@ -72,6 +72,137 @@
 						<td>Bravo</td>
 						<td>1915</td>
 						<td>A longer cell that wraps</td>
+					</tr>
+				</tbody>
+			</table>
+			<p class="xo-expect">Expected: a long bordered table that does not fit on one page. It starts where the text is, splits across pages, and its header row (Year, Event) repeats at the top of each continued page.</p>
+			<table class="xo-grid">
+				<thead>
+					<tr>
+						<th>Year</th>
+						<th>Event</th>
+					</tr>
+				</thead>
+				<tbody>
+					<tr>
+						<td>1803</td>
+						<td>Event number 1 in a long chronology.</td>
+					</tr>
+					<tr>
+						<td>1806</td>
+						<td>Event number 2 in a long chronology.</td>
+					</tr>
+					<tr>
+						<td>1809</td>
+						<td>Event number 3 in a long chronology.</td>
+					</tr>
+					<tr>
+						<td>1812</td>
+						<td>Event number 4 in a long chronology.</td>
+					</tr>
+					<tr>
+						<td>1815</td>
+						<td>Event number 5 in a long chronology.</td>
+					</tr>
+					<tr>
+						<td>1818</td>
+						<td>Event number 6 in a long chronology.</td>
+					</tr>
+					<tr>
+						<td>1821</td>
+						<td>Event number 7 in a long chronology.</td>
+					</tr>
+					<tr>
+						<td>1824</td>
+						<td>Event number 8 in a long chronology.</td>
+					</tr>
+					<tr>
+						<td>1827</td>
+						<td>Event number 9 in a long chronology.</td>
+					</tr>
+					<tr>
+						<td>1830</td>
+						<td>Event number 10 in a long chronology.</td>
+					</tr>
+					<tr>
+						<td>1833</td>
+						<td>Event number 11 in a long chronology.</td>
+					</tr>
+					<tr>
+						<td>1836</td>
+						<td>Event number 12 in a long chronology.</td>
+					</tr>
+					<tr>
+						<td>1839</td>
+						<td>Event number 13 in a long chronology.</td>
+					</tr>
+					<tr>
+						<td>1842</td>
+						<td>Event number 14 in a long chronology.</td>
+					</tr>
+					<tr>
+						<td>1845</td>
+						<td>Event number 15 in a long chronology.</td>
+					</tr>
+					<tr>
+						<td>1848</td>
+						<td>Event number 16 in a long chronology.</td>
+					</tr>
+					<tr>
+						<td>1851</td>
+						<td>Event number 17 in a long chronology.</td>
+					</tr>
+					<tr>
+						<td>1854</td>
+						<td>Event number 18 in a long chronology.</td>
+					</tr>
+					<tr>
+						<td>1857</td>
+						<td>Event number 19 in a long chronology.</td>
+					</tr>
+					<tr>
+						<td>1860</td>
+						<td>Event number 20 in a long chronology.</td>
+					</tr>
+					<tr>
+						<td>1863</td>
+						<td>Event number 21 in a long chronology.</td>
+					</tr>
+					<tr>
+						<td>1866</td>
+						<td>Event number 22 in a long chronology.</td>
+					</tr>
+					<tr>
+						<td>1869</td>
+						<td>Event number 23 in a long chronology.</td>
+					</tr>
+					<tr>
+						<td>1872</td>
+						<td>Event number 24 in a long chronology.</td>
+					</tr>
+					<tr>
+						<td>1875</td>
+						<td>Event number 25 in a long chronology.</td>
+					</tr>
+					<tr>
+						<td>1878</td>
+						<td>Event number 26 in a long chronology.</td>
+					</tr>
+					<tr>
+						<td>1881</td>
+						<td>Event number 27 in a long chronology.</td>
+					</tr>
+					<tr>
+						<td>1884</td>
+						<td>Event number 28 in a long chronology.</td>
+					</tr>
+					<tr>
+						<td>1887</td>
+						<td>Event number 29 in a long chronology.</td>
+					</tr>
+					<tr>
+						<td>1890</td>
+						<td>Event number 30 in a long chronology.</td>
 					</tr>
 				</tbody>
 			</table>

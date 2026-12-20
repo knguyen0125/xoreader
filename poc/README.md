@@ -133,9 +133,10 @@ Remaining at 7 pt: word spaces look narrow. The space is 2.8 px, and the hinted 
 | Top margin at a chapter start | The CSS top margin of the first block of a chapter file stays (SE chapter titles, epigraph, half title and part pages). A % `margin-top` is a share of the text width. Before, every page started at the top edge. |
 | List markers and table columns | Hanging list markers (`list-style-type`: disc, circle, square, decimal, roman, alpha, none; `ol start`). Tables: a pre-pass measures the columns of chapters with tables; cells sit side by side with automatic widths, including SE drama. No `colspan` or `rowspan`. |
 | Table borders | CSS borders on tables and cells draw as single (collapsed) solid lines, also across page breaks. Drama tables have no border CSS, so they stay without lines. |
+| Whole tables, repeated headers | A table that fits on one page is not split (estimated height from the pre-pass); rows are not split; `<thead>` rows repeat on continued pages (reader option, on by default). |
 | Feature test book | `tests/se-features/` has a test for each SE pattern and a checklist with the results. |
 
-Corpus at 14 pt with these changes: 2,841 chapters (0 failed), 109,555 pages, 33.2 s host layout time, layout arena peak 118.8 KB (the CSS declaration, the table pre-pass and 32 more page image slots add about 9 KB since the first POC run). The probe has 26 checks (old-style figures, list markers, table columns and table borders added) and passes all of them at 7 and 14 pt. At 20 pt, `signature-right` and `table-columns` fail because their marker words are wider than the narrow letter and table columns, so they break without hyphens and the probe cannot find them.
+Corpus at 14 pt with these changes: 2,841 chapters (0 failed), 109,788 pages, 33.0 s host layout time, layout arena peak 121.1 KB (the CSS declaration, the table pre-pass, 32 more page image slots and the header copy add about 12 KB since the first POC run). The probe has 27 checks (old-style figures, list markers, table columns, table borders and the repeated table header added) and passes all of them at 7 and 14 pt.
 
 ### Results after the update
 

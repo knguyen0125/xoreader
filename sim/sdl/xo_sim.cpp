@@ -85,6 +85,7 @@ int main(int argc, char** argv) {
     else if (arg == "--smoke") smoke = true;
     else if (arg == "--no-hyphenate") options.hyphenate = false;
     else if (arg == "--hyphenate") options.hyphenate = true;
+    else if (arg == "--no-repeat-thead") options.repeatTableHeader = false;
     else if (arg == "--left") options.justify = false;
     else if (arg == "--fonts" && a + 1 < argc) options.fontDir = argv[++a];
     else if (arg == "--cpfont" && a + 1 < argc) options.cpfontDir = argv[++a];

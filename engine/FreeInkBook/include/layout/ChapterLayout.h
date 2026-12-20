@@ -52,6 +52,7 @@ struct LayoutParams {
   bool focusReading = false;                     // bold each word's first ~45% (fixation aid)
   const CssStylesheet* stylesheet = nullptr;     // book CSS (optional)
   const CssStylesheet* userStylesheet = nullptr; // reader settings as CSS (optional, XOReader)
+  bool repeatTableHeader = true;                 // XOReader: repeat <thead> rows on continued pages
   const Hyphenator* hyphenator = nullptr;        // soft hyphenation (optional)
 };
 

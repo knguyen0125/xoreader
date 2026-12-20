@@ -37,6 +37,7 @@ struct Options {
   uint16_t sizePt = 14;      // body size in pt at 150 DPI, as CrossPoint and the .cpfont files
   uint16_t sizePx() const { return static_cast<uint16_t>((sizePt * 150 + 36) / 72); }
   bool hyphenate = false;    // built-in en-US patterns; --hyphenate turns them on
+  bool repeatTableHeader = true;  // XOReader: repeat <thead> rows on continued pages
   bool justify = true;       // baseline engine only (LayoutParams::defaultAlign)
   // XOReader engine: reader settings become a user-origin stylesheet.
   // A value ending in "!" is forced (!important) over the book's CSS.
