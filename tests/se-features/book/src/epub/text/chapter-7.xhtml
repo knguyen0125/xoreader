@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" epub:prefix="z3998: http://www.daisy.org/z3998/2012/vocab/structure/, se: https://standardebooks.org/vocab/1.0" xml:lang="en-US">
+	<head>
+		<title>VII: Lists and Tables</title>
+		<link href="../css/core.css" rel="stylesheet" type="text/css"/>
+		<link href="../css/local.css" rel="stylesheet" type="text/css"/>
+	</head>
+	<body epub:type="bodymatter z3998:fiction">
+		<section data-parent="part-1" id="chapter-7" epub:type="chapter">
+			<hgroup>
+				<h3 epub:type="z3998:ordinal z3998:roman">VII</h3>
+				<p epub:type="title">Lists and Tables</p>
+			</hgroup>
+			<p>Expected: a numbered list with one em of space above and below; numbers 1 to 3; the third item has a nested bulleted list.</p>
+			<ol>
+				<li>
+					<p>The first item.</p>
+				</li>
+				<li>
+					<p>The second item runs long enough to wrap; the wrapped line aligns with the text, not with the number.</p>
+				</li>
+				<li>
+					<p>The third item has a nested list:</p>
+					<ul>
+						<li>
+							<p>A nested bullet.</p>
+						</li>
+						<li>
+							<p>A second nested bullet.</p>
+						</li>
+					</ul>
+				</li>
+			</ol>
+			<p class="xo-expect">Expected: a centered table with three columns; the header row is in small caps; the cells are left-aligned.</p>
+			<table>
+				<thead>
+					<tr>
+						<th>Name</th>
+						<th>Year</th>
+						<th>Note</th>
+					</tr>
+				</thead>
+				<tbody>
+					<tr>
+						<td>Alpha</td>
+						<td>1814</td>
+						<td>First row</td>
+					</tr>
+					<tr>
+						<td>Bravo</td>
+						<td>1915</td>
+						<td>A longer cell that wraps</td>
+					</tr>
+				</tbody>
+			</table>
+			<p class="xo-expect">Expected: a definition list: each term in bold, each definition indented two em below it.</p>
+			<dl>
+				<dt>Kerning</dt>
+				<dd>
+					<p>The space between two letters.</p>
+				</dd>
+				<dt>Leading</dt>
+				<dd>
+					<p>The space between lines.</p>
+				</dd>
+			</dl>
+			<p class="xo-expect">Expected: a blockquote inside a blockquote: the inner one is indented 2.5 em more; the citation is italic, right-aligned, and the book title inside it is upright.</p>
+			<blockquote>
+				<p>The outer quotation.</p>
+				<blockquote>
+					<p>The inner quotation.</p>
+				</blockquote>
+				<cite>—Test Author, <i epub:type="se:name.publication.book">Quotations</i></cite>
+			</blockquote>
+		</section>
+	</body>
+</html>

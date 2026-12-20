@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" epub:prefix="z3998: http://www.daisy.org/z3998/2012/vocab/structure/, se: https://standardebooks.org/vocab/1.0" xml:lang="en-US">
+	<head>
+		<title>XI: Font Features</title>
+		<link href="../css/core.css" rel="stylesheet" type="text/css"/>
+		<link href="../css/local.css" rel="stylesheet" type="text/css"/>
+	</head>
+	<body epub:type="bodymatter z3998:fiction">
+		<section data-parent="part-2" id="chapter-11" epub:type="chapter" xml:lang="en-US">
+			<hgroup>
+				<h3 epub:type="z3998:ordinal z3998:roman">XI</h3>
+				<p epub:type="title">Font Features</p>
+			</hgroup>
+			<p class="xo-expect">Expected: ligatures for fi, fl, ff, ffi and ffl in the words below.</p>
+			<p>The official offer: fifty affluent fliers find the difficult office waffle baffling.</p>
+			<p class="xo-expect">Expected: no ligature across a morpheme boundary in the font’s data, and never across a space: “shelf ful” is two words.</p>
+			<p>Shelfful, halfling, wolfish; shelf ful.</p>
+			<p class="xo-expect">Expected: ß is a single letter; “ss” in English words stays two letters.</p>
+			<p>Straße, Fußball, Maß; business, mississippi, assess.</p>
+			<p class="xo-expect">Expected: kerned pairs: the letters fit closely, with no visible gaps.</p>
+			<p>AVATAR WAVE Tomorrow Yesterday LT Vo Wa P. F. “A” ‘V’ 7.</p>
+			<p class="xo-expect">Expected: old-style figures in the body text (SE: font-variant-numeric: oldstyle-nums), lining figures if not supported.</p>
+			<p>0123456789 — in 1814, 2,500 men; 3.14159.</p>
+			<p class="xo-expect">Expected: small caps letters, not shrunken capitals: the strokes have the same weight as the lowercase letters.</p>
+			<p>Lowercase, <b>Small Caps</b>, CAPITALS; <b>small caps with digits 1234</b>.</p>
+			<p class="xo-expect">Expected: all small caps for an acronym: the capitals become small capitals.</p>
+			<p>The <abbr epub:type="z3998:acronym">NASA</abbr> and <abbr epub:type="z3998:acronym">UNESCO</abbr> reports.</p>
+			<p class="xo-expect">Expected: bold and italic faces, and bold italic.</p>
+			<p><i>Italic</i>, <span class="xo-bold">bold by class</span>, <i class="xo-bold">bold italic</i>.</p>
+			<p class="xo-expect">Expected: combining marks sit on their letters: e + U+0301, n + U+0303.</p>
+			<p>Combining: é ñ; precomposed: é ñ.</p>
+		</section>
+	</body>
+</html>

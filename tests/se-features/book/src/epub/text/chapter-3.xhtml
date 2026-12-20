@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" epub:prefix="z3998: http://www.daisy.org/z3998/2012/vocab/structure/, se: https://standardebooks.org/vocab/1.0" xml:lang="en-US">
+	<head>
+		<title>Typography</title>
+		<link href="../css/core.css" rel="stylesheet" type="text/css"/>
+		<link href="../css/local.css" rel="stylesheet" type="text/css"/>
+	</head>
+	<body epub:type="bodymatter z3998:fiction">
+		<section data-parent="part-1" id="chapter-3" epub:type="chapter">
+			<h3 epub:type="title">Typography</h3>
+			<p>Expected: the heading is a title only, in centered small caps. Body figures are old-style (1234567890) because SE sets <code>oldstyle-nums</code>; without that support they are lining figures.</p>
+			<p class="xo-expect">Expected: curly quotes and apostrophes, never straight ones.</p>
+			<p>“Double quotes,” she said, ‘and single quotes.’ It’s the ’90s; rock ’n’ roll.</p>
+			<p class="xo-expect">Expected: em dashes touch the words; en dashes in ranges; no line starts with a dash.</p>
+			<p>He paused⁠—then went on. The war of 1914–1918 lasted four years. Pages 12–24. “I can’t⁠—” she began. “Wait⁠—” he said⁠—and stopped.</p>
+			<p class="xo-expect">Expected: partially obscured words: a two-em dash after the letter D, and a three-em dash for a full name.</p>
+			<p>In the county of D⸺, a man named ⸻ lived. Lord S⸺ was not amused.</p>
+			<p class="xo-expect">Expected: ellipses with a no-break space before them; an ellipsis does not start a line.</p>
+			<p>“Well …” he said. “I thought … perhaps ….” She waited…</p>
+			<p class="xo-expect">Expected: fractions as single glyphs or with a fraction slash; measurements do not break.</p>
+			<p>Add ½ cup and ¾ teaspoon, then 3⁄8 of the rest. The room was 12 feet by 15 feet; the rope was five feet six inches long; it cost £3 10s. 6d.</p>
+			<p class="xo-expect">Expected: number ranges and times stay on one line; a no-break space joins “No.” and the number.</p>
+			<p>Number 7 lived at No. 12, and the meeting was at 10:30. The temperature was −5°.</p>
+		</section>
+	</body>
+</html>

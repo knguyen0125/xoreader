@@ -1,0 +1,65 @@
+@charset "utf-8";
+@namespace epub "http://www.idpf.org/2007/ops";
+
+/* Stress: CSS that XOReader may not support. Each rule has a test in chapter 12. */
+p.xo-upper{
+	text-transform: uppercase;
+}
+
+p.xo-spaced{
+	letter-spacing: .2em;
+}
+
+p.xo-big{
+	font-size: 2em;
+}
+
+p.xo-tiny{
+	font-size: .5em;
+}
+
+p.xo-neg-margin{
+	margin-left: -2em;
+}
+
+p.xo-half-indent{
+	text-indent: 50%;
+}
+
+p.xo-tall{
+	line-height: 3;
+}
+
+span.xo-hidden{
+	display: none;
+}
+
+span.xo-invisible{
+	visibility: hidden;
+}
+
+p.xo-float::first-letter{
+	float: left;
+	font-size: 3em;
+	line-height: 1;
+}
+
+p.xo-not:not(.xo-other){
+	font-style: italic;
+}
+
+div.xo-nth p:nth-child(2){
+	font-weight: bold;
+}
+
+p[class^="xo-prefix"]{
+	text-align: center;
+}
+
+p.xo-book-important{
+	text-align: right !important;
+}
+
+div.xo-has:has(p.xo-marker){
+	margin-left: 4em;
+}

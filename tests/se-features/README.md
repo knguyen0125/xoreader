@@ -1,0 +1,152 @@
+# XOReader feature test book
+
+An SE-style EPUB with one test for each Standard Ebooks (SE) pattern, plus cases for other scripts, font features and stress. Human uses it to check rendering by eye in `xo-sim`, and later on the X4.
+
+* Source: `book/`, an SE draft made with `se create-draft` (SE toolkit 4.1.1). The CSS is SE's own `core.css` and `se.css`, plus SE's templates for verse, letters and drama in `local.css`.
+* Lint: `se lint` gives 0 errors. `book/se-lint-ignore.xml` lists the errors that the stress chapter and the test metadata cause on purpose.
+* Each test starts with a line "Expected: …". This file has the same list, with the results.
+
+## Build and view
+
+```sh
+tests/se-features/build.sh                     # lint, build, render with the xo and baseline builds at 14 pt
+SIZE=7 tests/se-features/build.sh              # another body size, in pt
+scripts/run-sim.sh build/se-features/test-author_xoreader-feature-test.epub
+```
+
+| Output | Path |
+|---|---|
+| EPUB | `build/se-features/test-author_xoreader-feature-test.epub` |
+| Pages, XOReader engine | `out/se-features/xo/test-author_xoreader-feature-test/` |
+| Pages, baseline (SDK engine) | `out/se-features/baseline/test-author_xoreader-feature-test/` |
+
+Notes:
+
+* `se build` makes the "compatible" EPUB. It changes each `[epub|type~="x"]` selector to a class (`.epub-type-contains-word-x`) and the SVG title page to PNG. Most readers get this file.
+* The simulator applies every CSS file of the book to every chapter, not only the files that the chapter links.
+
+## Contents
+
+| File | Tests |
+|---|---|
+| `titlepage`, `imprint`, `colophon`, `uncopyright` | SE boilerplate, `se.css` |
+| `dedication`, `epigraph`, `halftitlepage` | Front matter patterns |
+| `part-1` | Part title page |
+| `chapter-1` | Ordinal heading, paragraphs, `<br>`, scene break, bridgehead, blockquote, `p.continued` |
+| `chapter-2` | Ordinal + title heading, `i`, `em`, `b`, `strong`, `abbr`, era, foreign words, ship and book names, `cite`, Roman numerals, `q`, `sup`, `sub`, noteref |
+| `chapter-3` | Title-only heading, old-style figures, quotes, dashes, two-em and three-em dashes, ellipses, fractions, no-break spaces |
+| `chapter-4` | Label + ordinal + title heading with an epigraph in `<header>`, poem, song |
+| `chapter-5` | Letter: dateline, salutation, valediction, signature, postscript |
+| `chapter-6` | Drama table: personas, inline and row stage directions |
+| `chapter-7` | Ordered and nested lists, table, definition list, nested blockquote with `cite` |
+| `chapter-8` | PNG with transparency, JPEG, `figure` and `figcaption` |
+| `part-2` | Part title page |
+| `chapter-9` | Vietnamese: stacked diacritics, small caps with diacritics |
+| `chapter-10` | Latin Extended, polytonic Greek, Cyrillic, Hebrew, Arabic, Japanese, Chinese, Korean, symbols, emoji |
+| `chapter-11` | Ligatures, ß, kerning, old-style figures, small caps, all small caps, bold and italic faces, combining marks |
+| `chapter-12` | Stress: long words, URL, 20 nested `div`, empty elements, invisible characters, `display: none`, `visibility`, `text-transform`, `letter-spacing`, font sizes, negative margin, % indent, `line-height`, drop cap, `:not`, `:nth-child`, `[class^=]`, book `!important`, `:has`, `style` attribute, missing image |
+| `endnotes` | Endnote list and back link |
+
+## Results: 2026-12-20, 14 pt, aa4
+
+Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or **Fail**.
+
+### SE patterns
+
+| Test | Expected | XOReader | Baseline |
+|---|---|---|---|
+| Title page | SVG title as an image, full width, 3 em top margin; hidden text | **Partial**: image shows, text hidden; image small, not full width | **Partial**: same |
+| Imprint | Centered logo; justified paragraphs, 75 % wide, smaller | **Partial**: logo and text show; `width: 75%` and `font-size: smaller` ignored | **Fail**: no paragraphs |
+| Dedication | Centered, upright, top margin | **Pass** | **Fail**: no text |
+| Full-page epigraph | Centered block, italic, `em` upright, citation in small caps | **Partial**: styles correct; no top margin, block not centered | **Fail**: only the citation shows |
+| Half title page | Title one fifth down the page | **Partial**: title correct, but at the top of the page | **Fail**: not shown |
+| Part title page | "Part I" bold small caps, title in small caps, one fifth down | **Partial**: text correct; no top margin (`hgroup:has(h2)` and the top margin at a page top are not applied) | **Fail**: heading only |
+| Ordinal heading, first paragraph, indents | Centered small caps; no indent after a heading, `hr` or `p.continued` | **Pass** | **Fail**: paragraphs not shown |
+| `<br>` address | Each line on its own line, no leading space | **Pass** | **Fail** |
+| Scene break | Centered rule, 25 % wide | **Pass** | **Fail** |
+| Bridgehead | Centered italic | **Pass** | **Fail** |
+| Blockquote | 2.5 em margins on both sides | **Partial**: left margin only; the right margin is ignored | **Fail** |
+| `i`, `em` in `i`, `b`, `strong` | Italic; upright inside; small caps at regular weight | **Pass** | **Fail** |
+| Era abbreviation "AD" | All small caps | **Fail**: full capitals (see "All small caps") | **Fail** |
+| `sup` | Raised superscript | **Partial**: small, but raised only 4 px | **Fail** |
+| `sub`, noteref | Lowered subscript; small raised noteref | **Pass** | **Fail** |
+| Old-style figures | `oldstyle-nums` | **Fail**: lining figures (no OpenType figures in `.cpfont`) | **Fail** |
+| Quotes, dashes, ellipses, no-break spaces | Curly quotes; dashes and ellipses do not start a line | **Pass** | **Fail** |
+| Two-em and three-em dashes (⸺ ⸻) | One continuous dash | **Partial**: drawn as separate dashes with gaps | **Fail** |
+| Heading with epigraph in `<header>` | Centered, italic epigraph, citation below | **Pass** | **Partial**: only the citation |
+| Poem | Block centered; hanging lines; `i1`, `i2` indents; blank line between stanzas | **Partial**: lines, indents and stanzas correct; the block is not centered (`display: table`) | **Fail** |
+| Song | Same as the poem | **Partial**: same as the poem | **Fail** |
+| Letter | Right dateline, no indent after salutation, right valediction, small-caps signature, left postscript | **Pass** (right margin of the blockquote ignored) | **Fail** |
+| Drama | Two columns; persona right-aligned in small caps; stage directions italic in parentheses | **Partial**: no table layout (cells stack); parentheses from `::before` and `::after` missing | **Partial**: cells stack, persona right-aligned |
+| Ordered and nested lists | Numbers and bullets, indents | **Partial**: indents correct; no numbers, no bullets | **Fail** |
+| Table | Three columns | **Fail**: cells stack, one per line | **Fail** |
+| Definition list | Bold term, indented definition | **Pass** | **Partial**: terms only |
+| Nested blockquote, `cite` | Inner one more indented; citation italic, right, title upright | **Pass** | **Partial**: citation only |
+| PNG with transparency | Centered, transparent parts white | **Pass** | **Pass** |
+| JPEG | Centered, as wide as the text | **Partial**: shown, but posterized to 4 gray levels with no dithering | **Partial**: same |
+| `figcaption` | Centered italic | **Pass** | **Pass** |
+| Endnotes | Numbered list; back link ↩ | **Partial**: text shows; no number; ↩ glyph missing | **Fail** |
+| Colophon, Uncopyright | Centered colophon with small caps names; italic Uncopyright verse | **Pass** (the rules between colophon paragraphs from `p + p::before` are missing) | **Fail** |
+
+### Scripts and font features
+
+| Test | Expected | XOReader (`.cpfont` with the reduced fallback set) |
+|---|---|---|
+| Vietnamese text and small caps | All diacritics; small caps with diacritics | **Pass** |
+| Latin Extended | All glyphs | **Pass** |
+| Greek, monotonic letters | All glyphs | **Pass** |
+| Greek, polytonic letters (ἀ ῇ ὁ) | All glyphs | **Fail**: missing, shown as gaps |
+| Cyrillic and Cyrillic small caps | All glyphs; small caps | **Pass** |
+| Hebrew, Arabic | Right to left | **Fail**: no glyphs (no fallback font in the reduced build) |
+| Japanese, Chinese, Korean | CJK glyphs | **Fail**: no glyphs (no CJK fallback in the reduced build) |
+| Symbols | All glyphs | **Partial**: most show; № and ℔ missing |
+| Emoji | Emoji glyphs | **Fail**: wrong glyph |
+| Ligatures fi, fl | Ligature glyphs | **Pass** |
+| Ligatures ff, ffi, ffl | Ligature glyphs | **Fail**: "ffi" becomes f + ﬁ; no ff ligature in the `.cpfont` pairs |
+| ß and "ss" | ß as one letter; "ss" stays | **Pass** |
+| Kerning | Close pairs (AV, To, Ya) | **Pass** (by eye) |
+| Small caps (`b`) | Real small caps | **Pass** |
+| All small caps (acronym) | Capitals as small caps | **Fail**: full capitals; the run has the small-caps flag but not the all-small-caps flag |
+| Bold, italic, bold italic | Real faces | **Pass** |
+| Combining marks | Marks on their letters | **Pass** |
+
+### Stress
+
+| Test | Expected | XOReader |
+|---|---|---|
+| Long words | Break with hyphens; nothing off the page | **Partial**: one forced break without a hyphen |
+| Long URL | Breaks after `/`, no hyphens | **Fail**: hyphens inside the URL |
+| No break opportunity | Forced break | **Pass** |
+| 20 nested `div` | Text shows | **Pass** |
+| Empty elements | No blank lines, no extra spaces | **Pass** |
+| Zero-width space | No visible space | **Fail**: drawn as a space |
+| Word joiner, soft hyphen, U+FEFF, no-break spaces | No visible effect | **Pass** |
+| `display: none` span | Hidden | **Pass** |
+| `visibility: hidden` | Gap | **Fail**: text shows |
+| `text-transform`, `letter-spacing` | Capitals; letter-spaced | **Fail**: not supported |
+| `font-size: 2em`, `.5em` | Bigger, smaller | **Pass** |
+| Negative `margin-left` | Starts left of the margin | **Partial**: ignored, stays on the page |
+| `text-indent: 50%` | Half-width indent | **Fail**: not supported |
+| `line-height: 3` | Triple spacing | **Fail**: not supported |
+| Drop cap (`::first-letter`, `float`) | Large first letter | **Fail**: not supported (expected) |
+| `:not()`, `[class^=]`, `:has()` | Applied | **Fail**: selectors skipped (expected). Note: SE `core.css` uses `:has()` for heading margins |
+| `:nth-child(2)` | Only the second line bold | **Pass** |
+| Book `!important` (`text-align: right`) | Right-aligned | **Fail**: the line is not right-aligned |
+| `style` attribute | Centered | **Fail**: inline styles are not read |
+| Missing image | No hole, chapter continues | **Pass** |
+
+## Main findings
+
+| Finding | Effect | Where to look |
+|---|---|---|
+| Baseline hides almost all text | The SDK matcher uses only the last part of a selector, so `se.css`'s title-page rule (`... p { position: absolute; left: -999em }`) hides every `p` | SDK FreeInkBook (the reason for ADR 0003) |
+| All small caps on inline elements | Acronyms and "AD" stay in full capitals | `Css.cpp` (`all-small-caps` parse) and the inline flag path in `ChapterLayout.cpp` |
+| Book `!important` not applied to `text-align` | A book cannot force alignment | Cascade in `Css.cpp` |
+| No list markers, no table layout | Lists lose numbers; tables and SE drama stack cells | Layout |
+| Blockquote right margin ignored | Letters and quotes are wider than SE intends | `ElemState.insetPx` has a left inset only |
+| No top margin at a page top | Half title, part pages and epigraphs start at the top | Known from the POC |
+| `sup` barely raised | Superscripts look like small text on the baseline | Vertical offset for `vertAlign` |
+| Zero-width space drawn as a space | Gaps in words | `onText` (U+200B) |
+| Missing fallback glyphs | Polytonic Greek, Hebrew, Arabic, CJK, ↩, №, emoji | `scripts/build-cpfonts.sh` uses a reduced fallback set |
+| No ff, ffi, ffl ligatures | "office" shows f + ﬁ | `.cpfont` ligature pairs from the font pipeline |
+| JPEG posterized | Photos and gradients look flat | Image path in aa4 |
