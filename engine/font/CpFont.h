@@ -61,6 +61,12 @@ class CpFamily {
   };
   const Stats& stats() const { return stats_; }
 
+  // Page glyph store: while a page is drawn (in several passes), glyph
+  // bitmaps are kept in `buf` (the caller's free memory), so each bitmap is
+  // read from the file once per page. endPageGlyphs() before `buf` is reused.
+  void beginPageGlyphs(uint8_t* buf, size_t cap);
+  void endPageGlyphs();
+
   struct Style;
   struct SizeFile;
   const SizeFile* pick(uint16_t sizePx) const;
@@ -126,6 +132,17 @@ class CpFamily {
   std::vector<BitmapSlot> bitmapIndex_;
   uint32_t ringHead_ = 0;  // absolute position; ring index = head % size
   std::vector<uint8_t> bitmapScratch_;
+
+  struct PageSlot {
+    uint32_t key;
+    uint32_t offset;  // in the page store
+    uint16_t len;
+  };
+  static constexpr uint32_t kPageSlots = 512;
+  PageSlot* pageIndex_ = nullptr;  // kPageSlots entries at the start of the store
+  uint8_t* pageData_ = nullptr;
+  size_t pageCap_ = 0;
+  size_t pageUsed_ = 0;
 
   Stats stats_{};
 

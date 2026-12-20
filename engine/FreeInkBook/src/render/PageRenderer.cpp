@@ -241,8 +241,12 @@ BookStatus PageRenderer::renderImages(const Page& page, BookSource& source,
   BookStatus worst = BookStatus::Ok;
   for (uint16_t m = 0; m < page.imageCount; ++m) {
     const PageImage& image = page.images[m];
+    // XOReader: the X4 gray planes leave images out (they are dithered in
+    // the black-and-white pass), so do not decode them there.
+    const bool rule = image.href != nullptr && strncmp(image.href, "#xo:rule", 8) == 0;
+    if (!rule && (target.format == FrameFormat::X4GrayLsb || target.format == FrameFormat::X4GrayMsb)) continue;
     // XOReader: a horizontal rule (<hr>) is a solid box.
-    if (image.href != nullptr && strncmp(image.href, "#xo:rule", 8) == 0) {
+    if (rule) {
       for (int32_t y = image.y; y < image.y + image.height; ++y) {
         for (int32_t x = image.x; x < image.x + image.width; ++x) inkPixel(target, x, y, 255);
       }

@@ -268,6 +268,27 @@ const uint8_t* CpFamily::bitmap(const SizeFile& f, uint8_t style, const uint8_t*
   const uint32_t dataOffset = rd32(record + 12);
   const uint32_t key = mix(static_cast<uint32_t>(f.id) << 26 | static_cast<uint32_t>(resolveStyle(f, style)) << 24) ^
                        dataOffset;
+  // Page glyph store first (open addressing, linear probing).
+  if (pageIndex_ != nullptr) {
+    uint32_t i = mix(key) % kPageSlots;
+    for (uint32_t probe = 0; probe < kPageSlots; ++probe, i = (i + 1) % kPageSlots) {
+      PageSlot& ps = pageIndex_[i];
+      if (ps.len == 0) {  // empty: read the bitmap into the store
+        if (pageUsed_ + len > pageCap_) break;
+        if (!read(f, s->bitmapsAt + dataOffset, pageData_ + pageUsed_, len)) return nullptr;
+        ++stats_.bitmapMisses;
+        ps.key = key;
+        ps.offset = static_cast<uint32_t>(pageUsed_);
+        ps.len = len;
+        pageUsed_ += len;
+        return pageData_ + ps.offset;
+      }
+      if (ps.key == key && ps.len == len) {
+        ++stats_.bitmapHits;
+        return pageData_ + ps.offset;
+      }
+    }
+  }
   BitmapSlot& slot = bitmapIndex_[mix(key) % kBitmapIndexSlots];
   // Valid while the ring has not written over it since it was stored.
   if (slot.key == key && slot.len == len && ringHead_ - slot.start <= kBitmapBytes - len) {
@@ -288,6 +309,26 @@ const uint8_t* CpFamily::bitmap(const SizeFile& f, uint8_t style, const uint8_t*
   slot.len = len;
   ringHead_ += len;
   return bitmapRing_.data() + at;
+}
+
+void CpFamily::beginPageGlyphs(uint8_t* buf, size_t cap) {
+  const size_t indexBytes = kPageSlots * sizeof(PageSlot);
+  if (buf == nullptr || cap < indexBytes + 1024) {
+    endPageGlyphs();
+    return;
+  }
+  pageIndex_ = reinterpret_cast<PageSlot*>(buf);
+  memset(pageIndex_, 0, indexBytes);
+  pageData_ = buf + indexBytes;
+  pageCap_ = cap - indexBytes;
+  pageUsed_ = 0;
+}
+
+void CpFamily::endPageGlyphs() {
+  pageIndex_ = nullptr;
+  pageData_ = nullptr;
+  pageCap_ = 0;
+  pageUsed_ = 0;
 }
 
 uint32_t CpFamily::ligature(const SizeFile& f, uint8_t style, uint32_t left, uint32_t right) {

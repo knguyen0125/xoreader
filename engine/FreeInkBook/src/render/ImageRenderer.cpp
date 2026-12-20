@@ -1,5 +1,7 @@
 // FreeInkBook — streaming PNG/JPEG decode → scaled grayscale rows.
 
+#include <stdint.h>
+#include <stdlib.h>
 #include "render/ImageRenderer.h"
 
 #include <string.h>
@@ -9,6 +11,23 @@
 
 #include "epub/ImageProbe.h"
 
+
+// XOReader: pngle allocates through these (see src/vendor/pngle_impl.c).
+// While a PNG decodes, they take memory from the render scratch arena; the
+// arena is released after the decode, so free() has nothing to do there.
+static freeink::font::Arena* gPngleArena = nullptr;
+extern "C" void* xo_pngle_calloc(size_t count, size_t size) {
+  if (gPngleArena != nullptr) {
+    if (count != 0 && size > SIZE_MAX / count) return nullptr;
+    void* p = gPngleArena->alloc(count * size, alignof(max_align_t));
+    if (p != nullptr) memset(p, 0, count * size);
+    return p;
+  }
+  return calloc(count, size);
+}
+extern "C" void xo_pngle_free(void* ptr) {
+  if (gPngleArena == nullptr) free(ptr);
+}
 
 namespace freeink {
 namespace book {
@@ -145,8 +164,12 @@ BookStatus renderPng(BookSource& source, const ZipEntry& entry, const PageImage&
   BookStatus status = reader.open(source, entry, scratch);
   if (status != BookStatus::Ok) return status;
 
+  gPngleArena = &scratch;
   pngle_t* pngle = pngle_new();
-  if (pngle == nullptr) return BookStatus::OutOfMemory;
+  if (pngle == nullptr) {
+    gPngleArena = nullptr;
+    return BookStatus::OutOfMemory;
+  }
   pngle_set_user_data(pngle, &state);
   pngle_set_init_callback(pngle, pngInitCallback);
   pngle_set_draw_callback(pngle, pngDrawCallback);
@@ -173,6 +196,7 @@ BookStatus renderPng(BookSource& source, const ZipEntry& entry, const PageImage&
     state.scaler.feedSourceRow(state.currentY, state.srcRow);  // flush last row
   }
   pngle_destroy(pngle);
+  gPngleArena = nullptr;
   return status;
 }
 

@@ -97,6 +97,12 @@ class Reader {
 #endif
   // Renders a page into any frame target (the X4 passes use its plane formats).
   BookStatus renderPageTo(size_t chapterIndex, uint32_t pageIndex, const freeink::book::FrameTarget& target);
+  // Several passes over one page (the X4's 4-level page): open the page
+  // once, draw it into each target, then close it. On a page without images
+  // the glyph bitmaps are read once into the free part of the work block.
+  bool beginPage(size_t chapterIndex, uint32_t pageIndex);
+  BookStatus drawOpenPage(const freeink::book::FrameTarget& target);
+  void endPage();
   size_t layoutArenaHighWater() const { return layoutArena_.highWater(); }
   size_t sheetArenaHighWater() const { return sheetArena_.highWater(); }
   size_t sheetBytes() const { return sheetInBook_ > 0 ? 0 : sheetBuf_.size(); }  // 0: inside the book block
@@ -136,7 +142,10 @@ class Reader {
   Options options_;
   ArenaBudget budget_;
   std::vector<uint8_t> bookBuf_, layoutBuf_, sheetBuf_, indexBuf_;
-  size_t sheetInBook_ = 0;  // bytes of the book block that hold the stylesheet  // layoutBuf_: layout and render
+  size_t sheetInBook_ = 0;  // bytes of the book block that hold the stylesheet
+  Page openPage_{};
+  size_t openMark_ = 0;
+  bool pageOpen_ = false;  // layoutBuf_: layout and render
   freeink::book::Arena bookArena_, layoutArena_, renderArena_, sheetArena_, indexArena_;
 
 #if !defined(ARDUINO)

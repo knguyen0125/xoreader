@@ -155,7 +155,11 @@ void showPage() {
   FrameTarget target{fb, 800, 480, 100, FrameFormat::X4Bw, FrameRotation::Portrait};
   const uint32_t t0 = millis();
   memset(fb, 0xFF, 48000);
-  const BookStatus st = reader->renderPageTo(chapter, page, target);
+  if (!reader->beginPage(chapter, page)) {
+    message("cannot open the page");
+    return;
+  }
+  const BookStatus st = reader->drawOpenPage(target);
   const uint32_t t1 = millis();
   if (pagesShown % 10 == 0) {
     display.displayBuffer(EInkDisplay::HALF_REFRESH);
@@ -166,18 +170,19 @@ void showPage() {
   const uint32_t t2 = millis();
   memset(fb, 0x00, 48000);
   target.format = FrameFormat::X4GrayLsb;
-  reader->renderPageTo(chapter, page, target);
+  reader->drawOpenPage(target);
   display.copyGrayscaleLsbBuffers(fb);
   memset(fb, 0x00, 48000);
   target.format = FrameFormat::X4GrayMsb;
-  reader->renderPageTo(chapter, page, target);
+  reader->drawOpenPage(target);
   display.copyGrayscaleMsbBuffers(fb);
   const uint32_t t3 = millis();
   display.displayGrayBuffer();
   const uint32_t t4 = millis();
   memset(fb, 0xFF, 48000);
   target.format = FrameFormat::X4Bw;
-  reader->renderPageTo(chapter, page, target);
+  reader->drawOpenPage(target);
+  reader->endPage();
   display.cleanupGrayscaleBuffers(fb);
   const uint32_t t5 = millis();
   ++pagesShown;
@@ -188,6 +193,7 @@ void showPage() {
                 static_cast<unsigned>(t1 - t0), static_cast<unsigned>(t2 - t1), static_cast<unsigned>(t3 - t2),
                 static_cast<unsigned>(t4 - t3), static_cast<unsigned>(t5 - t4), static_cast<unsigned>(t5 - t0));
   logHeap("after page");
+  logFonts();
 }
 
 bool step(int dir) {
@@ -284,7 +290,7 @@ void setup() {
   // block (87-89 KB peak); the book stylesheet is sized to the book (16-28 KB,
   // capped here); expat takes 15-17 KB of heap outside the blocks.
   budget.book = 32 * 1024;
-  budget.layout = 90 * 1024;
+  budget.layout = 100 * 1024;  // a PNG page needs about 98 KB (two inflaters)
   budget.render = 0;
   budget.sheet = 32 * 1024;
   budget.index = 8 * 1024;
@@ -296,7 +302,9 @@ void setup() {
 
   // Check that the blocks fit before they are allocated (an allocation
   // failure would stop the firmware).
-  const size_t need = budget.book + budget.layout + budget.sheet + budget.index + 18 * 1024;  // + expat
+  // The book stylesheet goes into the free part of the book block, so
+  // budget.sheet is only a cap, not a separate block.
+  const size_t need = budget.book + budget.layout + budget.index + 18 * 1024;  // + expat
   const size_t freeNow = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
   const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
   Serial.printf("[MEM] blocks need %u B (largest %u B); free %u B, largest free block %u B; %d B left after\n",
@@ -357,11 +365,33 @@ void setup() {
   logFonts();
   logHeap("all chapters");
 
-  chapter = 0;
-  page = 0;
-  if (reader->chapter(0).pages == 0) step(+1);
+  // Automatic page-turn benchmark: 8 text pages from the first chapter with
+  // body text, the image pages (PNG and JPEG) of chapter VIII, then the title
+  // page. The last one stays on screen.
   ready = true;
-  showPage();
+  struct Stop {
+    size_t chapter;
+    uint32_t page;
+  };
+  std::vector<Stop> stops;
+  for (size_t c = 0; c < reader->chapterCount() && stops.size() < 8; ++c) {
+    if (reader->chapter(c).href.find("chapter-1.") == std::string::npos && stops.empty()) continue;
+    for (uint32_t p = 0; p < reader->chapter(c).pages && stops.size() < 8; ++p) stops.push_back({c, p});
+  }
+  for (size_t c = 0; c < reader->chapterCount(); ++c) {
+    if (reader->chapter(c).href.find("chapter-8.") != std::string::npos) {
+      for (uint32_t p = 0; p < reader->chapter(c).pages; ++p) stops.push_back({c, p});
+    }
+  }
+  stops.push_back({0, 0});
+  Serial.printf("[BENCH] %u pages\n", static_cast<unsigned>(stops.size()));
+  for (const Stop& s : stops) {
+    chapter = s.chapter;
+    page = s.page;
+    showPage();
+    delay(300);
+  }
+  Serial.println("[BENCH] done");
 }
 
 void loop() {

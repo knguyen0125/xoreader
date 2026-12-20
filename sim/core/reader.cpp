@@ -395,16 +395,51 @@ bool Reader::forEachPage(size_t chapterIndex, const std::function<bool(const Pag
 }
 
 BookStatus Reader::renderPageTo(size_t chapterIndex, uint32_t pageIndex, const FrameTarget& target) {
-  Page page{};
-  size_t mark = 0;
-  if (!openPage(chapterIndex, pageIndex, &page, &mark)) return BookStatus::NotFound;
-#if XO_ENGINE
-  const BookStatus status = PageRenderer::render(page, fonts_, *src_, book_.zip(), renderArena_, target, params_.fine);
-#else
-  const BookStatus status = PageRenderer::render(page, fonts_, *src_, book_.zip(), renderArena_, target);
-#endif
-  renderArena_.release(mark);
+  if (!beginPage(chapterIndex, pageIndex)) return BookStatus::NotFound;
+  const BookStatus status = drawOpenPage(target);
+  endPage();
   return status;
+}
+
+bool Reader::beginPage(size_t chapterIndex, uint32_t pageIndex) {
+  if (pageOpen_) endPage();
+  if (!openPage(chapterIndex, pageIndex, &openPage_, &openMark_)) return false;
+  pageOpen_ = true;
+#if XO_ENGINE
+  bool images = false;
+  for (uint16_t i = 0; i < openPage_.imageCount; ++i) {
+    const char* href = openPage_.images[i].href;
+    if (href != nullptr && strncmp(href, "#xo:", 4) != 0) images = true;
+  }
+  if (!images && family_ != nullptr) {
+    // The rest of the work block holds this page's glyph bitmaps.
+    const size_t freeBytes = layoutBuf_.size() - renderArena_.mark();
+    const size_t cap = freeBytes > 64 * 1024 ? 64 * 1024 : freeBytes;
+    if (cap > 8 * 1024) {
+      auto* store = static_cast<uint8_t*>(renderArena_.alloc(cap - 64, alignof(max_align_t)));
+      family_->beginPageGlyphs(store, store != nullptr ? cap - 64 : 0);
+    }
+  }
+#endif
+  return true;
+}
+
+BookStatus Reader::drawOpenPage(const FrameTarget& target) {
+  if (!pageOpen_) return BookStatus::NotFound;
+#if XO_ENGINE
+  return PageRenderer::render(openPage_, fonts_, *src_, book_.zip(), renderArena_, target, params_.fine);
+#else
+  return PageRenderer::render(openPage_, fonts_, *src_, book_.zip(), renderArena_, target);
+#endif
+}
+
+void Reader::endPage() {
+  if (!pageOpen_) return;
+#if XO_ENGINE
+  if (family_ != nullptr) family_->endPageGlyphs();
+#endif
+  renderArena_.release(openMark_);
+  pageOpen_ = false;
 }
 
 #if !defined(ARDUINO)
