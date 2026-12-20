@@ -153,9 +153,10 @@ const xo::ChapterInfo& ensureLaidOut(size_t c, const char* why) {
   const bool cached = reader->chapterReady(c);
   const uint32_t t0 = millis();
   const xo::ChapterInfo& info = reader->layoutChapter(c);
-  Serial.printf("[LAYOUT] ch %u %s (%s): %u pages, %u ms, %s, layout block peak %u B, min heap %u\n",
+  Serial.printf("[LAYOUT] ch %u %s (%s): %u pages, %u ms (unzip %u ms), %s, layout block peak %u B, min heap %u\n",
                 static_cast<unsigned>(c), info.href.c_str(), why, static_cast<unsigned>(info.pages),
-                static_cast<unsigned>(millis() - t0), cached ? "from cache" : "laid out",
+                static_cast<unsigned>(millis() - t0), static_cast<unsigned>(info.extractMs),
+                cached ? "from cache" : "laid out",
                 static_cast<unsigned>(info.layoutHighWater),
                 static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)));
   return info;
@@ -301,16 +302,19 @@ void showPage(uint32_t pressedAt = 0) {
   memset(fb, 0xFF, 48000);
   target.format = FrameFormat::X4Bw;
   reader->drawOpenPage(target);
+  const size_t storeUsed = reader->pageStoreUsed(), storeCap = reader->pageStoreCap();
+  const bool listOk = reader->drawListComplete();
   reader->endPage();
   display.cleanupGrayscaleBuffers(fb);
   const uint32_t t5 = millis();
   ++pagesShown;
   Serial.printf("[PAGE] ch %u p %u/%u status %s: render bw %u ms, bw refresh %u ms, gray planes %u ms, "
-                "gray refresh %u ms, restore %u ms, total %u ms\n",
+                "gray refresh %u ms, restore %u ms, total %u ms; glyph store %u/%u B, draw list %s\n",
                 static_cast<unsigned>(chapter), static_cast<unsigned>(page + 1),
                 static_cast<unsigned>(reader->chapter(chapter).pages), freeink::book::bookStatusName(st),
                 static_cast<unsigned>(t1 - t0), static_cast<unsigned>(t2 - t1), static_cast<unsigned>(t3 - t2),
-                static_cast<unsigned>(t4 - t3), static_cast<unsigned>(t5 - t4), static_cast<unsigned>(t5 - t0));
+                static_cast<unsigned>(t4 - t3), static_cast<unsigned>(t5 - t4), static_cast<unsigned>(t5 - t0),
+                static_cast<unsigned>(storeUsed), static_cast<unsigned>(storeCap), listOk ? "used" : "NOT used");
   if (pressedAt != 0) {
     Serial.printf("[TURN] %s page: press to refresh start %u ms, press to page done %u ms "
                   "(open+draw %u, bw refresh %u, gray passes %u, gray refresh %u, restore %u)\n",
@@ -471,11 +475,13 @@ void setup() {
   // Memory blocks for the X4. The host uses 256/192/128/128/64 KB; these
   // are the first guess, and the log shows each block's peak.
   xo::ArenaBudget budget;
-  // Host estimates (xo-render --x4-limit): layout and render share one
-  // block (87-89 KB peak); the book stylesheet is sized to the book (16-28 KB,
-  // capped here); expat takes 15-17 KB of heap outside the blocks.
+  // Host estimates (xo-render --x4-limit, --work): layout and render share
+  // one block. Chapters and images are extracted to the cache first (no
+  // inflate state while a chapter is laid out or an image decoded), so 64 KB
+  // gives the same pages as 100 KB on the corpus. The book stylesheet is
+  // sized to the book (16-28 KB, capped here); expat takes 10-14 KB of heap.
   budget.book = 32 * 1024;
-  budget.layout = 100 * 1024;  // a PNG page needs about 98 KB (two inflaters)
+  budget.layout = 64 * 1024;  // layout peak 40-60 KB; PNG decode about 55 KB
   budget.render = 0;
   budget.sheet = 32 * 1024;
   budget.index = 8 * 1024;
@@ -549,6 +555,15 @@ void setup() {
     if (reader->chapter(c).href.find("chapter-1.") == std::string::npos && stops.empty()) continue;
     ensureLaidOut(c, "benchmark");
     for (uint32_t p = 0; p < reader->chapter(c).pages && stops.size() < 8; ++p) stops.push_back({c, p});
+  }
+  // Chapters 5-7 (lists, tables, small caps: the largest glyph sets).
+  for (size_t c = 0; c < reader->chapterCount(); ++c) {
+    const std::string& h = reader->chapter(c).href;
+    if (h.find("chapter-5.") != std::string::npos || h.find("chapter-6.") != std::string::npos ||
+        h.find("chapter-7.") != std::string::npos) {
+      ensureLaidOut(c, "benchmark");
+      for (uint32_t p = 0; p < reader->chapter(c).pages; ++p) stops.push_back({c, p});
+    }
   }
   for (size_t c = 0; c < reader->chapterCount(); ++c) {
     if (reader->chapter(c).href.find("chapter-8.") != std::string::npos) {
