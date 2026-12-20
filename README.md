@@ -2,7 +2,7 @@
 
 XOReader is a custom firmware for Xteink-class e-readers. It focuses on typography and on the pleasure of reading.
 
-Status: research and design, with a FreeInk-only simulator as the baseline. See [baseline/README.md](baseline/README.md).
+Status: proof of concept in the simulator. The FreeInk-only baseline is in [baseline/README.md](baseline/README.md). The POC (extended FreeInkBook, settings as CSS, `.cpfont` fonts with real small caps) is in [poc/README.md](poc/README.md): 22 of 22 Standard Ebooks checks pass, against 8 for the baseline.
 
 ## Simulator
 
@@ -10,14 +10,15 @@ The simulator runs the FreeInk SDK's book engine (FreeInkBook) and font code (Fr
 
 | Tool | Use |
 |---|---|
-| `build/bin/xo-render` | Lays out an EPUB and writes the pages as PNG files, with a JSON report |
-| `build/bin/xo-sim` | A 480 × 800 SDL2 window: arrow keys turn pages and chapters, `M` changes the render mode, `S` saves the page |
-| `build/bin/se-probe` | Checks how the engine applies Standard Ebooks CSS |
+| `build/<variant>/bin/xo-render` | Lays out an EPUB and writes the pages as PNG files, with a JSON report |
+| `build/<variant>/bin/xo-sim` | A 480 × 800 SDL2 window: arrow keys turn pages and chapters, `M` changes the render mode, `S` saves the page |
+| `build/<variant>/bin/se-probe` | Checks how the engine applies Standard Ebooks CSS |
 
 ```sh
 git submodule update --init
-scripts/build.sh                 # needs a C++17 compiler; xo-sim needs SDL2 (brew install sdl2)
-scripts/run-sim.sh book.epub
+scripts/build.sh                 # XOReader engine; VARIANT=baseline for the SDK engine. Needs C++17; xo-sim needs SDL2
+scripts/build-cpfonts.sh         # .cpfont fonts (needs the crosspoint-reader font pipeline)
+scripts/run-sim.sh --cpfont out/fonts/ND_Bitter_M_SC book.epub
 scripts/render-corpus.sh         # baseline over a folder of EPUBs
 ```
 
