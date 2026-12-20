@@ -84,8 +84,39 @@ Notes:
 | Small caps are stored as U+E800 characters in the page text | Search and copy of small-caps text give private-use characters | Keep the source text beside the glyphs (ADR 0001's glyph tokens) |
 | Font sizes are fixed | 28 px uses the 29 px file | More built sizes, or the nearest size for the body |
 | No top margin at the top of a page | SE's space above chapter titles is lost when a title opens a page | A chapter-start rule, as Kobalt has |
+| Whole-pixel advances and kerning | Uneven letter and word spacing at small sizes (see "Open issue") | Fractional pen position (1/16 px) in layout and render |
 | `~` sees 3 earlier siblings | Rare selectors can miss | Enough for SE; raise if a corpus needs it |
 | `BookCatalog` no longer stores the stylesheet | Callers build it at book open | Store the compound array too |
+
+## Open issue: uneven spacing at small sizes
+
+At `--size 14` (14 px), the letters and the word spaces are uneven. Some words run together, and some words have gaps in them ("Delt aword", "sce ne").
+
+![Line at 14 px with the .cpfont family, enlarged 4 times](images/size14-spacing.png)
+
+Cause:
+
+* Layout and render use whole-pixel advances and whole-pixel kerning. The `Font` interface of FreeInkFont returns `int16_t` pixels.
+* The `.cpfont` file stores advances in 1/16 px (12.4) and kerning in 1/16 px (4.4). `CpFont` rounds each value to a whole pixel.
+* Each glyph adds a rounding error of up to 0.5 px, and each kerning pair adds another. At 15 px glyphs, this error is a large part of a letter gap. At 28 px, the same error is not visible.
+* The word space at the 15 px file is 2.8 px, so one rounding error can almost remove it.
+* The 14 px request uses the nearest file, 7 pt (15 px). The text is 7 % larger than asked, but layout and render use the same metrics, so this does not cause the spacing problem.
+
+Proposed fix (not done):
+
+1. Add an optional fractional-metrics interface to the vendored engine: advance and kerning in 1/16 px.
+2. Implement the interface in `CpFont` with the values from the file, with no rounding.
+3. In `ChapterLayout::measureRange`, add the fractional values and round once for each word.
+4. In `PageRenderer::renderText`, keep the pen position in 1/16 px, and round only the position of each glyph.
+5. Keep the SDK `Font` interface unchanged. TTF fonts keep the current path.
+
+Open questions:
+
+| Question | Note |
+|---|---|
+| Is `--size` in px or in pt? | Now px. The `.cpfont` files are named in pt at 150 DPI, and CrossPoint settings use pt. A 14 pt setting is 29 px. |
+| Is aa4 the only render mode to tune? | aa4 is the default in `xo-render` and `xo-sim` now. `render-corpus.sh` still renders all three modes for the sample book. |
+| Must the fix also cover TTF fonts? | It needs a change to FreeInkFont in the SDK, or a vendored copy of it. |
 
 ## Limits
 
@@ -98,10 +129,11 @@ Notes:
 ## Next steps
 
 1. **X4 bring-up spike**: the same engine on the device, to measure heap, layout time and page-turn time. This is the largest open risk.
-2. Speed up the `.cpfont` reader (a size cache and an advance table).
-3. Reduce the book stylesheet reservation.
-4. Paragraph classification, then forced settings.
-5. ADR 0001 glyph tokens, to replace the Private Use small caps.
+2. Fractional advances and kerning for small sizes.
+3. Speed up the `.cpfont` reader (a size cache and an advance table).
+4. Reduce the book stylesheet reservation.
+5. Paragraph classification, then forced settings.
+6. ADR 0001 glyph tokens, to replace the Private Use small caps.
 
 ## Reproduce
 
