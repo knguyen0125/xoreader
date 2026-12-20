@@ -1,16 +1,24 @@
 #!/bin/sh
-# Builds the XOReader simulator on the host: FreeInkBook and FreeInkFont from
+# Builds the XOReader simulator on the host: the book engine, FreeInkFont from
 # the freeink-sdk submodule, the simulator core, xo-render, xo-sim (needs
 # SDL2) and the SE probe. Same compiler style as the FreeInk host tests.
 #
-#   scripts/build.sh            # FREEINK_BOOK_SMALL=1, the X4 profile
-#   PROFILE=standard scripts/build.sh
+#   scripts/build.sh                    # VARIANT=xo: XOReader's engine (engine/FreeInkBook)
+#   VARIANT=baseline scripts/build.sh   # the SDK's FreeInkBook, unchanged
+#   PROFILE=standard scripts/build.sh   # default PROFILE=small, the X4 profile
+#
+# Output: build/<variant>/bin
 set -e
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 SDK="$ROOT/freeink-sdk/libs"
-BOOK="$SDK/book/FreeInkBook"
 FONT="$SDK/font/FreeInkFont"
-BUILD="$ROOT/build"
+VARIANT="${VARIANT:-xo}"
+case "$VARIANT" in
+  xo) BOOK="$ROOT/engine/FreeInkBook" ;;
+  baseline) BOOK="$SDK/book/FreeInkBook" ;;
+  *) echo "VARIANT must be xo or baseline" >&2; exit 1 ;;
+esac
+BUILD="$ROOT/build/$VARIANT"
 mkdir -p "$BUILD/obj" "$BUILD/bin"
 
 if [ ! -f "$BOOK/src/FreeInkBook.cpp" ]; then
@@ -55,7 +63,7 @@ C_OBJS="$BUILD/obj/miniz_impl.o $BUILD/obj/expat_xmlparse.o $BUILD/obj/expat_xml
   $BUILD/obj/unibreak_impl.o $BUILD/obj/pngle_impl.o $BUILD/obj/tjpgd_impl.o"
 
 c++ $CXX_FLAGS -Werror "$ROOT/sim/headless/xo_render.cpp" $OBJS $C_OBJS -o "$BUILD/bin/xo-render"
-echo "built $BUILD/bin/xo-render (profile ${PROFILE:-small})"
+echo "built $BUILD/bin/xo-render (variant $VARIANT, profile ${PROFILE:-small})"
 
 if [ -f "$ROOT/tests/se-probe/se_probe.cpp" ]; then
   c++ $CXX_FLAGS -Werror "$ROOT/tests/se-probe/se_probe.cpp" $OBJS $C_OBJS -o "$BUILD/bin/se-probe"

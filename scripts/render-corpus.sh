@@ -9,9 +9,10 @@
 set -e
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 CORPUS="${1:-$HOME/books/dist}"
-OUT="$ROOT/out/corpus"
-BIN="$ROOT/build/bin/xo-render"
-[ -x "$BIN" ] || "$ROOT/scripts/build.sh"
+OUT="$ROOT/out/corpus-${VARIANT:-xo}"
+VARIANT="${VARIANT:-xo}"
+BIN="$ROOT/build/$VARIANT/bin/xo-render"
+[ -x "$BIN" ] || VARIANT="$VARIANT" "$ROOT/scripts/build.sh"
 rm -rf "$OUT"
 mkdir -p "$OUT"
 

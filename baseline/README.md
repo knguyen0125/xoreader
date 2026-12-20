@@ -85,9 +85,9 @@ Note: the computer is much faster than the X4's 160 MHz ESP32-C3. The times show
 
 ```sh
 git submodule update --init
-scripts/build.sh                                     # build/bin: xo-render, xo-sim, se-probe
+VARIANT=baseline scripts/build.sh                    # build/baseline/bin: xo-render, xo-sim, se-probe
 python3 tests/se-probe/make_probe_epub.py build/se-probe.epub
-build/bin/se-probe build/se-probe.epub               # writes out/se-probe/results.md
-scripts/render-corpus.sh                             # writes out/corpus/summary.md
-scripts/run-sim.sh book.epub                         # opens the window
+build/baseline/bin/se-probe build/se-probe.epub      # writes out/se-probe/results.md
+VARIANT=baseline scripts/render-corpus.sh            # writes out/corpus-baseline/summary.md
+VARIANT=baseline scripts/run-sim.sh book.epub        # opens the window
 ```
