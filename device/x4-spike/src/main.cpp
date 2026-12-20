@@ -150,15 +150,28 @@ void message(const char* text) {
 // Draws one page in 4 gray levels, as CrossPoint draws a reader page: the
 // black-and-white pass, then the LSB and MSB gray planes, then the B/W page
 // again to restore the controller's baseline.
-void showPage() {
+bool step(int dir);
+
+// The page opened ahead of time while the device waited (prepareNext()).
+bool prepared = false;
+size_t prepChapter = 0;
+uint32_t prepPage = 0;
+
+void showPage(uint32_t pressedAt = 0) {
   uint8_t* fb = display.getFrameBuffer();
   FrameTarget target{fb, 800, 480, 100, FrameFormat::X4Bw, FrameRotation::Portrait};
   const uint32_t t0 = millis();
   memset(fb, 0xFF, 48000);
-  if (!reader->beginPage(chapter, page)) {
-    message("cannot open the page");
-    return;
+  const bool wasPrepared = prepared && prepChapter == chapter && prepPage == page;
+  if (!wasPrepared) {
+    if (prepared) reader->endPage();
+    if (!reader->beginPage(chapter, page)) {
+      prepared = false;
+      message("cannot open the page");
+      return;
+    }
   }
+  prepared = false;
   const BookStatus st = reader->drawOpenPage(target);
   const uint32_t t1 = millis();
   if (pagesShown % 10 == 0) {
@@ -192,8 +205,46 @@ void showPage() {
                 static_cast<unsigned>(reader->chapter(chapter).pages), freeink::book::bookStatusName(st),
                 static_cast<unsigned>(t1 - t0), static_cast<unsigned>(t2 - t1), static_cast<unsigned>(t3 - t2),
                 static_cast<unsigned>(t4 - t3), static_cast<unsigned>(t5 - t4), static_cast<unsigned>(t5 - t0));
+  if (pressedAt != 0) {
+    Serial.printf("[TURN] %s page: press to refresh start %u ms, press to page done %u ms\n",
+                  wasPrepared ? "prepared" : "cold", static_cast<unsigned>(t1 - pressedAt),
+                  static_cast<unsigned>(t5 - pressedAt));
+  }
   logHeap("after page");
-  logFonts();
+}
+
+// Position after one step, without moving there.
+bool peek(int dir, size_t* c, uint32_t* p) {
+  const size_t saveC = chapter;
+  const uint32_t saveP = page;
+  const bool ok = step(dir);
+  *c = chapter;
+  *p = page;
+  chapter = saveC;
+  page = saveP;
+  return ok;
+}
+
+// While the device waits: open the next page, read its glyphs and image
+// levels, so a press can start the refresh at once.
+void prepareNext() {
+  size_t c = 0;
+  uint32_t p = 0;
+  if (!peek(+1, &c, &p)) return;
+  const uint32_t t0 = millis();
+  if (reader->beginPage(c, p)) {
+    prepared = true;
+    prepChapter = c;
+    prepPage = p;
+    Serial.printf("[PREP] ch %u p %u ready in %u ms\n", static_cast<unsigned>(c), static_cast<unsigned>(p + 1),
+                  static_cast<unsigned>(millis() - t0));
+  }
+}
+
+void dropQueuedPresses() {
+  uint8_t ignored = 0;
+  while (input.popPress(ignored)) {
+  }
 }
 
 bool step(int dir) {
@@ -394,7 +445,25 @@ void setup() {
     showPage();
     delay(300);
   }
+  // Prepared turns: 5 simulated presses from chapter-1, each after the
+  // next page was prepared, as when a reader waits on a page.
+  for (size_t c = 0; c < reader->chapterCount(); ++c) {
+    if (reader->chapter(c).href.find("chapter-1.") != std::string::npos) {
+      chapter = c;
+      page = 0;
+    }
+  }
+  showPage();
+  for (int i = 0; i < 5; ++i) {
+    prepareNext();
+    delay(500);
+    const uint32_t pressedAt = millis();
+    if (!step(+1)) break;
+    showPage(pressedAt);
+  }
   Serial.println("[BENCH] done");
+  dropQueuedPresses();
+  prepareNext();
 }
 
 void loop() {
@@ -402,23 +471,25 @@ void loop() {
     delay(50);
     return;
   }
-  // All queued presses count: three quick presses turn three pages.
-  int turns = 0;
+  // One press, one turn. Presses that arrive while a page draws are
+  // dropped, so an impatient second press does not skip a page.
   uint8_t button = 0;
-  while (input.popPress(button)) {
-    if (button == InputManager::BTN_DOWN || button == InputManager::BTN_RIGHT) ++turns;
-    if (button == InputManager::BTN_UP || button == InputManager::BTN_LEFT) --turns;
-    if (button == InputManager::BTN_CONFIRM) {
-      logHeap("on request");
-      logFonts();
-    }
+  if (!input.popPress(button)) {
+    delay(10);
+    return;
   }
-  bool moved = false;
-  for (; turns > 0; --turns) moved = step(+1) || moved;
-  for (; turns < 0; ++turns) moved = step(-1) || moved;
-  if (moved) {
+  const uint32_t pressedAt = millis();
+  int dir = 0;
+  if (button == InputManager::BTN_DOWN || button == InputManager::BTN_RIGHT) dir = +1;
+  if (button == InputManager::BTN_UP || button == InputManager::BTN_LEFT) dir = -1;
+  if (button == InputManager::BTN_CONFIRM) {
+    logHeap("on request");
+    logFonts();
+  }
+  if (dir != 0 && step(dir)) {
     Serial.printf("[INPUT] turn to ch %u p %u\n", static_cast<unsigned>(chapter), static_cast<unsigned>(page + 1));
-    showPage();
+    showPage(pressedAt);
+    dropQueuedPresses();
+    prepareNext();
   }
-  delay(10);
 }
