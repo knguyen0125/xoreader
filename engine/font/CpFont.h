@@ -5,7 +5,13 @@
 // A family is a set of files of one font at several sizes (one file per
 // size, four styles in each file). A request for sizePx uses the file with
 // the nearest pixel size (file point size at 150 DPI); the glyphs are not
-// scaled. For the POC the files are loaded whole into memory.
+// scaled.
+//
+// Memory: the files stay on their storage (SD card on the device). Each
+// style that layout uses keeps its character ranges and kerning classes in
+// RAM (about 7 KB at 14 pt). Glyph records, kerning values and bitmaps are
+// read on demand through small fixed caches. memoryBytes() reports what is
+// allocated.
 #pragma once
 
 #include <Font.h>
@@ -18,36 +24,111 @@
 
 namespace xo {
 
+// Random access to one font file.
+class FontFileSource {
+ public:
+  virtual ~FontFileSource() = default;
+  virtual int32_t readAt(uint32_t offset, void* dst, uint32_t len) = 0;
+  virtual uint32_t size() const = 0;
+};
+
 class CpFamily {
  public:
   CpFamily();
   ~CpFamily();
 
-  // Loads every *.cpfont file in `dir`. False when none loads.
+  // Adds one size file; the name gives its point size ("ND_Bitter_M_SC_14.cpfont").
+  bool addFile(const std::string& name, std::unique_ptr<FontFileSource> file);
+  // Host helper: adds every *.cpfont file in `dir`, then finish().
   bool loadDir(const std::string& dir, std::string* error);
+  // Call after the last addFile. False when no file loaded.
+  bool finish(std::string* error);
+
   // The face for a style: 0 regular, 1 bold, 2 italic, 3 bold italic.
   freeink::font::RasterFont* face(uint8_t style);
   // True when every file carries the small-caps block (header flag 0x0002).
   bool hasSmallCapsBlock() const { return smallCaps_; }
   std::string describe() const;  // e.g. "12 sizes, 6-27 pt"
-  // True when a file was built for exactly this pixel size.
+  uint32_t fingerprint() const { return fingerprint_; }
   bool hasSizePx(uint16_t sizePx) const;
   // Advances and kerning in 1/16 px, unrounded, for layout and render.
   freeink::book::FineMetrics* fine();
-  uint32_t fingerprint() const { return fingerprint_; }
+
+  // Bytes allocated for tables and caches (not counting the files).
+  size_t memoryBytes() const;
+  struct Stats {
+    uint32_t glyphHits, glyphMisses, kernHits, kernMisses, bitmapHits, bitmapMisses, reads;
+  };
+  const Stats& stats() const { return stats_; }
 
   struct Style;
   struct SizeFile;
   const SizeFile* pick(uint16_t sizePx) const;
 
+  // Used by the faces.
+  const uint8_t* glyphRecord(const SizeFile& f, uint8_t style, uint32_t cp);
+  int8_t kern(const SizeFile& f, uint8_t style, uint32_t left, uint32_t right);
+  const uint8_t* bitmap(const SizeFile& f, uint8_t style, const uint8_t* record);
+  uint32_t ligature(const SizeFile& f, uint8_t style, uint32_t left, uint32_t right);
+  uint8_t resolveStyle(const SizeFile& f, uint8_t style) const;
+  uint8_t kernClass(const SizeFile& f, const Style& s, bool left, uint32_t cp);
+  Style* styleTables(const SizeFile& f, uint8_t style);
+
  private:
   class Face;
   class Fine;
+  bool read(const SizeFile& f, uint32_t offset, void* dst, uint32_t len);
+
   std::vector<std::unique_ptr<SizeFile>> files_;
   std::vector<std::unique_ptr<Face>> faces_;
   std::unique_ptr<Fine> fine_;
   bool smallCaps_ = true;
   uint32_t fingerprint_ = 2166136261u;
+
+  // Glyph record cache: two-way set-associative; key = file, style, codepoint.
+  static constexpr uint32_t kGlyphCacheSlots = 512;
+  struct GlyphSlot {
+    uint32_t key;
+    uint32_t cp;
+    uint8_t record[16];
+    bool present;
+    bool recent;  // the more recently used way of its set
+  };
+  std::vector<GlyphSlot> glyphCache_;
+
+  // Kerning cache: two-way set-associative; key = file, style, class pair.
+  static constexpr uint32_t kKernCacheSlots = 1024;
+  struct KernSlot {
+    uint32_t key;
+    int8_t value;
+    bool recent;
+  };
+  std::vector<KernSlot> kernCache_;
+  // Kerning classes of codepoints outside the dense range (quotes, dashes,
+  // small caps): two-way; key = file, style, side, codepoint.
+  static constexpr uint32_t kClassCacheSlots = 512;
+  struct ClassSlot {
+    uint32_t key;
+    uint32_t cp;
+    uint8_t cls;
+    bool recent;
+  };
+  std::vector<ClassSlot> classCache_;
+
+  // Bitmap cache: a ring of packed 2-bit bitmaps with a direct-mapped index.
+  static constexpr uint32_t kBitmapBytes = 12 * 1024;
+  static constexpr uint32_t kBitmapIndexSlots = 256;
+  struct BitmapSlot {
+    uint32_t key;    // file, style, data offset
+    uint32_t start;  // absolute ring position (wraps past kBitmapBytes)
+    uint16_t len;
+  };
+  std::vector<uint8_t> bitmapRing_;
+  std::vector<BitmapSlot> bitmapIndex_;
+  uint32_t ringHead_ = 0;  // absolute position; ring index = head % size
+  std::vector<uint8_t> bitmapScratch_;
+
+  Stats stats_{};
 };
 
 }  // namespace xo

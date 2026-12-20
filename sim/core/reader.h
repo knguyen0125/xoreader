@@ -100,6 +100,9 @@ class Reader {
   const ArenaBudget& budget() const { return budget_; }
   const Options& options() const { return options_; }
   const std::string& fontDescription() const { return fontDescription_; }
+#if XO_ENGINE
+  const CpFamily* cpfont() const { return cpfont_.get(); }
+#endif
   // Width of UTF-8 text at a size and style, with kerning, in pixels.
   int measure(const std::string& text, uint16_t sizePx, uint8_t styleFlags);
   const freeink::book::LayoutParams& params() const { return params_; }

@@ -1,14 +1,43 @@
 #include "CpFont.h"
 
-#include <dirent.h>
-
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+
+#if !defined(ARDUINO)
+#include <dirent.h>
+#endif
 
 namespace xo {
 
 namespace {
+
+// A two-way set: returns the way that holds `match`, or the way to replace
+// (the less recently used one) with *hit = false.
+template <typename Slot, typename Match>
+Slot& wayOf(std::vector<Slot>& cache, uint32_t hash, Match match, bool* hit) {
+  const size_t set = (hash % (cache.size() / 2)) * 2;
+  Slot& a = cache[set];
+  Slot& b = cache[set + 1];
+  if (match(a)) {
+    *hit = true;
+    a.recent = true;
+    b.recent = false;
+    return a;
+  }
+  if (match(b)) {
+    *hit = true;
+    b.recent = true;
+    a.recent = false;
+    return b;
+  }
+  *hit = false;
+  Slot& victim = a.recent ? b : a;
+  (a.recent ? a : b).recent = false;
+  victim.recent = true;
+  return victim;
+}
 
 uint16_t rd16(const uint8_t* p) { return static_cast<uint16_t>(p[0] | p[1] << 8); }
 int16_t rds16(const uint8_t* p) { return static_cast<int16_t>(rd16(p)); }
@@ -18,74 +47,243 @@ uint32_t rd32(const uint8_t* p) { return p[0] | p[1] << 8 | p[2] << 16 | static_
 // simulator's 4-level quantization (thresholds 3, 6, 10 on 4-bit coverage).
 constexpr uint8_t kCoverage[4] = {0, 80, 144, 255};
 
+uint32_t mix(uint32_t h) {
+  h ^= h >> 16;
+  h *= 0x7feb352du;
+  h ^= h >> 15;
+  return h;
+}
+
 }  // namespace
 
+// One style of one size file. The header fields are always present; the
+// tables are loaded the first time layout or render uses the style.
 struct CpFamily::Style {
   bool present = false;
-  const uint8_t* intervals = nullptr;  // 12 B: start, end, first glyph index
+  bool loaded = false;
   uint32_t intervalCount = 0;
-  const uint8_t* glyphs = nullptr;  // 16 B: w, h, advX(12.4), left, top, len, pad, offset
   uint32_t glyphCount = 0;
   uint8_t advanceY = 0;
   int16_t ascender = 0;
   int16_t descender = 0;
-  const uint8_t* kernLeft = nullptr;  // 3 B: cp u16, class u8
   uint16_t kernLeftCount = 0;
-  const uint8_t* kernRight = nullptr;
   uint16_t kernRightCount = 0;
   uint8_t leftClasses = 0;
   uint8_t rightClasses = 0;
-  const int8_t* kernMatrix = nullptr;
-  const uint8_t* ligatures = nullptr;  // 8 B: (cp1 << 16 | cp2), ligature cp
   uint8_t ligatureCount = 0;
-  const uint8_t* bitmaps = nullptr;
+  // File offsets.
+  uint32_t intervalsAt = 0, glyphsAt = 0, kernLeftAt = 0, kernRightAt = 0, matrixAt = 0, ligaturesAt = 0,
+           bitmapsAt = 0;
+  // In RAM once loaded.
+  std::vector<uint8_t> intervals;  // 12 B: start, end, first glyph index
+  // Kerning classes: a dense table for codepoints below kDense (Latin and
+  // Vietnamese base letters); others are looked up in the file.
+  static constexpr uint32_t kDense = 0x250;
+  std::vector<uint8_t> leftDense;
+  std::vector<uint8_t> rightDense;
+  std::vector<uint8_t> ligatures;  // 8 B: (cp1 << 16 | cp2), ligature cp
 
-  const uint8_t* glyph(uint32_t cp) const {
+  int32_t glyphIndex(uint32_t cp) const {
     uint32_t lo = 0, hi = intervalCount;
     while (lo < hi) {
       const uint32_t mid = (lo + hi) / 2;
-      const uint8_t* iv = intervals + mid * 12;
+      const uint8_t* iv = intervals.data() + mid * 12;
       if (cp < rd32(iv)) {
         hi = mid;
       } else if (cp > rd32(iv + 4)) {
         lo = mid + 1;
       } else {
         const uint32_t index = rd32(iv + 8) + (cp - rd32(iv));
-        return index < glyphCount ? glyphs + index * 16 : nullptr;
+        return index < glyphCount ? static_cast<int32_t>(index) : -1;
       }
     }
-    return nullptr;
+    return -1;
   }
 
-  static uint8_t classOf(const uint8_t* table, uint16_t count, uint32_t cp) {
-    if (cp > 0xFFFF) return 0;
-    uint32_t lo = 0, hi = count;
-    while (lo < hi) {
-      const uint32_t mid = (lo + hi) / 2;
-      const uint16_t c = rd16(table + mid * 3);
-      if (c < cp) lo = mid + 1;
-      else if (c > cp) hi = mid;
-      else return table[mid * 3 + 2];
-    }
-    return 0;
-  }
 
-  int8_t kern(uint32_t left, uint32_t right) const {
-    if (kernMatrix == nullptr) return 0;
-    const uint8_t l = classOf(kernLeft, kernLeftCount, left);
-    const uint8_t r = classOf(kernRight, kernRightCount, right);
-    if (l == 0 || r == 0) return 0;
-    return kernMatrix[(l - 1) * rightClasses + (r - 1)];
-  }
 };
 
 struct CpFamily::SizeFile {
-  std::vector<uint8_t> data;
+  std::unique_ptr<FontFileSource> file;
+  uint8_t id = 0;
   int pt = 0;
   int px = 0;  // pt at 150 DPI
   uint16_t flags = 0;
   Style styles[4];
 };
+
+bool CpFamily::read(const SizeFile& f, uint32_t offset, void* dst, uint32_t len) {
+  ++stats_.reads;
+  return f.file->readAt(offset, dst, len) == static_cast<int32_t>(len);
+}
+
+uint8_t CpFamily::resolveStyle(const SizeFile& f, uint8_t style) const {
+  style &= 3;
+  if (f.styles[style].present) return style;
+  if ((style & 2) && f.styles[2].present) return 2;
+  if ((style & 1) && f.styles[1].present) return 1;
+  return 0;
+}
+
+CpFamily::Style* CpFamily::styleTables(const SizeFile& f, uint8_t style) {
+  Style& s = const_cast<SizeFile&>(f).styles[resolveStyle(f, style)];
+  if (!s.present) return nullptr;
+  if (s.loaded) return &s;
+  s.loaded = true;
+  s.intervals.resize(s.intervalCount * 12);
+  s.ligatures.resize(s.ligatureCount * 8);
+  bool ok = read(f, s.intervalsAt, s.intervals.data(), static_cast<uint32_t>(s.intervals.size())) &&
+            (s.ligatures.empty() ||
+             read(f, s.ligaturesAt, s.ligatures.data(), static_cast<uint32_t>(s.ligatures.size())));
+  // Dense class tables: read each class table in chunks, keep the low codepoints.
+  s.leftDense.assign(Style::kDense, 0);
+  s.rightDense.assign(Style::kDense, 0);
+  uint8_t chunk[3 * 64];
+  for (int side = 0; side < 2 && ok; ++side) {
+    const uint32_t at = side == 0 ? s.kernLeftAt : s.kernRightAt;
+    const uint32_t count = side == 0 ? s.kernLeftCount : s.kernRightCount;
+    std::vector<uint8_t>& dense = side == 0 ? s.leftDense : s.rightDense;
+    for (uint32_t i = 0; i < count && ok; i += 64) {
+      const uint32_t n = count - i < 64 ? count - i : 64;
+      ok = read(f, at + i * 3, chunk, n * 3);
+      bool past = false;
+      for (uint32_t k = 0; k < n && ok; ++k) {
+        const uint16_t cp = rd16(chunk + k * 3);
+        if (cp >= Style::kDense) {
+          past = true;
+          break;
+        }
+        dense[cp] = chunk[k * 3 + 2];
+      }
+      if (past) break;  // the table is sorted
+    }
+  }
+  if (!ok) {
+    s.intervalCount = 0;
+    s.kernLeftCount = s.kernRightCount = 0;
+    s.leftClasses = s.rightClasses = 0;
+    s.ligatureCount = 0;
+  }
+  return &s;
+}
+
+const uint8_t* CpFamily::glyphRecord(const SizeFile& f, uint8_t style, uint32_t cp) {
+  const uint8_t id = resolveStyle(f, style);
+  const uint32_t key = static_cast<uint32_t>(f.id) << 26 | static_cast<uint32_t>(id) << 24 | (cp & 0xFFFFFF);
+  bool hit = false;
+  GlyphSlot& slot = wayOf(glyphCache_, mix(key ^ cp * 0x9E3779B1u), [&](const GlyphSlot& s) {
+    return s.key == key && s.cp == cp;
+  }, &hit);
+  if (hit) {
+    ++stats_.glyphHits;
+    return slot.present ? slot.record : nullptr;
+  }
+  ++stats_.glyphMisses;
+  slot.key = key;
+  slot.cp = cp;
+  slot.present = false;
+  Style* s = styleTables(f, id);
+  if (s == nullptr) return nullptr;
+  const int32_t index = s->glyphIndex(cp);
+  if (index < 0) return nullptr;
+  slot.present = read(f, s->glyphsAt + static_cast<uint32_t>(index) * 16, slot.record, 16);
+  return slot.present ? slot.record : nullptr;
+}
+
+int8_t CpFamily::kern(const SizeFile& f, uint8_t style, uint32_t left, uint32_t right) {
+  Style* s = styleTables(f, style);
+  if (s == nullptr || s->leftClasses == 0 || s->rightClasses == 0) return 0;
+  const uint8_t l = kernClass(f, *s, true, left);
+  const uint8_t r = kernClass(f, *s, false, right);
+  if (l == 0 || r == 0) return 0;
+  const uint32_t key = static_cast<uint32_t>(f.id) << 26 | static_cast<uint32_t>(resolveStyle(f, style)) << 24 |
+                       static_cast<uint32_t>(l) << 8 | r;
+  bool hit = false;
+  KernSlot& slot = wayOf(kernCache_, mix(key), [&](const KernSlot& s) { return s.key == key; }, &hit);
+  if (hit) {
+    ++stats_.kernHits;
+    return slot.value;
+  }
+  ++stats_.kernMisses;
+  int8_t v = 0;
+  if (!read(f, s->matrixAt + static_cast<uint32_t>(l - 1) * s->rightClasses + (r - 1), &v, 1)) v = 0;
+  slot.key = key;
+  slot.value = v;
+  return v;
+}
+
+// The kerning class of a codepoint: the dense table for low codepoints, a
+// binary search in the file for the others (3-byte entries, sorted).
+uint8_t CpFamily::kernClass(const SizeFile& f, const Style& s, bool left, uint32_t cp) {
+  if (cp < Style::kDense) return (left ? s.leftDense : s.rightDense)[cp];
+  if (cp > 0xFFFF) return 0;
+  const uint32_t key = static_cast<uint32_t>(f.id) << 26 | static_cast<uint32_t>(&s - f.styles) << 24 |
+                       (left ? 1u : 0u) << 23;
+  bool hit = false;
+  ClassSlot& slot = wayOf(classCache_, mix(key ^ cp * 0x9E3779B1u), [&](const ClassSlot& c) {
+    return c.key == key && c.cp == cp;
+  }, &hit);
+  if (hit) return slot.cls;
+  slot.key = key;
+  slot.cp = cp;
+  slot.cls = 0;
+  const uint32_t at = left ? s.kernLeftAt : s.kernRightAt;
+  uint32_t lo = 0, hi = left ? s.kernLeftCount : s.kernRightCount;
+  uint8_t e[3];
+  while (lo < hi) {
+    const uint32_t mid = (lo + hi) / 2;
+    if (!read(f, at + mid * 3, e, 3)) return 0;
+    const uint16_t c = rd16(e);
+    if (c < cp) lo = mid + 1;
+    else if (c > cp) hi = mid;
+    else {
+      slot.cls = e[2];
+      return e[2];
+    }
+  }
+  return 0;
+}
+
+const uint8_t* CpFamily::bitmap(const SizeFile& f, uint8_t style, const uint8_t* record) {
+  const uint16_t len = rd16(record + 8);
+  if (len == 0) return nullptr;
+  Style* s = styleTables(f, style);
+  if (s == nullptr) return nullptr;
+  const uint32_t dataOffset = rd32(record + 12);
+  const uint32_t key = mix(static_cast<uint32_t>(f.id) << 26 | static_cast<uint32_t>(resolveStyle(f, style)) << 24) ^
+                       dataOffset;
+  BitmapSlot& slot = bitmapIndex_[mix(key) % kBitmapIndexSlots];
+  // Valid while the ring has not written over it since it was stored.
+  if (slot.key == key && slot.len == len && ringHead_ - slot.start <= kBitmapBytes - len) {
+    ++stats_.bitmapHits;
+    const uint32_t at = slot.start % kBitmapBytes;
+    if (at + len <= kBitmapBytes) return bitmapRing_.data() + at;
+  }
+  ++stats_.bitmapMisses;
+  if (len > kBitmapBytes / 4) {  // too big to cache: read into scratch
+    bitmapScratch_.resize(len);
+    return read(f, s->bitmapsAt + dataOffset, bitmapScratch_.data(), len) ? bitmapScratch_.data() : nullptr;
+  }
+  if (ringHead_ % kBitmapBytes + len > kBitmapBytes) ringHead_ += kBitmapBytes - ringHead_ % kBitmapBytes;
+  const uint32_t at = ringHead_ % kBitmapBytes;
+  if (!read(f, s->bitmapsAt + dataOffset, bitmapRing_.data() + at, len)) return nullptr;
+  slot.key = key;
+  slot.start = ringHead_;
+  slot.len = len;
+  ringHead_ += len;
+  return bitmapRing_.data() + at;
+}
+
+uint32_t CpFamily::ligature(const SizeFile& f, uint8_t style, uint32_t left, uint32_t right) {
+  if (left > 0xFFFF || right > 0xFFFF) return 0;
+  Style* s = styleTables(f, style);
+  if (s == nullptr) return 0;
+  const uint32_t key = left << 16 | right;
+  for (uint8_t i = 0; i < s->ligatureCount; ++i) {
+    if (rd32(s->ligatures.data() + i * 8) == key) return rd32(s->ligatures.data() + i * 8 + 4);
+  }
+  return 0;
+}
 
 class CpFamily::Face : public freeink::font::RasterFont {
  public:
@@ -93,63 +291,57 @@ class CpFamily::Face : public freeink::font::RasterFont {
 
   bool hasGlyph(uint32_t codepoint) const override {
     const SizeFile* f = family_->pick(28);
-    return f != nullptr && styleOf(*f).glyph(codepoint) != nullptr;
+    return f != nullptr && family_->glyphRecord(*f, style_, codepoint) != nullptr;
   }
   int16_t advance(uint32_t codepoint, uint16_t sizePx, uint8_t) override {
     const SizeFile* f = family_->pick(sizePx);
-    const uint8_t* g = f != nullptr ? styleOf(*f).glyph(codepoint) : nullptr;
+    const uint8_t* g = f != nullptr ? family_->glyphRecord(*f, style_, codepoint) : nullptr;
     return g != nullptr ? static_cast<int16_t>((rd16(g + 2) + 8) >> 4) : 0;
   }
   int16_t lineHeight(uint16_t sizePx) override {
     const SizeFile* f = family_->pick(sizePx);
-    return f != nullptr ? styleOf(*f).advanceY : static_cast<int16_t>(sizePx);
+    return f != nullptr ? f->styles[family_->resolveStyle(*f, style_)].advanceY : static_cast<int16_t>(sizePx);
   }
   int16_t ascent(uint16_t sizePx) override {
     const SizeFile* f = family_->pick(sizePx);
-    return f != nullptr ? styleOf(*f).ascender : static_cast<int16_t>(sizePx);
+    return f != nullptr ? f->styles[family_->resolveStyle(*f, style_)].ascender : static_cast<int16_t>(sizePx);
   }
   uint32_t ligature(uint32_t left, uint32_t right, uint8_t) override {
     const SizeFile* f = family_->pick(28);
-    if (f == nullptr || left > 0xFFFF || right > 0xFFFF) return 0;
-    const Style& s = styleOf(*f);
-    const uint32_t key = left << 16 | right;
-    for (uint8_t i = 0; i < s.ligatureCount; ++i) {
-      if (rd32(s.ligatures + i * 8) == key) return rd32(s.ligatures + i * 8 + 4);
-    }
-    return 0;
+    return f != nullptr ? family_->ligature(*f, style_, left, right) : 0;
   }
   int16_t kerning(uint32_t left, uint32_t right, uint16_t sizePx, uint8_t) override {
     const SizeFile* f = family_->pick(sizePx);
     if (f == nullptr) return 0;
-    const int v = styleOf(*f).kern(left, right);  // 4.4 fixed point
+    const int v = family_->kern(*f, style_, left, right);  // 4.4 fixed point
     return static_cast<int16_t>(v >= 0 ? (v + 8) >> 4 : -((-v + 8) >> 4));
   }
   const freeink::font::GlyphBitmap* rasterize(uint32_t codepoint, uint16_t sizePx) override {
     const SizeFile* f = family_->pick(sizePx);
     if (f == nullptr) return nullptr;
-    const Style& s = styleOf(*f);
-    const uint8_t* g = s.glyph(codepoint);
+    const uint8_t* g = family_->glyphRecord(*f, style_, codepoint);
     if (g == nullptr) return nullptr;
-    const uint16_t w = g[0], h = g[1];
+    uint8_t record[16];
+    memcpy(record, g, 16);  // the cache slot may move on the bitmap read
+    const uint16_t w = record[0], h = record[1];
     pixels_.assign(static_cast<size_t>(w) * h, 0);
-    const uint8_t* src = s.bitmaps + rd32(g + 12);
-    for (uint32_t i = 0; i < static_cast<uint32_t>(w) * h; ++i) {
-      const uint8_t level = (src[i >> 2] >> (6 - 2 * (i & 3))) & 3;  // MSB first, rows packed together
-      pixels_[i] = kCoverage[level];
+    const uint8_t* src = w && h ? family_->bitmap(*f, style_, record) : nullptr;
+    if (src != nullptr) {
+      for (uint32_t i = 0; i < static_cast<uint32_t>(w) * h; ++i) {
+        const uint8_t level = (src[i >> 2] >> (6 - 2 * (i & 3))) & 3;  // MSB first, rows packed together
+        pixels_[i] = kCoverage[level];
+      }
     }
     bitmap_.pixels = pixels_.data();
     bitmap_.width = w;
     bitmap_.height = h;
-    bitmap_.xoff = rds16(g + 4);
-    bitmap_.yoff = static_cast<int16_t>(-rds16(g + 6));
-    bitmap_.advance = static_cast<int16_t>((rd16(g + 2) + 8) >> 4);
+    bitmap_.xoff = rds16(record + 4);
+    bitmap_.yoff = static_cast<int16_t>(-rds16(record + 6));
+    bitmap_.advance = static_cast<int16_t>((rd16(record + 2) + 8) >> 4);
     return &bitmap_;
   }
 
  private:
-  const Style& styleOf(const SizeFile& f) const {
-    return f.styles[style_].present ? f.styles[style_] : f.styles[0];
-  }
   CpFamily* family_;
   uint8_t style_;
   std::vector<uint8_t> pixels_;
@@ -161,25 +353,110 @@ class CpFamily::Fine : public freeink::book::FineMetrics {
   explicit Fine(CpFamily* family) : family_(family) {}
   int32_t advance16(uint32_t codepoint, uint16_t sizePx, uint8_t styleFlags) override {
     const SizeFile* f = family_->pick(sizePx);
-    const uint8_t* g = f != nullptr ? styleOf(*f, styleFlags).glyph(codepoint) : nullptr;
+    const uint8_t* g = f != nullptr ? family_->glyphRecord(*f, styleFlags & 3, codepoint) : nullptr;
     return g != nullptr ? rd16(g + 2) : 0;  // 12.4 fixed point = 1/16 px
   }
   int32_t kerning16(uint32_t left, uint32_t right, uint16_t sizePx, uint8_t styleFlags) override {
     const SizeFile* f = family_->pick(sizePx);
-    return f != nullptr ? styleOf(*f, styleFlags).kern(left, right) : 0;  // 4.4 fixed point = 1/16 px
+    return f != nullptr ? family_->kern(*f, styleFlags & 3, left, right) : 0;  // 4.4 fixed point = 1/16 px
   }
 
  private:
-  // Style flags: bold 1, italic 2, as the style ids of the file.
-  static const Style& styleOf(const SizeFile& f, uint8_t styleFlags) {
-    const uint8_t id = styleFlags & 3;
-    return f.styles[id].present ? f.styles[id] : f.styles[0];
-  }
   CpFamily* family_;
 };
 
-CpFamily::CpFamily() = default;
+CpFamily::CpFamily() {
+  glyphCache_.assign(kGlyphCacheSlots, GlyphSlot{0xFFFFFFFFu, 0, {}, false, false});
+  kernCache_.assign(kKernCacheSlots, KernSlot{0xFFFFFFFFu, 0, false});
+  classCache_.assign(kClassCacheSlots, ClassSlot{0xFFFFFFFFu, 0, 0, false});
+  bitmapRing_.assign(kBitmapBytes, 0);
+  bitmapIndex_.assign(kBitmapIndexSlots, BitmapSlot{0xFFFFFFFFu, 0, 0});
+}
 CpFamily::~CpFamily() = default;
+
+bool CpFamily::addFile(const std::string& name, std::unique_ptr<FontFileSource> file) {
+  if (file == nullptr || files_.size() >= 32) return false;
+  auto f = std::make_unique<SizeFile>();
+  uint8_t head[32];
+  if (file->readAt(0, head, 32) != 32 || memcmp(head, "CPFONT\0\0", 8) != 0 || rd16(head + 8) != 4) return false;
+  f->flags = rd16(head + 10);
+  const uint8_t styleCount = head[12];
+  const size_t underscore = name.find_last_of('_');
+  f->pt = underscore == std::string::npos ? 0 : atoi(name.c_str() + underscore + 1);
+  f->px = (f->pt * 150 + 36) / 72;
+  for (uint8_t s = 0; s < styleCount && s < 4; ++s) {
+    uint8_t t[32];
+    if (file->readAt(32 + s * 32, t, 32) != 32) return false;
+    const uint8_t id = t[0];
+    if (id > 3) continue;
+    Style& st = f->styles[id];
+    st.present = true;
+    st.intervalCount = rd32(t + 4);
+    st.glyphCount = rd32(t + 8);
+    st.advanceY = t[12];
+    st.ascender = rds16(t + 13);
+    st.descender = rds16(t + 15);
+    st.kernLeftCount = rd16(t + 17);
+    st.kernRightCount = rd16(t + 19);
+    st.leftClasses = t[21];
+    st.rightClasses = t[22];
+    st.ligatureCount = t[23];
+    uint32_t q = rd32(t + 24);
+    st.intervalsAt = q;
+    q += st.intervalCount * 12;
+    st.glyphsAt = q;
+    q += st.glyphCount * 16;
+    st.kernLeftAt = q;
+    q += st.kernLeftCount * 3u;
+    st.kernRightAt = q;
+    q += st.kernRightCount * 3u;
+    st.matrixAt = q;
+    q += static_cast<uint32_t>(st.leftClasses) * st.rightClasses;
+    st.ligaturesAt = q;
+    q += st.ligatureCount * 8u;
+    st.bitmapsAt = q;
+  }
+  if (!f->styles[0].present) return false;
+  smallCaps_ = smallCaps_ && (f->flags & 0x0002) != 0;
+  fingerprint_ = (fingerprint_ ^ file->size()) * 16777619u;
+  fingerprint_ = (fingerprint_ ^ static_cast<uint32_t>(f->pt)) * 16777619u;
+  f->file = std::move(file);
+  files_.push_back(std::move(f));
+  return true;
+}
+
+bool CpFamily::finish(std::string* error) {
+  if (files_.empty()) {
+    if (error != nullptr) *error = "no .cpfont v4 files";
+    smallCaps_ = false;
+    return false;
+  }
+  std::sort(files_.begin(), files_.end(), [](const auto& a, const auto& b) { return a->px < b->px; });
+  for (size_t i = 0; i < files_.size(); ++i) files_[i]->id = static_cast<uint8_t>(i);
+  for (uint8_t s = 0; s < 4; ++s) faces_.push_back(std::make_unique<Face>(this, s));
+  return true;
+}
+
+#if !defined(ARDUINO)
+namespace {
+class HostFontFile : public FontFileSource {
+ public:
+  explicit HostFontFile(FILE* fp) : fp_(fp) {
+    fseek(fp_, 0, SEEK_END);
+    size_ = static_cast<uint32_t>(ftell(fp_));
+  }
+  ~HostFontFile() override { fclose(fp_); }
+  int32_t readAt(uint32_t offset, void* dst, uint32_t len) override {
+    if (fseek(fp_, static_cast<long>(offset), SEEK_SET) != 0) return -1;
+    return static_cast<int32_t>(fread(dst, 1, len, fp_));
+  }
+  uint32_t size() const override { return size_; }
+
+ private:
+  FILE* fp_;
+  uint32_t size_ = 0;
+};
+}  // namespace
 
 bool CpFamily::loadDir(const std::string& dir, std::string* error) {
   DIR* d = opendir(dir.c_str());
@@ -195,67 +472,16 @@ bool CpFamily::loadDir(const std::string& dir, std::string* error) {
   closedir(d);
   std::sort(names.begin(), names.end());
   for (const auto& n : names) {
-    auto f = std::make_unique<SizeFile>();
     FILE* fp = fopen((dir + "/" + n).c_str(), "rb");
-    if (fp == nullptr) continue;
-    fseek(fp, 0, SEEK_END);
-    f->data.resize(static_cast<size_t>(ftell(fp)));
-    fseek(fp, 0, SEEK_SET);
-    const bool ok = fread(f->data.data(), 1, f->data.size(), fp) == f->data.size();
-    fclose(fp);
-    const uint8_t* p = f->data.data();
-    if (!ok || f->data.size() < 32 || memcmp(p, "CPFONT\0\0", 8) != 0 || rd16(p + 8) != 4) continue;
-    f->flags = rd16(p + 10);
-    const uint8_t styleCount = p[12];
-    const size_t underscore = n.find_last_of('_');
-    f->pt = underscore == std::string::npos ? 0 : atoi(n.c_str() + underscore + 1);
-    f->px = (f->pt * 150 + 36) / 72;
-    for (uint8_t s = 0; s < styleCount; ++s) {
-      const uint8_t* t = p + 32 + s * 32;
-      const uint8_t id = t[0];
-      if (id > 3) continue;
-      Style& st = f->styles[id];
-      st.present = true;
-      st.intervalCount = rd32(t + 4);
-      st.glyphCount = rd32(t + 8);
-      st.advanceY = t[12];
-      st.ascender = rds16(t + 13);
-      st.descender = rds16(t + 15);
-      st.kernLeftCount = rd16(t + 17);
-      st.kernRightCount = rd16(t + 19);
-      st.leftClasses = t[21];
-      st.rightClasses = t[22];
-      st.ligatureCount = t[23];
-      const uint8_t* q = p + rd32(t + 24);
-      st.intervals = q;
-      q += st.intervalCount * 12;
-      st.glyphs = q;
-      q += st.glyphCount * 16;
-      st.kernLeft = q;
-      q += st.kernLeftCount * 3;
-      st.kernRight = q;
-      q += st.kernRightCount * 3;
-      st.kernMatrix = st.leftClasses && st.rightClasses ? reinterpret_cast<const int8_t*>(q) : nullptr;
-      q += static_cast<size_t>(st.leftClasses) * st.rightClasses;
-      st.ligatures = q;
-      q += st.ligatureCount * 8;
-      st.bitmaps = q;
-    }
-    if (!f->styles[0].present) continue;
-    smallCaps_ = smallCaps_ && (f->flags & 0x0002) != 0;
-    fingerprint_ = (fingerprint_ ^ static_cast<uint32_t>(f->data.size())) * 16777619u;
-    fingerprint_ = (fingerprint_ ^ static_cast<uint32_t>(f->pt)) * 16777619u;
-    files_.push_back(std::move(f));
+    if (fp != nullptr) addFile(n, std::make_unique<HostFontFile>(fp));
   }
-  if (files_.empty()) {
+  if (!finish(error)) {
     *error = "no .cpfont v4 files in " + dir;
-    smallCaps_ = false;
     return false;
   }
-  std::sort(files_.begin(), files_.end(), [](const auto& a, const auto& b) { return a->px < b->px; });
-  for (uint8_t s = 0; s < 4; ++s) faces_.push_back(std::make_unique<Face>(this, s));
   return true;
 }
+#endif
 
 const CpFamily::SizeFile* CpFamily::pick(uint16_t sizePx) const {
   const SizeFile* best = nullptr;
@@ -281,11 +507,25 @@ freeink::font::RasterFont* CpFamily::face(uint8_t style) {
   return style < faces_.size() ? faces_[style].get() : nullptr;
 }
 
+size_t CpFamily::memoryBytes() const {
+  size_t n = glyphCache_.size() * sizeof(GlyphSlot) + kernCache_.size() * sizeof(KernSlot) +
+             classCache_.size() * sizeof(ClassSlot) + bitmapRing_.size() +
+             bitmapIndex_.size() * sizeof(BitmapSlot) + bitmapScratch_.capacity();
+  for (const auto& f : files_) {
+    n += sizeof(SizeFile);
+    for (const auto& s : f->styles) {
+      n += s.intervals.capacity() + s.leftDense.capacity() + s.rightDense.capacity() + s.ligatures.capacity();
+    }
+  }
+  return n;
+}
+
 std::string CpFamily::describe() const {
   if (files_.empty()) return "none";
   char buf[96];
-  snprintf(buf, sizeof(buf), "%zu sizes, %d-%d pt (%d-%d px)%s", files_.size(), files_.front()->pt,
-           files_.back()->pt, files_.front()->px, files_.back()->px, smallCaps_ ? ", small-caps block" : "");
+  snprintf(buf, sizeof(buf), "%u sizes, %d-%d pt (%d-%d px)%s", static_cast<unsigned>(files_.size()),
+           files_.front()->pt, files_.back()->pt, files_.front()->px, files_.back()->px,
+           smallCaps_ ? ", small-caps block" : "");
   return buf;
 }
 

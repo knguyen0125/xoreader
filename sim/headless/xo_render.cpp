@@ -160,5 +160,13 @@ int main(int argc, char** argv) {
   fclose(f);
   printf("%s: %zu chapters (%u ok, %u failed), %u pages, layout %.0f ms, %u PNG -> %s\n", baseName(bookPath).c_str(),
          reader.chapterCount(), okChapters, failedChapters, totalPages, totalMs, written, bookDir.c_str());
+#if XO_ENGINE
+  if (const xo::CpFamily* cf = reader.cpfont()) {
+    const auto& s = cf->stats();
+    printf("  font memory %zu B; glyph cache %u hits / %u misses, kern %u / %u, bitmap %u / %u, %u file reads\n",
+           cf->memoryBytes(), s.glyphHits, s.glyphMisses, s.kernHits, s.kernMisses, s.bitmapHits, s.bitmapMisses,
+           s.reads);
+  }
+#endif
   return failedChapters == 0 ? 0 : 1;
 }
