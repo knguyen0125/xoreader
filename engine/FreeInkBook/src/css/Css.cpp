@@ -3,6 +3,7 @@
 
 #include "css/Css.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 namespace freeink {
@@ -133,6 +134,37 @@ bool containsWord(const char* value, uint32_t len, const char* word) {
   return false;
 }
 
+// XOReader: a border value ("1px solid #000", "none", "thin dotted") as a
+// line width in pixels: 0 for no line, -1 when the value says nothing.
+// CSS draws no line without a style, so a width alone gives 0.
+int8_t parseBorder(const char* value, uint32_t valueLen, bool styleOnly) {
+  const char* parts[4] = {nullptr, nullptr, nullptr, nullptr};
+  uint32_t lens[4] = {0, 0, 0, 0};
+  const uint32_t count = splitParts(value, valueLen, parts, lens);
+  bool styled = false, none = false;
+  int32_t width = -1;
+  for (uint32_t k = 0; k < count; ++k) {
+    const auto is = [&](const char* w) { return lens[k] == strlen(w) && strncmp(parts[k], w, lens[k]) == 0; };
+    if (is("none") || is("hidden")) none = true;
+    else if (is("solid") || is("double") || is("dashed") || is("dotted") || is("groove") || is("ridge") ||
+             is("inset") || is("outset")) styled = true;
+    else if (is("thin")) width = 1;
+    else if (is("medium")) width = 3;
+    else if (is("thick")) width = 5;
+    else if (parts[k][0] == '0' && lens[k] == 1) width = 0;
+    else if (parts[k][0] >= '0' && parts[k][0] <= '9') {
+      const bool em = lens[k] > 2 && strncmp(parts[k] + lens[k] - 2, "em", 2) == 0;
+      width = em ? 2 : atoi(parts[k]);
+      if (width == 0 && parts[k][0] == '0' && lens[k] > 1 && parts[k][1] == '.') width = 1;  // 0.5px
+    }
+  }
+  if (none || width == 0) return 0;
+  if (styleOnly) return styled ? 1 : -1;
+  if (!styled) return count > 0 ? 0 : -1;
+  if (width < 0) width = 3;
+  return static_cast<int8_t>(width > 6 ? 6 : (width < 1 ? 1 : width));
+}
+
 void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const char* value,
                       uint32_t valueLen) {
   while (valueLen > 0 && isSpace(value[0])) {
@@ -212,6 +244,21 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
     }
   } else if (propIs("padding-right")) {
     if (lengthToPct(value, valueLen, &pct)) decl->paddingRightPct = clampPct(pct, 0, 1000);
+  } else if (propIs("padding-top")) {
+    if (lengthToPct(value, valueLen, &pct)) decl->paddingTopPct = clampPct(pct, 0, 1000);
+  } else if (propIs("border") || propIs("border-top") || propIs("border-right") || propIs("border-bottom") ||
+             propIs("border-left") || propIs("border-style")) {
+    // XOReader: solid lines for tables (all styles draw as solid).
+    const int8_t px = parseBorder(value, valueLen, propIs("border-style"));
+    if (px >= 0 || propIs("border-style")) {
+      const int8_t v = px >= 0 ? px : -1;
+      if (propIs("border") || propIs("border-style")) {
+        if (v >= 0) for (int k = 0; k < 4; ++k) decl->border[k] = v;
+      } else if (propIs("border-top")) decl->border[0] = v;
+      else if (propIs("border-right")) decl->border[1] = v;
+      else if (propIs("border-bottom")) decl->border[2] = v;
+      else decl->border[3] = v;
+    }
   } else if (propIs("padding-bottom")) {
     if (lengthToPct(value, valueLen, &pct)) decl->paddingBottomPct = clampPct(pct, 0, 1000);
   } else if (propIs("list-style-type") || propIs("list-style")) {
@@ -265,6 +312,7 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
       if (hasLeft) decl->paddingLeftPct = clampPct(left, 0, 1000);
       if (hasRight) decl->paddingRightPct = clampPct(right, 0, 1000);
       if (hasBottom) decl->paddingBottomPct = clampPct(bottom, 0, 1000);
+      if (hasTop) decl->paddingTopPct = clampPct(top, 0, 1000);
     }
   } else if (propIs("display")) {
     if (valueIs("none")) {
@@ -551,6 +599,10 @@ void CssDecl::applyOver(const CssDecl& over) {
   if (over.maxWidthPct >= 0) maxWidthPct = over.maxWidthPct;
   if (over.marginTopWidthPct >= 0) marginTopWidthPct = over.marginTopWidthPct;
   if (over.paddingBottomPct >= 0) paddingBottomPct = over.paddingBottomPct;
+  if (over.paddingTopPct >= 0) paddingTopPct = over.paddingTopPct;
+  for (int k = 0; k < 4; ++k) {
+    if (over.border[k] >= 0) border[k] = over.border[k];
+  }
   if (over.listStyle >= 0) listStyle = over.listStyle;
   if (over.displayNone >= 0) displayNone = over.displayNone;
   if (over.displayBlock >= 0) displayBlock = over.displayBlock;

@@ -202,6 +202,11 @@ th{
 	font-weight: normal;
 }
 
+table.xo-grid td,
+table.xo-grid th{
+	border: 1px solid;
+}
+
 dt{
 	font-weight: bold;
 }

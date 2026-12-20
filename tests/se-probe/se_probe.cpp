@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -178,8 +179,16 @@ int main(int argc, char** argv) {
     return 2;
   }
   std::vector<Run> runs;
+  std::map<std::pair<size_t, uint32_t>, int> verticalLines;
   for (size_t c = 0; c < reader.chapterCount(); ++c) {
     reader.forEachPage(c, [&](const xo::Page& page) {
+      // Vertical table lines: rule images taller than wide.
+      for (uint16_t i = 0; i < page.imageCount; ++i) {
+        const auto& im = page.images[i];
+        if (im.href != nullptr && strncmp(im.href, "#xo:rule", 8) == 0 && im.height > 2 * im.width) {
+          ++verticalLines[{c, page.pageIndex}];
+        }
+      }
       for (uint16_t i = 0; i < page.runCount; ++i) {
         const auto& r = page.runs[i];
         const std::string raw(r.text, r.len);
@@ -281,6 +290,10 @@ int main(int argc, char** argv) {
     const Run* left = find(runs, "Novemberword");
     const bool ok = left != nullptr && left->baseline == r.baseline && left->x < r.x;
     return std::make_pair(ok, std::string(ok ? "second cell beside the first" : "cells stack"));
+  });
+  add("table-borders", "table.grid td { border: 1px solid }", "column lines", find(runs, "Oscarword"), [&](const Run& r) {
+    const int lines = verticalLines[{r.chapter, r.page}];
+    return std::make_pair(lines >= 3, fmt("%.0f vertical lines (expected 3)", lines));
   });
   add("i-em-upright", "i > em { font-style: normal }", "upright", find(runs, "Nestedword"), [&](const Run& r) {
     return std::make_pair((r.flags & StyleItalic) == 0, (r.flags & StyleItalic) ? "italic" : "upright");

@@ -17,6 +17,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 LOCAL_CSS = """@charset "utf-8";
+
+table.grid td{
+	border: 1px solid;
+}
+
 @namespace epub "http://www.idpf.org/2007/ops";
 
 .epub-type-contains-word-z3998-song p{
@@ -106,7 +111,7 @@ CHAPTER = page("I", """		<section id="chapter-1" epub:type="chapter">
 					<p>Mikeword is the second item.</p>
 				</li>
 			</ol>
-			<table>
+			<table class="grid">
 				<tbody>
 					<tr>
 						<td>Novemberword</td>

@@ -52,7 +52,7 @@ constexpr uint16_t kMaxRunsPerPage = 304;
 constexpr uint16_t kMaxLinesPerPar = 176;
 constexpr uint32_t kPageArenaCap = 7 * 1024;
 constexpr uint8_t kMaxElemDepth = 16;
-constexpr uint16_t kMaxImagesPerPage = 8;
+constexpr uint16_t kMaxImagesPerPage = 40;  // XOReader: 8 + 32 for table lines
 constexpr uint16_t kMaxLinksPerPage = 16;
 constexpr uint8_t kMaxLinksPerPar = 6;
 constexpr uint32_t kStyleTextCap = 3 * 1024;
@@ -64,7 +64,7 @@ constexpr uint16_t kMaxRunsPerPage = 1024;
 constexpr uint16_t kMaxLinesPerPar = 1024;
 constexpr uint32_t kPageArenaCap = 48 * 1024;
 constexpr uint8_t kMaxElemDepth = 32;
-constexpr uint16_t kMaxImagesPerPage = 24;
+constexpr uint16_t kMaxImagesPerPage = 56;  // XOReader: + 32 for table lines
 constexpr uint16_t kMaxLinksPerPage = 48;
 constexpr uint8_t kMaxLinksPerPar = 12;
 constexpr uint32_t kStyleTextCap = 24 * 1024;
@@ -76,7 +76,7 @@ constexpr uint16_t kMaxRunsPerPage = 768;  // word-level runs when justified
 constexpr uint16_t kMaxLinesPerPar = 512;
 constexpr uint32_t kPageArenaCap = 24 * 1024;
 constexpr uint8_t kMaxElemDepth = 24;
-constexpr uint16_t kMaxImagesPerPage = 16;
+constexpr uint16_t kMaxImagesPerPage = 48;  // XOReader: + 32 for table lines
 constexpr uint16_t kMaxLinksPerPage = 24;
 constexpr uint8_t kMaxLinksPerPar = 8;
 constexpr uint32_t kStyleTextCap = 12 * 1024;  // chapter-embedded <style> blocks
@@ -2047,6 +2047,7 @@ class LayoutEngine : public XmlHandler {
   }
 
   void emitPage() {
+    if (tableDepth_ > 0) tablePageBreak();  // XOReader: table lines on this page
     Page page{runs_, runCount_, images_, imageCount_, links_, linkCount_, pageCount_,
               pageCharStart_};
     ++pageCount_;
@@ -2204,6 +2205,16 @@ class LayoutEngine : public XmlHandler {
     int16_t rowMaxY;
     uint32_t rowMaxPage;
     int16_t rowGap;
+    // Borders (collapsed): table box, column edges, the current row's lines.
+    uint8_t box[4];      // table top, right, bottom, left
+    uint8_t edge[9];     // vertical line width at each column edge (0 = left side)
+    uint8_t rowTopLine;  // widest top border in the current row
+    uint8_t rowBottomLine;
+    bool inRow;
+    bool firstRow;
+    bool vActive;        // vertical lines run on this page from vStartY
+    int16_t vStartY;
+    int16_t lastRowBottomY;
   };
   static constexpr uint8_t kMaxTables = 2;
   TableState tables_[kMaxTables] = {};
@@ -2239,6 +2250,8 @@ class LayoutEngine : public XmlHandler {
       if (cols < 2 || cols > 8) return;
       tableInfo_[tableDepth_ - 1] = info;
       t.cols = cols;
+      for (int k = 0; k < 4; ++k) t.box[k] = decl.border[k] > 0 ? static_cast<uint8_t>(decl.border[k]) : 0;
+      t.firstRow = true;
       t.baseLeft = stack_[stackTop_].insetPx;
       t.baseRight = stack_[stackTop_].rightInsetPx;
       t.avail = static_cast<int16_t>(params_.pageWidth - params_.marginLeft - params_.marginRight - t.baseLeft -
@@ -2269,6 +2282,9 @@ class LayoutEngine : public XmlHandler {
       advanceY(static_cast<int16_t>(carryBeforePx_));
       carryBeforePx_ = 0;
       t->cell = 0;
+      t->inRow = true;
+      t->rowTopLine = static_cast<uint8_t>(maxU8(t->firstRow ? t->box[0] : 0, decl.border[0] > 0 ? decl.border[0] : 0));
+      t->rowBottomLine = decl.border[2] > 0 ? static_cast<uint8_t>(decl.border[2]) : 0;
       t->rowTopY = static_cast<int16_t>(pageY_);
       t->rowTopPage = pageCount_;
       t->rowMaxY = static_cast<int16_t>(pageY_);
@@ -2324,10 +2340,77 @@ class LayoutEngine : public XmlHandler {
     ElemState& s = stack_[stackTop_];
     s.insetPx = static_cast<int16_t>(t->baseLeft + t->x[c] + padL);
     s.rightInsetPx = static_cast<int16_t>(t->baseRight + (t->avail - t->x[c] - t->w[c]) + padR);
-    pageY_ = pageCount_ == t->rowTopPage ? t->rowTopY : params_.marginTop;
+    // Borders of this cell: column edges and the row's lines (collapsed).
+    if (decl.border[3] > 0) t->edge[c] = maxU8(t->edge[c], decl.border[3]);
+    if (decl.border[1] > 0) t->edge[c + 1] = maxU8(t->edge[c + 1], decl.border[1]);
+    if (c == 0) t->edge[0] = maxU8(t->edge[0], t->box[3]);
+    if (c + 1 == t->cols) t->edge[c + 1] = maxU8(t->edge[c + 1], t->box[1]);
+    if (decl.border[0] > 0) t->rowTopLine = maxU8(t->rowTopLine, decl.border[0]);
+    if (decl.border[2] > 0) t->rowBottomLine = maxU8(t->rowBottomLine, decl.border[2]);
+    if (!t->vActive && hasEdges(*t)) {
+      t->vActive = true;
+      t->vStartY = pageCount_ == t->rowTopPage ? t->rowTopY : params_.marginTop;
+    }
+    const int32_t padT = decl.paddingTopPct > 0 ? sizePx * decl.paddingTopPct / 100 : 0;
+    pageY_ = static_cast<int16_t>((pageCount_ == t->rowTopPage ? t->rowTopY : params_.marginTop) +
+                                  (pageCount_ == t->rowTopPage ? t->rowTopLine : 0) + padT);
     carryBeforePx_ = 0;
     const int32_t padB = decl.paddingBottomPct > 0 ? sizePx * decl.paddingBottomPct / 100 : 0;
     if (padB > t->rowGap) t->rowGap = static_cast<int16_t>(padB);
+  }
+
+  static uint8_t maxU8(int32_t a, int32_t b) {
+    const int32_t m = a > b ? a : b;
+    return static_cast<uint8_t>(m < 0 ? 0 : (m > 255 ? 255 : m));
+  }
+
+  static bool hasEdges(const TableState& t) {
+    for (uint8_t k = 0; k <= t.cols && k < 9; ++k) {
+      if (t.edge[k] > 0) return true;
+    }
+    return false;
+  }
+
+  // A filled box for a table line; like the <hr> rule, a page image with a
+  // reserved name. Lines past the page's image capacity are dropped.
+  void addRuleBox(int32_t x, int32_t y, int32_t w, int32_t h) {
+    if (w <= 0 || h <= 0 || imageCount_ >= kMaxImagesPerPage) return;
+    const char* name = pageArena_.strdup("#xo:rule");
+    if (name == nullptr) return;
+    PageImage& img = images_[imageCount_++];
+    img.href = name;
+    img.x = static_cast<int16_t>(x);
+    img.y = static_cast<int16_t>(y);
+    img.width = static_cast<uint16_t>(w);
+    img.height = static_cast<uint16_t>(h);
+    if (runCount_ == 0 && imageCount_ == 1) pageCharStart_ = parCharBase_;
+  }
+
+  // The column lines of a table from vStartY down to `endY` on this page.
+  void drawEdges(TableState& t, int32_t endY) {
+    if (!t.vActive || endY <= t.vStartY) return;
+    const int32_t left = params_.marginLeft + t.baseLeft;
+    for (uint8_t k = 0; k <= t.cols && k < 9; ++k) {
+      const uint8_t w = t.edge[k];
+      if (w == 0) continue;
+      const int32_t x = k == 0 ? left : k == t.cols ? left + t.avail - w : left + t.x[k] - w / 2;
+      addRuleBox(x, t.vStartY, w, endY - t.vStartY);
+    }
+  }
+
+  // Before a page is emitted inside a table: close its column lines (and a
+  // split row's top line) on this page; they go on from the next page top.
+  void tablePageBreak() {
+    for (uint8_t d = 0; d < tableDepth_ && d < kMaxTables; ++d) {
+      TableState& t = tables_[d];
+      if (t.cols == 0) continue;
+      if (t.inRow && t.rowTopLine > 0 && pageCount_ == t.rowTopPage) {
+        addRuleBox(params_.marginLeft + t.baseLeft, t.rowTopY, t.avail, t.rowTopLine);
+        t.rowTopLine = 0;
+      }
+      drawEdges(t, t.inRow ? params_.pageHeight - params_.marginBottom : t.lastRowBottomY);
+      if (t.vActive) t.vStartY = static_cast<int16_t>(params_.marginTop);
+    }
   }
 
   // Widths from the pre-scan, measured at the base size in the regular
@@ -2343,6 +2426,15 @@ class LayoutEngine : public XmlHandler {
 
   void tableEnd(const char* local) {
     if (strcmp(local, "table") == 0) {
+      if (TableState* t = activeTable()) {
+        const int32_t left = params_.marginLeft + t->baseLeft;
+        if (t->box[2] > 0 && !t->firstRow) {
+          addRuleBox(left, pageY_, t->avail, t->box[2]);
+          pageY_ = static_cast<int16_t>(pageY_ + t->box[2]);
+        }
+        drawEdges(*t, pageY_);
+        t->vActive = false;
+      }
       if (tableDepth_ > 0) --tableDepth_;
       return;
     }
@@ -2359,8 +2451,15 @@ class LayoutEngine : public XmlHandler {
       if (t->cell < 255) ++t->cell;
     } else if (strcmp(local, "tr") == 0) {
       t->fixed = true;
-      pageY_ = t->rowMaxY;
-      carryBeforePx_ = t->rowGap;
+      t->inRow = false;
+      t->firstRow = false;
+      const int32_t left = params_.marginLeft + t->baseLeft;
+      if (t->rowTopLine > 0 && pageCount_ == t->rowTopPage) addRuleBox(left, t->rowTopY, t->avail, t->rowTopLine);
+      const int32_t bottom = t->rowMaxY + t->rowGap;
+      if (t->rowBottomLine > 0) addRuleBox(left, bottom, t->avail, t->rowBottomLine);
+      pageY_ = static_cast<int16_t>(bottom + t->rowBottomLine);
+      t->lastRowBottomY = pageY_;
+      carryBeforePx_ = 0;
     }
   }
 

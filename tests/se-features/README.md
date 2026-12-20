@@ -38,7 +38,7 @@ Notes:
 | `chapter-4` | Label + ordinal + title heading with an epigraph in `<header>`, poem, song |
 | `chapter-5` | Letter: dateline, salutation, valediction, signature, postscript |
 | `chapter-6` | Drama table: personas, inline and row stage directions |
-| `chapter-7` | Ordered and nested lists, table, definition list, nested blockquote with `cite` |
+| `chapter-7` | Ordered and nested lists, table, bordered table, definition list, nested blockquote with `cite` |
 | `chapter-8` | PNG with transparency, JPEG, `figure` and `figcaption` |
 | `part-2` | Part title page |
 | `chapter-9` | Vietnamese: stacked diacritics, small caps with diacritics |
@@ -49,7 +49,7 @@ Notes:
 
 ## Results: 2026-12-20, 14 pt, aa4, hyphenation off
 
-Updated after the fixes for all small caps, `text-transform`, the superscript raise and size, old-style and fraction figures, right margins, centered blocks, chapter-start top margins, list markers and table columns (layout revision 1011).
+Updated after the fixes for all small caps, `text-transform`, the superscript raise and size, old-style and fraction figures, right margins, centered blocks, chapter-start top margins, list markers, table columns and table borders (layout revision 1013).
 
 Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or **Fail**.
 
@@ -82,7 +82,8 @@ Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or 
 | Letter | Right dateline, no indent after salutation, right valediction, small-caps signature, left postscript | **Pass** | **Fail** |
 | Drama | Two columns; persona right-aligned in small caps; stage directions italic in parentheses | **Partial**: two columns, persona right-aligned in small caps, speech beside it, rows spaced; parentheses from `::before` and `::after` missing | **Partial**: cells stack, persona right-aligned |
 | Ordered and nested lists | Numbers and bullets, indents | **Pass**: numbers and bullets hang left of the text | **Fail** |
-| Table | Three columns | **Pass**: columns side by side, sized by their content (automatic table layout); no borders | **Fail** |
+| Table | Three columns | **Pass**: columns side by side, sized by their content (automatic table layout) | **Fail** |
+| Table with `border: 1px solid` cells | One line around every cell, single lines between cells | **Pass**: lines continue on the next page when the table breaks | **Fail** |
 | Definition list | Bold term, indented definition | **Pass** | **Partial**: terms only |
 | Nested blockquote, `cite` | Inner one more indented; citation italic, right, title upright | **Pass** | **Partial**: citation only |
 | PNG with transparency | Centered, transparent parts white | **Pass** | **Pass** |
@@ -143,7 +144,8 @@ Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or 
 
 | Finding | Effect | Where to look |
 |---|---|---|
-| Fixed: list markers and table columns | Lists get hanging markers from `list-style-type`. A pre-pass over chapters with `<table` measures each column (widest word and widest cell, with the font, small caps included). Cells then sit side by side, sized as a browser's automatic table layout does; a cell that runs past the page continues on the next page in its column. No borders, `colspan` or `rowspan`. | `listStart`, `tableStart`, `TableCollector` in `ChapterLayout.cpp` |
+| Fixed: table borders | `border` and `border-top/right/bottom/left` (solid lines, collapsed) on `table`, `tr`, `td` and `th` draw as filled boxes, like the `hr` rule. A table split across pages gets its lines on both pages. The page image limit is 32 higher for these lines. | `tableStart`, `tableEnd`, `tablePageBreak` in `ChapterLayout.cpp` |
+| Fixed: list markers and table columns | Lists get hanging markers from `list-style-type`. A pre-pass over chapters with `<table` measures each column (widest word and widest cell, with the font, small caps included). Cells then sit side by side, sized as a browser's automatic table layout does; a cell that runs past the page continues on the next page in its column. No `colspan` or `rowspan`. | `listStart`, `tableStart`, `TableCollector` in `ChapterLayout.cpp` |
 | Fixed: right margins, centered blocks, top margins | The engine had only a left inset. It now has a right inset, centers blocks with a % `width` or `max-width` and auto side margins (`display: inline-block` counts as a block), keeps the CSS top margin of the first block of a chapter file, and reads a % `margin-top` as a share of the text width. | `pushState` and `latchParagraph` in `ChapterLayout.cpp` |
 | Fixed: old-style figures and fractions | The `.cpfont` build leaves out glyphs without a codepoint. `scripts/figure_blocks.py` adds Bitter's `onum`, `numr` and `dnom` digits at U+EB00–U+EB29. The engine reads `font-variant-numeric`, and maps digits around U+2044 to numerators and denominators. | `text/FigureBlock.h`, `scripts/figure_blocks.py` |
 | Fixed: all small caps and `sup` | `se build` writes `all-small-caps` as `small-caps` + `text-transform: lowercase`. The engine now reads `text-transform`. The superscript raise is now a third of the paragraph size, not of the superscript size. | `text/CaseMap.h`, `ChapterLayout.cpp` |
