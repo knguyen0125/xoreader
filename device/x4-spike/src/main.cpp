@@ -151,7 +151,7 @@ void message(const char* text) {
 // black-and-white pass, then the LSB and MSB gray planes, then the B/W page
 // again to restore the controller's baseline.
 bool step(int dir);
-void dropQueuedPresses();
+void dropQueuedPresses(const char* why);
 
 // The page opened ahead of time while the device waited (prepareNext()).
 bool prepared = false;
@@ -195,7 +195,7 @@ void showPage(uint32_t pressedAt = 0) {
   const uint32_t t2 = millis();
   // Presses until now came before the new page was visible: drop them (an
   // impatient second press). Presses from now on count (see loop()).
-  dropQueuedPresses();
+  dropQueuedPresses("before the new page was visible");
   memset(fb, 0x00, 48000);
   target.format = FrameFormat::X4GrayLsb;
   reader->drawOpenPage(target);
@@ -250,6 +250,7 @@ void prepareNext() {
   uint32_t p = 0;
   if (!peek(+1, &c, &p)) return;
   const uint32_t t0 = millis();
+  Serial.printf("[PREP] start ch %u p %u\n", static_cast<unsigned>(c), static_cast<unsigned>(p + 1));
   if (reader->beginPage(c, p)) {
     prepared = true;
     prepChapter = c;
@@ -266,10 +267,12 @@ void prepareNext() {
   }
 }
 
-void dropQueuedPresses() {
+// Drops queued presses and logs how many (`why` says when).
+void dropQueuedPresses(const char* why) {
   uint8_t ignored = 0;
-  while (input.popPress(ignored)) {
-  }
+  int n = 0;
+  while (input.popPress(ignored)) ++n;
+  if (n > 0) Serial.printf("[INPUT] dropped %d press(es): %s\n", n, why);
 }
 
 bool step(int dir) {
@@ -490,7 +493,7 @@ void setup() {
     showPage(pressedAt);
   }
   Serial.println("[BENCH] done");
-  dropQueuedPresses();
+  dropQueuedPresses("during the benchmark");
   prepareNext();
 }
 
@@ -510,8 +513,9 @@ void loop() {
     delay(10);
     return;
   }
-  dropQueuedPresses();  // at most one turn per press burst
+  dropQueuedPresses("same burst as the press being handled");  // at most one turn per burst
   const uint32_t pressedAt = millis();
+  Serial.printf("[INPUT] press %u at %u ms\n", button, static_cast<unsigned>(pressedAt));
   int dir = 0;
   if (button == InputManager::BTN_DOWN || button == InputManager::BTN_RIGHT) dir = +1;
   if (button == InputManager::BTN_UP || button == InputManager::BTN_LEFT) dir = -1;
@@ -519,7 +523,12 @@ void loop() {
     logHeap("on request");
     logFonts();
   }
-  if (dir != 0 && step(dir)) {
+  if (dir == 0 && button != InputManager::BTN_CONFIRM) {
+    Serial.printf("[INPUT] button %u: no action\n", button);
+  }
+  const bool moved_ok = dir != 0 && step(dir);
+  if (dir != 0 && !moved_ok) Serial.println("[INPUT] no page in that direction");
+  if (moved_ok) {
     Serial.printf("[INPUT] turn to ch %u p %u\n", static_cast<unsigned>(chapter), static_cast<unsigned>(page + 1));
     showPage(pressedAt);
     uint8_t queued = 0;
@@ -528,7 +537,8 @@ void loop() {
       // before any preparation (a prepared page would not match it anyway).
       pendingButton = queued;
       havePending = true;
-      dropQueuedPresses();
+      Serial.println("[INPUT] press during the gray pass: kept for the next turn");
+      dropQueuedPresses("after the kept press");
       return;
     }
     prepareNext();
