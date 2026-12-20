@@ -1,0 +1,269 @@
+#include "reader.h"
+
+#include <render/PageRenderer.h>
+#include <text/hyph_en_us.h>
+
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+
+namespace xo {
+
+using namespace freeink::book;
+using freeink::font::StyleBold;
+using freeink::font::StyleItalic;
+using freeink::font::StyleNone;
+
+const char* renderModeName(RenderMode mode) {
+  switch (mode) {
+    case RenderMode::FreeInkDither: return "freeink-dither";
+    case RenderMode::Aa4: return "aa4";
+    case RenderMode::Bw: return "bw";
+  }
+  return "?";
+}
+
+namespace {
+
+bool readFile(const std::string& path, std::vector<uint8_t>* out) {
+  FILE* f = fopen(path.c_str(), "rb");
+  if (f == nullptr) return false;
+  fseek(f, 0, SEEK_END);
+  const long size = ftell(f);
+  fseek(f, 0, SEEK_SET);
+  out->resize(static_cast<size_t>(size));
+  const bool ok = fread(out->data(), 1, out->size(), f) == out->size();
+  fclose(f);
+  return ok;
+}
+
+uint32_t fnv1a(const void* data, size_t len, uint32_t h = 2166136261u) {
+  const auto* p = static_cast<const uint8_t*>(data);
+  for (size_t i = 0; i < len; ++i) h = (h ^ p[i]) * 16777619u;
+  return h;
+}
+
+// The X4 anti-aliasing levels: 2-bit coverage with CrossPoint's --darken-aa
+// thresholds on 4-bit coverage (3, 6, 10), drawn as white, light gray, dark
+// gray and black.
+constexpr uint8_t kLevelGray[4] = {255, 196, 124, 17};
+uint8_t level4(uint8_t gray) {
+  const uint8_t cov4 = static_cast<uint8_t>((255 - gray) >> 4);
+  return cov4 >= 10 ? 3 : cov4 >= 6 ? 2 : cov4 >= 3 ? 1 : 0;
+}
+
+}  // namespace
+
+Reader::Reader() = default;
+Reader::~Reader() = default;
+
+bool Reader::open(const std::string& epubPath, const Options& options, std::string* error) {
+  options_ = options;
+  bookBuf_.assign(budget_.book, 0);
+  layoutBuf_.assign(budget_.layout, 0);
+  renderBuf_.assign(budget_.render, 0);
+  sheetBuf_.assign(budget_.sheet, 0);
+  indexBuf_.assign(64 * 1024, 0);
+  bookArena_.init(bookBuf_.data(), bookBuf_.size());
+  layoutArena_.init(layoutBuf_.data(), layoutBuf_.size());
+  renderArena_.init(renderBuf_.data(), renderBuf_.size());
+  sheetArena_.init(sheetBuf_.data(), sheetBuf_.size());
+  indexArena_.init(indexBuf_.data(), indexBuf_.size());
+
+  if (!source_.open(epubPath)) {
+    *error = "cannot open " + epubPath;
+    return false;
+  }
+  const BookStatus status = book_.open(source_, bookArena_, layoutArena_);
+  layoutArena_.reset();
+  if (status != BookStatus::Ok) {
+    *error = std::string("book open: ") + bookStatusName(status);
+    return false;
+  }
+
+  // Book stylesheet from every CSS item in the manifest.
+  CssStylesheetBuilder builder;
+  builder.begin(sheetArena_);
+  for (size_t m = 0; m < book_.manifestCount(); ++m) {
+    const ManifestItem* item = book_.manifestItem(m);
+    if (strcmp(item->mediaType, "text/css") != 0) continue;
+    const ZipEntry* entry = book_.zip().find(item->href);
+    if (entry == nullptr) continue;
+    builder.addSheet(source_, *entry, layoutArena_);
+    layoutArena_.reset();
+    ++cssSheets_;
+  }
+  sheet_ = builder.finish();
+  cssSkipped_ = builder.skippedSheets();
+
+  if (!loadFonts(error)) return false;
+  if (options_.hyphenate) hyphenator_.init(k_hyph_en_us, k_hyph_en_us_size);
+
+  params_.pageWidth = options_.pageWidth;
+  params_.pageHeight = options_.pageHeight;
+  params_.baseSizePx = options_.sizePx;
+  params_.font = &fonts_;
+  params_.stylesheet = &sheet_;
+  params_.defaultAlign = options_.justify ? TextAlign::Justify : TextAlign::Left;
+  params_.language = book_.metadata().language[0] != '\0' ? book_.metadata().language : "en";
+  if (hyphenator_.ready()) params_.hyphenator = &hyphenator_;
+
+  uint32_t fontPrint = 0;
+  for (const auto& face : faces_) fontPrint = fnv1a(face->data.data(), 4096, fontPrint ^ face->data.size());
+  generation_ = layoutGenerationHash(params_, fontPrint);
+
+  // One cache folder for each book file.
+  const uint32_t bookId = fnv1a(epubPath.data(), epubPath.size()) ^ static_cast<uint32_t>(source_.size());
+  char folder[32];
+  snprintf(folder, sizeof(folder), "/book_%08x", bookId);
+  if (!cache_.init(options_.cacheDir + folder)) {
+    *error = "cannot create cache folder " + options_.cacheDir + folder;
+    return false;
+  }
+
+  chapters_.clear();
+  for (size_t s = 0; s < book_.spineCount(); ++s) {
+    ChapterInfo info;
+    info.href = book_.spineItem(s)->href;
+    char name[64];
+    pageCacheName(static_cast<uint16_t>(s), generation_, name, sizeof(name));
+    info.cacheName = name;
+    chapters_.push_back(info);
+  }
+  return true;
+}
+
+bool Reader::loadFonts(std::string* error) {
+  const struct {
+    const char* file;
+    uint8_t style;
+  } files[] = {
+      {"Bitter-Medium.ttf", StyleNone},
+      {"Bitter-Bold.ttf", StyleBold},
+      {"Bitter-MediumItalic.ttf", StyleItalic},
+      {"Bitter-BoldItalic.ttf", static_cast<uint8_t>(StyleBold | StyleItalic)},
+  };
+  for (const auto& f : files) {
+    auto face = std::make_unique<Face>();
+    const std::string path = options_.fontDir + "/" + f.file;
+    if (!readFile(path, &face->data)) {
+      *error = "cannot read font " + path;
+      return false;
+    }
+    face->arenaBuf.assign(budget_.glyph, 0);
+    face->arena.init(face->arenaBuf.data(), face->arenaBuf.size());
+    face->font.setEmSizing(true);  // sizePx is the em, as CSS font-size
+    if (!face->font.init(face->data.data(), static_cast<uint32_t>(face->data.size()), face->arena)) {
+      *error = "cannot parse font " + path;
+      return false;
+    }
+    fonts_.add(&face->font, f.style);
+    faces_.push_back(std::move(face));
+  }
+  return true;
+}
+
+const ChapterInfo& Reader::layoutChapter(size_t index) {
+  ChapterInfo& info = chapters_[index];
+  if (info.laidOut) return info;
+  info.laidOut = true;
+
+  // A complete cache file from an earlier run is reused, as on a device.
+  PageCacheReader existing;
+  indexArena_.reset();
+  if (cache_.exists(info.cacheName.c_str()) &&
+      existing.open(cache_, info.cacheName.c_str(), generation_, indexArena_) == BookStatus::Ok &&
+      !existing.isPartial()) {
+    info.pages = existing.pageCount();
+    return info;
+  }
+
+  const ZipEntry* entry = book_.zip().find(info.href.c_str());
+  if (entry == nullptr) {
+    info.status = BookStatus::NotFound;
+    return info;
+  }
+  indexArena_.reset();
+  layoutArena_.init(layoutBuf_.data(), layoutBuf_.size());  // also resets the high-water mark
+  PageCacheWriter writer;
+  if (!writer.begin(cache_, info.cacheName.c_str(), generation_, indexArena_)) {
+    info.status = BookStatus::IoError;
+    return info;
+  }
+  uint32_t pages = 0;
+  uint32_t totalChars = 0;
+  const auto t0 = std::chrono::steady_clock::now();
+  info.status = ChapterLayout::layout(source_, book_.zip(), *entry, info.href.c_str(), params_, layoutArena_,
+                                      writer, &pages, &totalChars);
+  writer.setTotalChars(totalChars);
+  const bool finished = writer.finish();
+  info.layoutMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  info.layoutHighWater = layoutArena_.highWater();
+  if (info.status == BookStatus::Ok && !finished) info.status = BookStatus::IoError;
+  info.pages = writer.pageCount();
+  layoutArena_.reset();
+  return info;
+}
+
+bool Reader::openPage(size_t chapterIndex, uint32_t pageIndex, Page* page, size_t* mark) {
+  const ChapterInfo& info = layoutChapter(chapterIndex);
+  if (pageIndex >= info.pages) return false;
+  indexArena_.reset();
+  PageCacheReader reader;
+  if (reader.open(cache_, info.cacheName.c_str(), generation_, indexArena_) != BookStatus::Ok) return false;
+  *mark = renderArena_.mark();
+  return reader.readPage(pageIndex, renderArena_, page) == BookStatus::Ok;
+}
+
+bool Reader::forEachPage(size_t chapterIndex, const std::function<bool(const Page&)>& visit) {
+  const ChapterInfo& info = layoutChapter(chapterIndex);
+  for (uint32_t p = 0; p < info.pages; ++p) {
+    Page page{};
+    size_t mark = 0;
+    if (!openPage(chapterIndex, p, &page, &mark)) return false;
+    const bool more = visit(page);
+    renderArena_.release(mark);
+    if (!more) break;
+  }
+  return true;
+}
+
+bool Reader::renderPage(size_t chapterIndex, uint32_t pageIndex, RenderMode mode, Image* out) {
+  Page page{};
+  size_t mark = 0;
+  if (!openPage(chapterIndex, pageIndex, &page, &mark)) return false;
+
+  const int w = options_.pageWidth;
+  const int h = options_.pageHeight;
+  out->width = w;
+  out->height = h;
+  out->gray.assign(static_cast<size_t>(w) * h, 255);
+
+  BookStatus status;
+  if (mode == RenderMode::FreeInkDither) {
+    const int rowBytes = (w + 7) / 8;
+    std::vector<uint8_t> fb(static_cast<size_t>(rowBytes) * h, 0xFF);  // set bit = white
+    FrameTarget target{fb.data(), static_cast<int16_t>(w), static_cast<int16_t>(h),
+                       static_cast<int16_t>(rowBytes), FrameFormat::Mono1Dithered, FrameRotation::None};
+    status = PageRenderer::render(page, fonts_, source_, book_.zip(), renderArena_, target);
+    for (int y = 0; y < h; ++y) {
+      for (int x = 0; x < w; ++x) {
+        const bool white = fb[static_cast<size_t>(y) * rowBytes + x / 8] & (0x80 >> (x % 8));
+        out->gray[static_cast<size_t>(y) * w + x] = white ? 255 : 0;
+      }
+    }
+  } else {
+    std::vector<uint8_t> fb(static_cast<size_t>(w) * h, 255);
+    FrameTarget target{fb.data(), static_cast<int16_t>(w), static_cast<int16_t>(h), static_cast<int16_t>(w),
+                       FrameFormat::Gray8, FrameRotation::None};
+    status = PageRenderer::render(page, fonts_, source_, book_.zip(), renderArena_, target);
+    for (size_t i = 0; i < fb.size(); ++i) {
+      const uint8_t lv = level4(fb[i]);
+      out->gray[i] = mode == RenderMode::Aa4 ? kLevelGray[lv] : (lv ? 0 : 255);
+    }
+  }
+  renderArena_.release(mark);
+  return status == BookStatus::Ok;
+}
+
+}  // namespace xo

@@ -1,0 +1,258 @@
+// se-probe: lays out se-probe.epub with the simulator core and checks the
+// page records (run position, size, style flags) against what Standard
+// Ebooks' CSS asks for. The baseline (FreeInk as it is) is expected to fail
+// several checks; the results table is the baseline record.
+//
+//   se-probe [--dump] [--strict] [--out DIR] se-probe.epub
+//     --dump    print every text run
+//     --strict  exit status = number of failed checks (default 0)
+
+#include <sys/stat.h>
+
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "../../sim/core/reader.h"
+
+namespace {
+
+using freeink::font::StyleBold;
+using freeink::font::StyleItalic;
+
+struct Run {
+  size_t chapter;
+  uint32_t page;
+  std::string text;
+  int x;
+  int baseline;
+  int size;
+  uint8_t flags;
+};
+
+struct Check {
+  std::string id;
+  std::string seRule;
+  std::string expected;
+  std::string measured;
+  bool pass;
+};
+
+const Run* find(const std::vector<Run>& runs, const char* word) {
+  for (const auto& r : runs) {
+    if (r.text.find(word) != std::string::npos) return &r;
+  }
+  return nullptr;
+}
+
+// Leftmost x of the line that holds `r`.
+int lineLeft(const std::vector<Run>& runs, const Run& r) {
+  int left = r.x;
+  for (const auto& o : runs) {
+    if (o.chapter == r.chapter && o.page == r.page && o.baseline == r.baseline && o.x < left) left = o.x;
+  }
+  return left;
+}
+
+// The first baseline below `r` on the same page, or -1.
+int nextBaseline(const std::vector<Run>& runs, const Run& r) {
+  int best = -1;
+  for (const auto& o : runs) {
+    if (o.chapter == r.chapter && o.page == r.page && o.baseline > r.baseline && (best < 0 || o.baseline < best)) {
+      best = o.baseline;
+    }
+  }
+  return best;
+}
+
+int leftAtBaseline(const std::vector<Run>& runs, const Run& r, int baseline) {
+  int left = 1 << 30;
+  for (const auto& o : runs) {
+    if (o.chapter == r.chapter && o.page == r.page && o.baseline == baseline && o.x < left) left = o.x;
+  }
+  return left;
+}
+
+std::string fmt(const char* f, double a, double b = 0) {
+  char buf[128];
+  snprintf(buf, sizeof(buf), f, a, b);
+  return buf;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  bool dump = false, strict = false;
+  std::string outDir = "out/se-probe";
+  const char* bookPath = nullptr;
+  xo::Options options;
+  for (int a = 1; a < argc; ++a) {
+    const std::string arg = argv[a];
+    if (arg == "--dump") dump = true;
+    else if (arg == "--strict") strict = true;
+    else if (arg == "--out" && a + 1 < argc) outDir = argv[++a];
+    else if (arg == "--fonts" && a + 1 < argc) options.fontDir = argv[++a];
+    else if (arg[0] != '-') bookPath = argv[a];
+  }
+  if (bookPath == nullptr) {
+    fprintf(stderr, "usage: se-probe [--dump] [--strict] se-probe.epub\n");
+    return 2;
+  }
+  options.cacheDir = outDir + "/cache";
+
+  xo::Reader reader;
+  std::string error;
+  if (!reader.open(bookPath, options, &error)) {
+    fprintf(stderr, "%s\n", error.c_str());
+    return 2;
+  }
+  std::vector<Run> runs;
+  for (size_t c = 0; c < reader.chapterCount(); ++c) {
+    reader.forEachPage(c, [&](const xo::Page& page) {
+      for (uint16_t i = 0; i < page.runCount; ++i) {
+        const auto& r = page.runs[i];
+        runs.push_back({c, page.pageIndex, std::string(r.text, r.len), r.x, r.baselineY, r.sizePx, r.styleFlags});
+      }
+      return true;
+    });
+  }
+  if (dump) {
+    for (const auto& r : runs) {
+      printf("ch%zu p%u x=%4d y=%4d size=%3d flags=%02x  %s\n", r.chapter, r.page, r.x, r.baseline, r.size, r.flags,
+             r.text.c_str());
+    }
+  }
+
+  const int margin = reader.params().marginLeft;
+  const int base = reader.params().baseSizePx;
+  const int pageW = reader.params().pageWidth;
+  std::vector<Check> checks;
+  const auto add = [&](const char* id, const char* rule, const std::string& expected, const Run* r,
+                       const std::function<std::pair<bool, std::string>(const Run&)>& test) {
+    if (r == nullptr) {
+      checks.push_back({id, rule, expected, "text not found", false});
+      return;
+    }
+    const auto [ok, measured] = test(*r);
+    checks.push_back({id, rule, expected, measured, ok});
+  };
+
+  const Run* alpha = find(runs, "Alphaword");
+  const Run* bravo = find(runs, "Bravoword");
+  int lineStep = 0;
+  if (alpha != nullptr) {
+    const int next = nextBaseline(runs, *alpha);
+    if (next > 0) lineStep = next - alpha->baseline;
+  }
+
+  add("body-size", "p (body text keeps its size)", fmt("%.0f px", base), bravo, [&](const Run& r) {
+    return std::make_pair(std::abs(r.size - base) <= 1, fmt("%.0f px", r.size));
+  });
+  add("indent-after-heading", "hgroup + p { text-indent: 0 }", fmt("x = %.0f (no indent)", margin), alpha,
+      [&](const Run& r) { return std::make_pair(r.x <= margin + 1, fmt("x = %.0f", r.x)); });
+  add("indent-body", "p { text-indent: 1em }", fmt("x >= %.0f (indent)", margin + 0.8 * base), bravo,
+      [&](const Run& r) { return std::make_pair(r.x >= margin + 0.8 * base, fmt("x = %.0f", r.x)); });
+  add("indent-after-hr", "hr + p { text-indent: 0 }", fmt("x = %.0f (no indent)", margin), find(runs, "Deltaword"),
+      [&](const Run& r) { return std::make_pair(r.x <= margin + 1, fmt("x = %.0f", r.x)); });
+
+  const Run* heading = nullptr;
+  for (const auto& r : runs) {
+    if (r.chapter == 1 && r.text == "I") heading = &r;
+  }
+  add("heading-centered", "h2 { text-align: center }", "centered", heading, [&](const Run& r) {
+    return std::make_pair(r.x > pageW / 3, fmt("x = %.0f", r.x));
+  });
+  add("heading-bold", "h2 (bold by default)", "bold", heading,
+      [&](const Run& r) { return std::make_pair((r.flags & StyleBold) != 0, (r.flags & StyleBold) ? "bold" : "regular"); });
+
+  const Run* subtitle = find(runs, "Quietsubtitle");
+  add("subtitle-centered", "h2, hgroup { text-align: center }", "centered", subtitle, [&](const Run& r) {
+    const int left = lineLeft(runs, r);
+    return std::make_pair(left > margin + base, fmt("line starts at x = %.0f", left));
+  });
+  add("subtitle-size", "hgroup > h2 + p { font-size: 1.17em }", fmt("about %.0f px (1.17 em)", base * 1.17), subtitle,
+      [&](const Run& r) { return std::make_pair(r.size >= base * 1.1, fmt("%.0f px", r.size)); });
+  add("subtitle-small-caps", "hgroup { font-variant: small-caps }", "small caps", subtitle, [&](const Run&) {
+    return std::make_pair(false, std::string("no small-caps support in the engine"));
+  });
+  add("b-regular-weight", "b { font-weight: normal }", "regular weight", find(runs, "Charlieword"),
+      [&](const Run& r) { return std::make_pair((r.flags & StyleBold) == 0, (r.flags & StyleBold) ? "bold" : "regular"); });
+  add("b-small-caps", "b { font-variant: small-caps }", "small caps", find(runs, "Charlieword"), [&](const Run&) {
+    return std::make_pair(false, std::string("no small-caps support in the engine"));
+  });
+  add("i-italic", "<i> (italic by default)", "italic", find(runs, "Italic"), [&](const Run& r) {
+    return std::make_pair((r.flags & StyleItalic) != 0, (r.flags & StyleItalic) ? "italic" : "upright");
+  });
+  add("i-em-upright", "i > em { font-style: normal }", "upright", find(runs, "Nestedword"), [&](const Run& r) {
+    return std::make_pair((r.flags & StyleItalic) == 0, (r.flags & StyleItalic) ? "italic" : "upright");
+  });
+
+  const Run* echo1 = find(runs, "Echoone");
+  const Run* echo2 = find(runs, "Echotwo");
+  add("verse-no-blank-line", "span + br { display: none }", "line two follows line one directly", echo1,
+      [&](const Run& r) {
+        if (echo2 == nullptr || lineStep == 0) return std::make_pair(false, std::string("line two not found"));
+        const int gap = echo2->baseline - r.baseline;
+        return std::make_pair(gap > 0 && gap <= lineStep * 1.3, fmt("gap %.0f px (body line %.0f px)", gap, lineStep));
+      });
+  add("verse-hanging-indent", "p > span { padding-left: 1em; text-indent: -1em }",
+      "wrapped part indented 1 em", find(runs, "Echothree"), [&](const Run& r) {
+        const int next = nextBaseline(runs, r);
+        if (next < 0) return std::make_pair(false, std::string("no next line"));
+        const int contX = leftAtBaseline(runs, r, next);
+        return std::make_pair(contX >= r.x + 0.5 * base, fmt("line x = %.0f, continuation x = %.0f", r.x, contX));
+      });
+
+  add("verse-regular-weight", "hgroup > p.first-child { font-weight: bold } (hgroup only)", "regular weight",
+      echo1, [&](const Run& r) {
+        return std::make_pair((r.flags & StyleBold) == 0, (r.flags & StyleBold) ? "bold" : "regular");
+      });
+  add("blockquote-upright", "blockquote (no font-style in SE CSS)", "upright", echo1, [&](const Run& r) {
+    return std::make_pair((r.flags & StyleItalic) == 0, (r.flags & StyleItalic) ? "italic" : "upright");
+  });
+  add("blockquote-indent", "blockquote { margin-left: 2.5em }", fmt("x >= %.0f", margin + 2 * base), echo1,
+      [&](const Run& r) { return std::make_pair(r.x >= margin + 2 * base, fmt("x = %.0f", r.x)); });
+
+  const Run* dear = find(runs, "Golfword");
+  add("indent-after-salutation", ".z3998-salutation + p { text-indent: 0 }", "same x as the salutation",
+      find(runs, "Hotelword"), [&](const Run& r) {
+        if (dear == nullptr) return std::make_pair(false, std::string("salutation not found"));
+        const int dx = lineLeft(runs, *dear);
+        return std::make_pair(r.x <= dx + 1, fmt("x = %.0f, salutation x = %.0f", r.x, dx));
+      });
+  add("signature-right", "footer { text-align: right }", "right-aligned", find(runs, "Indiaword"), [&](const Run& r) {
+    return std::make_pair(lineLeft(runs, r) > pageW / 2, fmt("line starts at x = %.0f", lineLeft(runs, r)));
+  });
+  {
+    const Run* hidden = find(runs, "Probetitle");
+    checks.push_back({"titlepage-hidden", "titlepage h1, p { position: absolute; left: -999em }", "title text hidden",
+                      hidden == nullptr ? "hidden" : "shown", hidden == nullptr});
+  }
+
+  // Report.
+  int failed = 0;
+  for (const auto& c : checks) failed += c.pass ? 0 : 1;
+  mkdir(outDir.c_str(), 0755);
+  FILE* md = fopen((outDir + "/results.md").c_str(), "wb");
+  printf("%-24s %-6s %s\n", "check", "result", "measured");
+  if (md != nullptr) {
+    fprintf(md, "| Check | SE rule | Expected | Measured | Result |\n|---|---|---|---|---|\n");
+  }
+  for (const auto& c : checks) {
+    printf("%-24s %-6s %s\n", c.id.c_str(), c.pass ? "pass" : "FAIL", c.measured.c_str());
+    if (md != nullptr) {
+      fprintf(md, "| `%s` | `%s` | %s | %s | %s |\n", c.id.c_str(), c.seRule.c_str(), c.expected.c_str(),
+              c.measured.c_str(), c.pass ? "pass" : "**fail**");
+    }
+  }
+  printf("%zu checks, %d passed, %d failed\n", checks.size(), static_cast<int>(checks.size()) - failed, failed);
+  if (md != nullptr) {
+    fprintf(md, "\n%zu checks, %d passed, %d failed.\n", checks.size(), static_cast<int>(checks.size()) - failed,
+            failed);
+    fclose(md);
+  }
+  return strict ? failed : 0;
+}
