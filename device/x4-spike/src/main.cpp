@@ -151,12 +151,15 @@ void message(const char* text) {
 // black-and-white pass, then the LSB and MSB gray planes, then the B/W page
 // again to restore the controller's baseline.
 bool step(int dir);
+void dropQueuedPresses();
 
 // The page opened ahead of time while the device waited (prepareNext()).
 bool prepared = false;
 size_t prepChapter = 0;
 uint32_t prepPage = 0;
-bool prepDrawn = false;  // the frame buffer already holds the prepared page's B/W pass
+bool prepDrawn = false;
+bool havePending = false;  // a press during the gray pass, for the next turn
+uint8_t pendingButton = 0;  // the frame buffer already holds the prepared page's B/W pass
 BookStatus prepStatus = BookStatus::Ok;
 
 void showPage(uint32_t pressedAt = 0) {
@@ -190,6 +193,9 @@ void showPage(uint32_t pressedAt = 0) {
     display.displayGrayscaleBase(EInkDisplay::FAST_REFRESH);
   }
   const uint32_t t2 = millis();
+  // Presses until now came before the new page was visible: drop them (an
+  // impatient second press). Presses from now on count (see loop()).
+  dropQueuedPresses();
   memset(fb, 0x00, 48000);
   target.format = FrameFormat::X4GrayLsb;
   reader->drawOpenPage(target);
@@ -493,13 +499,18 @@ void loop() {
     delay(50);
     return;
   }
-  // One press, one turn. Presses that arrive while a page draws are
-  // dropped, so an impatient second press does not skip a page.
+  // One press, one turn. Presses before a new page is visible are dropped
+  // (showPage); one press after it, during the gray pass, turns the next
+  // page right after the gray pass.
   uint8_t button = 0;
-  if (!input.popPress(button)) {
+  if (havePending) {
+    button = pendingButton;
+    havePending = false;
+  } else if (!input.popPress(button)) {
     delay(10);
     return;
   }
+  dropQueuedPresses();  // at most one turn per press burst
   const uint32_t pressedAt = millis();
   int dir = 0;
   if (button == InputManager::BTN_DOWN || button == InputManager::BTN_RIGHT) dir = +1;
@@ -511,7 +522,15 @@ void loop() {
   if (dir != 0 && step(dir)) {
     Serial.printf("[INPUT] turn to ch %u p %u\n", static_cast<unsigned>(chapter), static_cast<unsigned>(page + 1));
     showPage(pressedAt);
-    dropQueuedPresses();
+    uint8_t queued = 0;
+    if (input.popPress(queued)) {
+      // A press during the gray pass: keep it for the next loop() round,
+      // before any preparation (a prepared page would not match it anyway).
+      pendingButton = queued;
+      havePending = true;
+      dropQueuedPresses();
+      return;
+    }
     prepareNext();
   }
 }
