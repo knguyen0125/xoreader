@@ -147,6 +147,97 @@ void message(const char* text) {
   Serial.printf("[MSG] %s\n", text);
 }
 
+// Lays out chapter `c` if needed and logs why and how long it took.
+const xo::ChapterInfo& ensureLaidOut(size_t c, const char* why) {
+  if (reader->chapter(c).laidOut) return reader->chapter(c);
+  const bool cached = reader->chapterReady(c);
+  const uint32_t t0 = millis();
+  const xo::ChapterInfo& info = reader->layoutChapter(c);
+  Serial.printf("[LAYOUT] ch %u %s (%s): %u pages, %u ms, %s, layout block peak %u B, min heap %u\n",
+                static_cast<unsigned>(c), info.href.c_str(), why, static_cast<unsigned>(info.pages),
+                static_cast<unsigned>(millis() - t0), cached ? "from cache" : "laid out",
+                static_cast<unsigned>(info.layoutHighWater),
+                static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)));
+  return info;
+}
+
+// Lays out the chapters that a step in `dir` from the current position
+// enters (an empty chapter is skipped, as step() does).
+void ensureStepLaidOut(int dir, size_t fromChapter, uint32_t fromPage, const char* why) {
+  if (dir > 0) {
+    if (fromPage + 1 < reader->chapter(fromChapter).pages) return;
+    for (size_t c = fromChapter + 1; c < reader->chapterCount(); ++c) {
+      if (ensureLaidOut(c, why).pages > 0) return;
+    }
+    return;
+  }
+  if (fromPage > 0) return;
+  for (size_t c = fromChapter; c-- > 0;) {
+    if (ensureLaidOut(c, why).pages > 0) return;
+  }
+}
+
+// The chapter that a step in `dir` enters, or SIZE_MAX when it stays in
+// the current chapter or the book ends.
+size_t stepInto(int dir) {
+  if (dir > 0) {
+    if (page + 1 < reader->chapter(chapter).pages) return SIZE_MAX;
+    return chapter + 1 < reader->chapterCount() ? chapter + 1 : SIZE_MAX;
+  }
+  if (page > 0) return SIZE_MAX;
+  return chapter > 0 ? chapter - 1 : SIZE_MAX;
+}
+
+// Draws `text` in black at (x, baseline) of the portrait page, in the
+// regular face (no gray levels: the message shows in one refresh).
+void drawTextBw(uint8_t* fb, const char* text, int32_t x, int32_t baseline, uint16_t sizePx) {
+  freeink::font::RasterFont* face = fonts.face(0);
+  if (face == nullptr) return;
+  for (const char* s = text; *s != 0; ++s) {
+    uint32_t cp = static_cast<uint8_t>(*s);
+    if (cp == 0xE2 && static_cast<uint8_t>(s[1]) == 0x80 && static_cast<uint8_t>(s[2]) == 0xA6) {
+      cp = 0x2026;  // the UTF-8 ellipsis
+      s += 2;
+    }
+    const freeink::font::GlyphBitmap* g = face->rasterize(cp, sizePx);
+    if (g == nullptr) continue;
+    for (int32_t gy = 0; gy < g->height; ++gy) {
+      for (int32_t gx = 0; gx < g->width; ++gx) {
+        if (g->pixels[gy * g->width + gx] < 128) continue;
+        const int32_t px = baseline + g->yoff + gy;    // portrait y -> panel column
+        const int32_t py = 479 - (x + g->xoff + gx);  // portrait x -> panel row
+        if (px < 0 || px >= 800 || py < 0 || py >= 480) continue;
+        fb[py * 100 + (px >> 3)] &= static_cast<uint8_t>(~(0x80u >> (px & 7)));
+      }
+    }
+    x += g->advance;
+  }
+}
+
+// Shows `text` in a box over the current page, in one fast refresh.
+void showWaitBox(const char* text) {
+  uint8_t* fb = display.getFrameBuffer();
+  FrameTarget target{fb, 800, 480, 100, FrameFormat::X4Bw, FrameRotation::Portrait};
+  memset(fb, 0xFF, 48000);
+  if (reader->beginPage(chapter, page)) {
+    reader->drawOpenPage(target);
+    reader->endPage();
+  }
+  // A white box with a black frame, 360 x 80, at the page centre.
+  const int32_t bx = 60, by = 360, bw = 360, bh = 80;
+  for (int32_t y = by; y < by + bh; ++y) {
+    for (int32_t x = bx; x < bx + bw; ++x) {
+      const bool edge = y < by + 3 || y >= by + bh - 3 || x < bx + 3 || x >= bx + bw - 3;
+      const int32_t px = y, py = 479 - x;
+      uint8_t& b = fb[py * 100 + (px >> 3)];
+      const uint8_t bit = static_cast<uint8_t>(0x80u >> (px & 7));
+      b = edge ? static_cast<uint8_t>(b & ~bit) : static_cast<uint8_t>(b | bit);
+    }
+  }
+  drawTextBw(fb, text, bx + 28, by + 50, 24);
+  display.displayBuffer(EInkDisplay::FAST_REFRESH);
+}
+
 // Draws one page in 4 gray levels, as CrossPoint draws a reader page: the
 // black-and-white pass, then the LSB and MSB gray planes, then the B/W page
 // again to restore the controller's baseline.
@@ -246,6 +337,15 @@ bool peek(int dir, size_t* c, uint32_t* p) {
 // While the device waits: open the next page, read its glyphs and image
 // levels, so a press can start the refresh at once.
 void prepareNext() {
+  // Layout and page drawing share one work block: no page may be open
+  // while a chapter is laid out.
+  if (prepared) {
+    reader->endPage();
+    prepared = false;
+    prepDrawn = false;
+  }
+  // On a chapter's last page, lay out the next chapter now (prefetch).
+  ensureStepLaidOut(+1, chapter, page, "prefetch");
   size_t c = 0;
   uint32_t p = 0;
   if (!peek(+1, &c, &p)) return;
@@ -423,32 +523,18 @@ void setup() {
                 static_cast<unsigned>(reader->sheetArenaHighWater()));
   logHeap("book open");
 
-  // Lay out every chapter (cached files from an earlier boot are reused).
-  uint32_t pages = 0;
-  double totalMs = 0;
-  size_t layoutPeak = 0;
-  for (size_t c = 0; c < reader->chapterCount(); ++c) {
-    const xo::ChapterInfo* infoPtr = nullptr;
-    try {
-      infoPtr = &reader->layoutChapter(c);
-    } catch (const std::bad_alloc&) {
-      Serial.printf("[ERR] chapter %u: memory allocation failed\n", static_cast<unsigned>(c));
-      logHeap("bad_alloc");
-      return;
-    }
-    const xo::ChapterInfo& info = *infoPtr;
-    pages += info.pages;
-    totalMs += info.layoutMs;
-    if (info.layoutHighWater > layoutPeak) layoutPeak = info.layoutHighWater;
-    Serial.printf("[LAYOUT] ch %3u %-40s %s %4u pages %8.0f ms, layout block peak %u B, min heap %u\n",
-                  static_cast<unsigned>(c), info.href.c_str(), freeink::book::bookStatusName(info.status),
-                  static_cast<unsigned>(info.pages), info.layoutMs, static_cast<unsigned>(info.layoutHighWater),
-                  static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)));
+  // Chapters are laid out when needed (ensureLaidOut), not all at boot.
+  const uint32_t tl = millis();
+  try {
+    ensureLaidOut(0, "boot");
+  } catch (const std::bad_alloc&) {
+    Serial.println("[ERR] chapter 0: memory allocation failed");
+    logHeap("bad_alloc");
+    return;
   }
-  Serial.printf("[LAYOUT] total: %u pages, %.0f ms, layout block peak %u B\n", static_cast<unsigned>(pages),
-                totalMs, static_cast<unsigned>(layoutPeak));
+  Serial.printf("[BOOT] first chapter ready %u ms after the book opened\n", static_cast<unsigned>(millis() - tl));
   logFonts();
-  logHeap("all chapters");
+  logHeap("first chapter");
 
   // Automatic page-turn benchmark: 8 text pages from the first chapter with
   // body text, the image pages (PNG and JPEG) of chapter VIII, then the title
@@ -461,10 +547,12 @@ void setup() {
   std::vector<Stop> stops;
   for (size_t c = 0; c < reader->chapterCount() && stops.size() < 8; ++c) {
     if (reader->chapter(c).href.find("chapter-1.") == std::string::npos && stops.empty()) continue;
+    ensureLaidOut(c, "benchmark");
     for (uint32_t p = 0; p < reader->chapter(c).pages && stops.size() < 8; ++p) stops.push_back({c, p});
   }
   for (size_t c = 0; c < reader->chapterCount(); ++c) {
     if (reader->chapter(c).href.find("chapter-8.") != std::string::npos) {
+      ensureLaidOut(c, "benchmark");
       for (uint32_t p = 0; p < reader->chapter(c).pages; ++p) stops.push_back({c, p});
     }
   }
@@ -525,6 +613,20 @@ void loop() {
   }
   if (dir == 0 && button != InputManager::BTN_CONFIRM) {
     Serial.printf("[INPUT] button %u: no action\n", button);
+  }
+  // A step into a chapter with no layout in memory: close any prepared page
+  // first (the layout reuses the work block). With no cache file either,
+  // show a message, because the layout can take some seconds.
+  const size_t into = dir == 0 ? SIZE_MAX : stepInto(dir);
+  if (into != SIZE_MAX && !reader->chapter(into).laidOut) {
+    if (prepared) {
+      reader->endPage();
+      prepared = false;
+      prepDrawn = false;
+    }
+    const bool cached = reader->chapterReady(into);
+    if (!cached) showWaitBox("Preparing chapter\u2026");
+    ensureStepLaidOut(dir, chapter, page, cached ? "on press, cached" : "on press");
   }
   const bool moved_ok = dir != 0 && step(dir);
   if (dir != 0 && !moved_ok) Serial.println("[INPUT] no page in that direction");

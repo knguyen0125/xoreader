@@ -113,6 +113,10 @@ class Reader {
   const ChapterInfo& chapter(size_t index) const { return chapters_[index]; }
   // Lays out the chapter into the page cache if it is not there yet.
   const ChapterInfo& layoutChapter(size_t index);
+  // True when layoutChapter(index) needs no layout: done, or a cache file exists.
+  bool chapterReady(size_t index) {
+    return chapters_[index].laidOut || store_->exists(chapters_[index].cacheName.c_str());
+  }
 
   // Calls `visit` for each page of the chapter, from the page cache.
   bool forEachPage(size_t chapterIndex, const std::function<bool(const Page&)>& visit);
