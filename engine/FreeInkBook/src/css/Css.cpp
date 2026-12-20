@@ -176,6 +176,12 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
     if (containsWord(value, valueLen, "all-small-caps")) decl->smallCaps = 2;
     else if (containsWord(value, valueLen, "small-caps")) decl->smallCaps = 1;
     else if (valueIs("normal")) decl->smallCaps = 0;
+  } else if (propIs("text-transform")) {
+    // XOReader. SE's compatible build writes all-small-caps as
+    // small-caps + text-transform: lowercase.
+    if (valueIs("uppercase")) decl->textTransform = 1;
+    else if (valueIs("lowercase")) decl->textTransform = 2;
+    else if (valueIs("none")) decl->textTransform = 0;
   } else if (propIs("text-align")) {
     if (valueIs("left") || valueIs("start")) decl->align = TextAlign::Left;
     else if (valueIs("right") || valueIs("end")) decl->align = TextAlign::Right;
@@ -495,6 +501,7 @@ void CssDecl::applyOver(const CssDecl& over) {
   if (over.underline >= 0) underline = over.underline;
   if (over.vertAlign >= 0) vertAlign = over.vertAlign;
   if (over.smallCaps >= 0) smallCaps = over.smallCaps;
+  if (over.textTransform >= 0) textTransform = over.textTransform;
   if (over.positionAbsolute >= 0) positionAbsolute = over.positionAbsolute;
   if (over.offscreen >= 0) offscreen = over.offscreen;
   if (over.widthPct >= 0) widthPct = over.widthPct;

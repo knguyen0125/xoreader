@@ -152,6 +152,8 @@ int main(int argc, char** argv) {
     else if (arg == "--out" && a + 1 < argc) outDir = argv[++a];
     else if (arg == "--fonts" && a + 1 < argc) options.fontDir = argv[++a];
     else if (arg == "--cpfont" && a + 1 < argc) options.cpfontDir = argv[++a];
+    else if (arg == "--no-hyphenate") options.hyphenate = false;
+    else if (arg == "--hyphenate") options.hyphenate = true;
     else if (arg == "--size" && a + 1 < argc) options.sizePt = static_cast<uint16_t>(strtoul(argv[++a], nullptr, 10));
     else if (arg == "--align" && a + 1 < argc) options.align = argv[++a];
     else if (arg == "--indent" && a + 1 < argc) options.indent = argv[++a];

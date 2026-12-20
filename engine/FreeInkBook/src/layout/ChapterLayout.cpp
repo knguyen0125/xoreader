@@ -22,6 +22,7 @@
 #include "epub/ImageProbe.h"
 #include "epub/PackageParsers.h"
 #include "epub/XmlSax.h"
+#include "text/CaseMap.h"
 #include "text/SmallCapsBlock.h"
 #include "text/arab_shaping.h"
 
@@ -687,6 +688,7 @@ class LayoutEngine : public XmlHandler {
     root.textIndentPct = 0;
     root.displayNone = false;
     root.insetPx = 0;
+    root.transform = 0;
     stack_[0] = root;
     stackTop_ = 0;
 
@@ -847,10 +849,13 @@ class LayoutEngine : public XmlHandler {
         i += 2;
         continue;
       }
-      // XOReader: small caps. A letter maps to its glyph in the font's
-      // small-caps block (U+E800 + index, SmallCapsBlock.h); without that
-      // block it falls back to the capital.
-      if ((currentFlags() & kStyleSmallCaps) != 0 && (u[0] & 0x80 || (c >= 'A' && c <= 'z'))) {
+      // XOReader: text-transform, then small caps. A letter in small caps
+      // maps to its glyph in the font's small-caps block (U+E800 + index,
+      // SmallCapsBlock.h); without that block it falls back to the capital.
+      // Small caps with text-transform: lowercase are all small caps.
+      const uint8_t transform = stack_[stackTop_].transform;
+      const bool smallCaps = (currentFlags() & kStyleSmallCaps) != 0;
+      if ((smallCaps || transform != 0) && (u[0] & 0x80 || (c >= 'A' && c <= 'z'))) {
         int n = 1;
         uint32_t cp = u[0];
         if (u[0] >= 0xF0 && i + 3 < len) {
@@ -863,7 +868,11 @@ class LayoutEngine : public XmlHandler {
           n = 2;
           cp = (u[0] & 0x1Fu) << 6 | (u[1] & 0x3Fu);
         }
-        const uint32_t mapped = smallCapFor(cp, (currentFlags() & kStyleAllSmallCaps) != 0);
+        const uint32_t cased = transform == 1   ? caseMap::toUpper(cp)
+                               : transform == 2 ? caseMap::toLower(cp)
+                                                : cp;
+        const uint32_t mapped =
+            smallCaps ? smallCapFor(cased, (currentFlags() & kStyleAllSmallCaps) != 0) : cased;
         if (mapped != cp) {
           if (pendingSpace_) {
             appendRaw(' ');
@@ -926,6 +935,7 @@ class LayoutEngine : public XmlHandler {
     int16_t textIndentPct;
     bool displayNone;
     int16_t insetPx;  // XOReader: left margin + padding of the enclosing blocks
+    uint8_t transform;  // XOReader: text-transform, 0 none, 1 uppercase, 2 lowercase
   };
 
   struct ParaStyle {
@@ -967,6 +977,7 @@ class LayoutEngine : public XmlHandler {
     if (decl.smallCaps == 2) next.flags |= kStyleAllSmallCaps;
     if (decl.smallCaps == 0 || decl.smallCaps == 1) next.flags &= static_cast<uint8_t>(~kStyleAllSmallCaps);
     if (decl.smallCaps == 0) next.flags &= static_cast<uint8_t>(~kStyleSmallCaps);
+    if (decl.textTransform >= 0) next.transform = static_cast<uint8_t>(decl.textTransform);
     if (block) {
       const int32_t inset = static_cast<int32_t>(sizePxForPct(next.sizePct)) *
                             ((decl.marginLeftPct > 0 ? decl.marginLeftPct : 0) +
@@ -1768,7 +1779,9 @@ class LayoutEngine : public XmlHandler {
     }
     int16_t runBaseline = baselineY;
     if (sg.span->flags & StyleSuperscript) {
-      runBaseline = static_cast<int16_t>(baselineY - (spanSizePx(*sg.span) * 33) / 100);
+      // XOReader: raise by a third of the paragraph's size, as browsers do
+      // (the superscript's own size gives too small a raise).
+      runBaseline = static_cast<int16_t>(baselineY - (paragraphSizePx() * 33) / 100);
     } else if (sg.span->flags & StyleSubscript) {
       runBaseline = static_cast<int16_t>(baselineY + (spanSizePx(*sg.span) * 12) / 100);
     }
@@ -1864,18 +1877,12 @@ class LayoutEngine : public XmlHandler {
 
   // The small-cap codepoint for `cp`, or `cp` itself (not a letter).
   uint32_t smallCapFor(uint32_t cp, bool allSmallCaps) const {
-    uint32_t lowerCp = cp;
-    if (allSmallCaps) {
-      if ((cp >= 'A' && cp <= 'Z') || (cp >= 0xC0 && cp <= 0xDE && cp != 0xD7)) lowerCp = cp + 0x20;
-      else if (cp >= 0x100 && cp <= 0x17F && (cp & 1) == 0) lowerCp = cp + 1;  // Latin Extended-A pairs (most)
-      else if (cp >= 0x1EA0 && cp <= 0x1EF9 && (cp & 1) == 0) lowerCp = cp + 1;  // Vietnamese
-    }
+    const uint32_t lowerCp = allSmallCaps ? caseMap::toLower(cp) : cp;
     const uint32_t block = smallCapsBlock::glyphFor(lowerCp);
     if (block != 0 && params_.font->covers(block)) return block;
     // No small-caps glyph: the capital (no scaling in this POC).
-    if (lowerCp >= 'a' && lowerCp <= 'z') return lowerCp - 0x20;
-    if (lowerCp >= 0xE0 && lowerCp <= 0xFE && lowerCp != 0xF7) return lowerCp - 0x20;
-    return cp;
+    const uint32_t upper = caseMap::toUpper(lowerCp);
+    return upper != lowerCp ? upper : cp;
   }
 
   void appendCodepoint(uint32_t cp) {

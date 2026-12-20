@@ -47,7 +47,9 @@ Notes:
 | `chapter-12` | Stress: long words, URL, 20 nested `div`, empty elements, invisible characters, `display: none`, `visibility`, `text-transform`, `letter-spacing`, font sizes, negative margin, % indent, `line-height`, drop cap, `:not`, `:nth-child`, `[class^=]`, book `!important`, `:has`, `style` attribute, missing image |
 | `endnotes` | Endnote list and back link |
 
-## Results: 2026-12-20, 14 pt, aa4
+## Results: 2026-12-20, 14 pt, aa4, hyphenation off
+
+Updated after the fixes for all small caps, `text-transform` and the superscript raise (layout revision 1003).
 
 Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or **Fail**.
 
@@ -67,8 +69,8 @@ Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or 
 | Bridgehead | Centered italic | **Pass** | **Fail** |
 | Blockquote | 2.5 em margins on both sides | **Partial**: left margin only; the right margin is ignored | **Fail** |
 | `i`, `em` in `i`, `b`, `strong` | Italic; upright inside; small caps at regular weight | **Pass** | **Fail** |
-| Era abbreviation "AD" | All small caps | **Fail**: full capitals (see "All small caps") | **Fail** |
-| `sup` | Raised superscript | **Partial**: small, but raised only 4 px | **Fail** |
+| Era abbreviation "AD" | All small caps | **Pass** | **Fail** |
+| `sup` | Raised superscript | **Pass**: raised by a third of the paragraph size (about 10 px). The glyph is half the body size, smaller than in browsers. | **Fail** |
 | `sub`, noteref | Lowered subscript; small raised noteref | **Pass** | **Fail** |
 | Old-style figures | `oldstyle-nums` | **Fail**: lining figures (no OpenType figures in `.cpfont`) | **Fail** |
 | Quotes, dashes, ellipses, no-break spaces | Curly quotes; dashes and ellipses do not start a line | **Pass** | **Fail** |
@@ -106,7 +108,7 @@ Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or 
 | ß and "ss" | ß as one letter; "ss" stays | **Pass** |
 | Kerning | Close pairs (AV, To, Ya) | **Pass** (by eye) |
 | Small caps (`b`) | Real small caps | **Pass** |
-| All small caps (acronym) | Capitals as small caps | **Fail**: full capitals; the run has the small-caps flag but not the all-small-caps flag |
+| All small caps (acronym) | Capitals as small caps | **Pass** |
 | Bold, italic, bold italic | Real faces | **Pass** |
 | Combining marks | Marks on their letters | **Pass** |
 
@@ -114,8 +116,8 @@ Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or 
 
 | Test | Expected | XOReader |
 |---|---|---|
-| Long words | Break with hyphens; nothing off the page | **Partial**: one forced break without a hyphen |
-| Long URL | Breaks after `/`, no hyphens | **Fail**: hyphens inside the URL |
+| Long words | Break at the line end; nothing off the page | **Partial**: hyphenation is off by default, so long words break without a hyphen |
+| Long URL | Breaks after `/`, no hyphens | **Partial**: no hyphens with the default settings; with `--hyphenate`, hyphens go inside the URL |
 | No break opportunity | Forced break | **Pass** |
 | 20 nested `div` | Text shows | **Pass** |
 | Empty elements | No blank lines, no extra spaces | **Pass** |
@@ -123,7 +125,8 @@ Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or 
 | Word joiner, soft hyphen, U+FEFF, no-break spaces | No visible effect | **Pass** |
 | `display: none` span | Hidden | **Pass** |
 | `visibility: hidden` | Gap | **Fail**: text shows |
-| `text-transform`, `letter-spacing` | Capitals; letter-spaced | **Fail**: not supported |
+| `text-transform: uppercase` | Capitals | **Pass** |
+| `letter-spacing` | Letter-spaced | **Fail**: not supported |
 | `font-size: 2em`, `.5em` | Bigger, smaller | **Pass** |
 | Negative `margin-left` | Starts left of the margin | **Partial**: ignored, stays on the page |
 | `text-indent: 50%` | Half-width indent | **Fail**: not supported |
@@ -139,13 +142,12 @@ Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or 
 
 | Finding | Effect | Where to look |
 |---|---|---|
+| Fixed: all small caps and `sup` | `se build` writes `all-small-caps` as `small-caps` + `text-transform: lowercase`. The engine now reads `text-transform`. The superscript raise is now a third of the paragraph size, not of the superscript size. | `text/CaseMap.h`, `ChapterLayout.cpp` |
 | Baseline hides almost all text | The SDK matcher uses only the last part of a selector, so `se.css`'s title-page rule (`... p { position: absolute; left: -999em }`) hides every `p` | SDK FreeInkBook (the reason for ADR 0003) |
-| All small caps on inline elements | Acronyms and "AD" stay in full capitals | `Css.cpp` (`all-small-caps` parse) and the inline flag path in `ChapterLayout.cpp` |
 | Book `!important` not applied to `text-align` | A book cannot force alignment | Cascade in `Css.cpp` |
 | No list markers, no table layout | Lists lose numbers; tables and SE drama stack cells | Layout |
 | Blockquote right margin ignored | Letters and quotes are wider than SE intends | `ElemState.insetPx` has a left inset only |
 | No top margin at a page top | Half title, part pages and epigraphs start at the top | Known from the POC |
-| `sup` barely raised | Superscripts look like small text on the baseline | Vertical offset for `vertAlign` |
 | Zero-width space drawn as a space | Gaps in words | `onText` (U+200B) |
 | Missing fallback glyphs | Polytonic Greek, Hebrew, Arabic, CJK, ↩, №, emoji | `scripts/build-cpfonts.sh` uses a reduced fallback set |
 | No ff, ffi, ffl ligatures | "office" shows f + ﬁ | `.cpfont` ligature pairs from the font pipeline |
