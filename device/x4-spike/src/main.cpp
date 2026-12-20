@@ -1,0 +1,364 @@
+// XOReader X4 spike: measures the XOReader engine on the Xteink X4.
+//
+// At boot it opens /xo/book.epub (or the first .epub in /xo) with the fonts
+// in /xo/fonts, lays out every chapter into a page cache in /xo/cache, and
+// logs heap, memory-block peaks and times over USB serial (115200). Then it
+// shows the first page in 4 gray levels. Buttons: Down or Right = next page,
+// Up or Left = previous page, Confirm = log heap and font cache now.
+//
+// Not a reader: no menus, no settings, no sleep. See README.md.
+
+#include <Arduino.h>
+#include <BoardConfig.h>
+#include <EInkDisplay.h>
+#include <InputManager.h>
+#include <SDCardManager.h>
+#include <SPI.h>
+#include <XteinkDetect.h>
+#include <esp_heap_caps.h>
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "reader.h"
+
+namespace {
+
+using freeink::book::BookStatus;
+using freeink::book::FrameFormat;
+using freeink::book::FrameRotation;
+using freeink::book::FrameTarget;
+
+EInkDisplay display(8, 10, 21, 4, 5, 6);  // X4 pins; begin() uses BoardConfig::ACTIVE
+InputManager input;
+
+void logHeap(const char* where) {
+  Serial.printf("[MEM] %-24s free %6u  min %6u  largest %6u\n", where,
+                static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
+                static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)),
+                static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
+}
+
+// --- SD card storage --------------------------------------------------------
+
+class SdBookSource : public freeink::book::BookSource {
+ public:
+  bool open(const char* path) {
+    file_ = SdMan.open(path, O_RDONLY);
+    return static_cast<bool>(file_);
+  }
+  int32_t readAt(uint64_t offset, void* dst, uint32_t len) override {
+    if (!file_.seekSet(offset)) return -1;
+    return file_.read(static_cast<uint8_t*>(dst), len);
+  }
+  uint64_t size() const override { return const_cast<FsFile&>(file_).fileSize(); }
+
+ private:
+  FsFile file_;
+};
+
+class SdFontFile : public xo::FontFileSource {
+ public:
+  explicit SdFontFile(FsFile file) : file_(std::move(file)) {}
+  int32_t readAt(uint32_t offset, void* dst, uint32_t len) override {
+    if (!file_.seekSet(offset)) return -1;
+    return file_.read(static_cast<uint8_t*>(dst), len);
+  }
+  uint32_t size() const override { return static_cast<uint32_t>(const_cast<FsFile&>(file_).fileSize()); }
+
+ private:
+  FsFile file_;
+};
+
+// Page cache files in one folder. One file is written at a time.
+class SdCacheStorage : public freeink::book::CacheStorage {
+ public:
+  bool init(const char* dir) {
+    dir_ = dir;
+    return SdMan.ensureDirectoryExists(dir);
+  }
+  bool exists(const char* name) override { return SdMan.exists(path(name).c_str()); }
+  bool remove(const char* name) override { return SdMan.remove(path(name).c_str()); }
+  int64_t fileSize(const char* name) override {
+    FsFile f = SdMan.open(path(name).c_str(), O_RDONLY);
+    return f ? static_cast<int64_t>(f.fileSize()) : -1;
+  }
+  int32_t readAt(const char* name, uint32_t offset, void* dst, uint32_t len) override {
+    if (readName_ != name || !readFile_) {
+      readFile_ = SdMan.open(path(name).c_str(), O_RDONLY);
+      readName_ = name;
+      if (!readFile_) return -1;
+    }
+    if (!readFile_.seekSet(offset)) return -1;
+    return readFile_.read(static_cast<uint8_t*>(dst), len);
+  }
+  bool beginWrite(const char* name) override {
+    readFile_.close();
+    readName_.clear();
+    writeFile_ = SdMan.open(path(name).c_str(), O_RDWR | O_CREAT | O_TRUNC);
+    return static_cast<bool>(writeFile_);
+  }
+  bool write(const void* data, uint32_t len) override {
+    return writeFile_.write(static_cast<const uint8_t*>(data), len) == len;
+  }
+  bool endWrite() override {
+    const bool ok = writeFile_.sync();
+    writeFile_.close();
+    return ok;
+  }
+  int32_t readBackAt(uint32_t offset, void* dst, uint32_t len) override {
+    if (!writeFile_) return -1;
+    const uint64_t end = writeFile_.curPosition();
+    if (!writeFile_.seekSet(offset)) return -1;
+    const int32_t n = writeFile_.read(static_cast<uint8_t*>(dst), len);
+    writeFile_.seekSet(end);
+    return n;
+  }
+
+ private:
+  std::string path(const char* name) const { return dir_ + "/" + name; }
+  std::string dir_;
+  std::string readName_;
+  FsFile readFile_;
+  FsFile writeFile_;
+};
+
+// --- state ------------------------------------------------------------------
+
+SdBookSource bookSource;
+SdCacheStorage cacheStorage;
+xo::CpFamily fonts;
+std::unique_ptr<xo::Reader> reader;
+size_t chapter = 0;
+uint32_t page = 0;
+bool ready = false;
+uint32_t pagesShown = 0;
+
+void logFonts() {
+  const auto& s = fonts.stats();
+  Serial.printf("[FONT] memory %u B; glyph %u/%u, kern %u/%u, bitmap %u/%u hits/misses, %u reads\n",
+                static_cast<unsigned>(fonts.memoryBytes()), s.glyphHits, s.glyphMisses, s.kernHits, s.kernMisses,
+                s.bitmapHits, s.bitmapMisses, s.reads);
+}
+
+void message(const char* text) {
+  Serial.printf("[MSG] %s\n", text);
+}
+
+// Draws one page in 4 gray levels, as CrossPoint draws a reader page: the
+// black-and-white pass, then the LSB and MSB gray planes, then the B/W page
+// again to restore the controller's baseline.
+void showPage() {
+  uint8_t* fb = display.getFrameBuffer();
+  FrameTarget target{fb, 800, 480, 100, FrameFormat::X4Bw, FrameRotation::Portrait};
+  const uint32_t t0 = millis();
+  memset(fb, 0xFF, 48000);
+  const BookStatus st = reader->renderPageTo(chapter, page, target);
+  const uint32_t t1 = millis();
+  if (pagesShown % 10 == 0) {
+    display.displayBuffer(EInkDisplay::HALF_REFRESH);
+    display.preconditionGrayscale();
+  } else {
+    display.displayGrayscaleBase(EInkDisplay::FAST_REFRESH);
+  }
+  const uint32_t t2 = millis();
+  memset(fb, 0x00, 48000);
+  target.format = FrameFormat::X4GrayLsb;
+  reader->renderPageTo(chapter, page, target);
+  display.copyGrayscaleLsbBuffers(fb);
+  memset(fb, 0x00, 48000);
+  target.format = FrameFormat::X4GrayMsb;
+  reader->renderPageTo(chapter, page, target);
+  display.copyGrayscaleMsbBuffers(fb);
+  const uint32_t t3 = millis();
+  display.displayGrayBuffer();
+  const uint32_t t4 = millis();
+  memset(fb, 0xFF, 48000);
+  target.format = FrameFormat::X4Bw;
+  reader->renderPageTo(chapter, page, target);
+  display.cleanupGrayscaleBuffers(fb);
+  const uint32_t t5 = millis();
+  ++pagesShown;
+  Serial.printf("[PAGE] ch %u p %u/%u status %s: render bw %u ms, bw refresh %u ms, gray planes %u ms, "
+                "gray refresh %u ms, restore %u ms, total %u ms\n",
+                static_cast<unsigned>(chapter), static_cast<unsigned>(page + 1),
+                static_cast<unsigned>(reader->chapter(chapter).pages), freeink::book::bookStatusName(st),
+                static_cast<unsigned>(t1 - t0), static_cast<unsigned>(t2 - t1), static_cast<unsigned>(t3 - t2),
+                static_cast<unsigned>(t4 - t3), static_cast<unsigned>(t5 - t4), static_cast<unsigned>(t5 - t0));
+  logHeap("after page");
+}
+
+bool step(int dir) {
+  if (dir > 0) {
+    if (page + 1 < reader->chapter(chapter).pages) {
+      ++page;
+      return true;
+    }
+    for (size_t c = chapter + 1; c < reader->chapterCount(); ++c) {
+      if (reader->layoutChapter(c).pages > 0) {
+        chapter = c;
+        page = 0;
+        return true;
+      }
+    }
+    return false;
+  }
+  if (page > 0) {
+    --page;
+    return true;
+  }
+  for (size_t c = chapter; c-- > 0;) {
+    const uint32_t n = reader->layoutChapter(c).pages;
+    if (n > 0) {
+      chapter = c;
+      page = n - 1;
+      return true;
+    }
+  }
+  return false;
+}
+
+std::string findBook() {
+  if (SdMan.exists("/xo/book.epub")) return "/xo/book.epub";
+  for (const String& name : SdMan.listFiles("/xo", 100)) {
+    if (name.endsWith(".epub")) return std::string("/xo/") + name.c_str();
+  }
+  return std::string();
+}
+
+bool loadFonts() {
+  int count = 0;
+  for (const String& name : SdMan.listFiles("/xo/fonts", 64)) {
+    if (!name.endsWith(".cpfont")) continue;
+    FsFile f = SdMan.open((std::string("/xo/fonts/") + name.c_str()).c_str(), O_RDONLY);
+    if (f && fonts.addFile(name.c_str(), std::make_unique<SdFontFile>(std::move(f)))) ++count;
+  }
+  std::string error;
+  if (!fonts.finish(&error)) {
+    Serial.printf("[ERR] fonts: %s\n", error.c_str());
+    return false;
+  }
+  Serial.printf("[FONT] %d files: %s\n", count, fonts.describe().c_str());
+  return true;
+}
+
+}  // namespace
+
+void setup() {
+  BoardConfig::holdPowerRails();
+  Serial.begin(115200);
+  const uint32_t waitUntil = millis() + 3000;  // give the USB serial monitor time to attach
+  while (!Serial && millis() < waitUntil) delay(10);
+  Serial.println("\n[XO] XOReader X4 spike");
+  logHeap("boot");
+
+  BoardConfig::selectDevice(BoardConfig::Board::XteinkX4);
+  freeink::applyXteinkDisplayController();
+  SPI.begin(8, 7, 10, 21);
+  input.begin();
+  if (!SdMan.begin()) {
+    message("SD card did not start");
+    return;
+  }
+  display.begin();
+  logHeap("hardware ready");
+
+  if (!loadFonts()) return;
+  logHeap("fonts");
+  const std::string bookPath = findBook();
+  if (bookPath.empty() || !bookSource.open(bookPath.c_str())) {
+    message("no book: copy an EPUB to /xo/book.epub");
+    return;
+  }
+  if (!cacheStorage.init("/xo/cache")) {
+    message("cannot create /xo/cache");
+    return;
+  }
+
+  // Memory blocks for the X4. The host uses 256/192/128/128/64 KB; these
+  // are the first guess, and the log shows each block's peak.
+  xo::ArenaBudget budget;
+  budget.book = 48 * 1024;
+  budget.layout = 124 * 1024;  // the engine's fixed buffers need about 121 KB (host, SMALL profile)
+  budget.render = 24 * 1024;
+  budget.sheet = 32 * 1024;
+  budget.index = 12 * 1024;
+  budget.glyph = 0;
+  Serial.printf("[MEM] budget: book %u, layout %u, render %u, sheet %u, index %u\n",
+                static_cast<unsigned>(budget.book), static_cast<unsigned>(budget.layout),
+                static_cast<unsigned>(budget.render), static_cast<unsigned>(budget.sheet),
+                static_cast<unsigned>(budget.index));
+
+  // Check that the blocks fit before they are allocated (an allocation
+  // failure would stop the firmware).
+  const size_t need = budget.book + budget.layout + budget.render + budget.sheet + budget.index;
+  const size_t freeNow = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+  const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+  Serial.printf("[MEM] blocks need %u B (largest %u B); free %u B, largest free block %u B; %d B left after\n",
+                static_cast<unsigned>(need), static_cast<unsigned>(budget.layout), static_cast<unsigned>(freeNow),
+                static_cast<unsigned>(largest), static_cast<int>(freeNow) - static_cast<int>(need));
+  if (freeNow < need + 16 * 1024 || largest < budget.layout) {
+    message("the memory blocks do not fit on this device; stopped before allocating (see [MEM])");
+    return;
+  }
+  reader = std::make_unique<xo::Reader>();
+  reader->setBudget(budget);
+  reader->useFonts(&fonts);
+  xo::Options options;
+  options.sizePt = 14;
+  std::string error;
+  const uint32_t t0 = millis();
+  if (!reader->openWith(bookSource, cacheStorage, options, &error)) {
+    Serial.printf("[ERR] open %s: %s\n", bookPath.c_str(), error.c_str());
+    logHeap("open failed");
+    return;
+  }
+  Serial.printf("[BOOK] %s: %u chapters, %u CSS rules, open %u ms, book block peak %u B, sheet block peak %u B\n",
+                bookPath.c_str(), static_cast<unsigned>(reader->chapterCount()), reader->cssRules(),
+                static_cast<unsigned>(millis() - t0), static_cast<unsigned>(reader->bookArenaHighWater()),
+                static_cast<unsigned>(reader->sheetArenaHighWater()));
+  logHeap("book open");
+
+  // Lay out every chapter (cached files from an earlier boot are reused).
+  uint32_t pages = 0;
+  double totalMs = 0;
+  size_t layoutPeak = 0;
+  for (size_t c = 0; c < reader->chapterCount(); ++c) {
+    const xo::ChapterInfo& info = reader->layoutChapter(c);
+    pages += info.pages;
+    totalMs += info.layoutMs;
+    if (info.layoutHighWater > layoutPeak) layoutPeak = info.layoutHighWater;
+    Serial.printf("[LAYOUT] ch %3u %-40s %s %4u pages %8.0f ms, layout block peak %u B, min heap %u\n",
+                  static_cast<unsigned>(c), info.href.c_str(), freeink::book::bookStatusName(info.status),
+                  static_cast<unsigned>(info.pages), info.layoutMs, static_cast<unsigned>(info.layoutHighWater),
+                  static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)));
+  }
+  Serial.printf("[LAYOUT] total: %u pages, %.0f ms, layout block peak %u B\n", static_cast<unsigned>(pages),
+                totalMs, static_cast<unsigned>(layoutPeak));
+  logFonts();
+  logHeap("all chapters");
+
+  chapter = 0;
+  page = 0;
+  if (reader->chapter(0).pages == 0) step(+1);
+  ready = true;
+  showPage();
+}
+
+void loop() {
+  input.update();
+  if (!ready) {
+    delay(50);
+    return;
+  }
+  bool moved = false;
+  if (input.wasPressed(InputManager::BTN_DOWN) || input.wasPressed(InputManager::BTN_RIGHT)) moved = step(+1);
+  if (input.wasPressed(InputManager::BTN_UP) || input.wasPressed(InputManager::BTN_LEFT)) moved = step(-1);
+  if (input.wasPressed(InputManager::BTN_CONFIRM)) {
+    logHeap("on request");
+    logFonts();
+  }
+  if (moved) showPage();
+  delay(10);
+}

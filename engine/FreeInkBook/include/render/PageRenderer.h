@@ -34,7 +34,15 @@ namespace book {
 //   Gray8         — one byte per pixel (0 = black); full anti-aliasing for
 //                   grayscale pipelines (IT8951's 16 levels, X3's 2-bit
 //                   planes after quantization downstream).
-enum class FrameFormat : uint8_t { Mono1Dithered, Mono1Sharp, Gray8 };
+// XOReader: X4Bw, X4GrayLsb and X4GrayMsb are the three passes of the X4's
+// 4-level page (as CrossPoint draws it): 1-bit planes, one at a time, into
+// the one panel frame buffer. Levels from 4-bit coverage (thresholds 3, 6,
+// 10, CrossPoint's --darken-aa): black, dark gray, light gray, white.
+//   X4Bw:      buffer prefilled 0xFF; any gray or black clears the bit.
+//   X4GrayLsb: buffer prefilled 0x00; dark gray sets the bit.
+//   X4GrayMsb: buffer prefilled 0x00; dark or light gray sets the bit.
+// Images are dithered in X4Bw and left out of the gray planes.
+enum class FrameFormat : uint8_t { Mono1Dithered, Mono1Sharp, Gray8, X4Bw, X4GrayLsb, X4GrayMsb };
 
 // Rotation from page-logical coordinates into the panel-native framebuffer.
 // The transforms match FreeInkUI's DisplayTarget (Portrait = 90° CW), so a

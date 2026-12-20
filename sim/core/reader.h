@@ -11,6 +11,7 @@
 #include <cache/PageCache.h>
 #include <css/Css.h>
 #include <layout/ChapterLayout.h>
+#include <render/PageRenderer.h>
 #include <text/Hyphenator.h>
 
 #include <functional>
@@ -21,7 +22,9 @@
 #if XO_ENGINE
 #include "CpFont.h"
 #endif
+#if !defined(ARDUINO)
 #include "host_storage.h"
+#endif
 
 namespace xo {
 
@@ -71,6 +74,7 @@ struct ArenaBudget {
   size_t render = 128 * 1024;   // one page read + images
   size_t sheet = 128 * 1024;    // book stylesheet (XOReader rules and compound selectors)
   size_t glyph = 64 * 1024;     // glyph cache for each font face
+  size_t index = 64 * 1024;     // page cache index while a chapter is read or written
 };
 
 class Reader {
@@ -78,7 +82,23 @@ class Reader {
   Reader();
   ~Reader();
 
+#if !defined(ARDUINO)
+  // Host: opens the EPUB file and a cache folder for it under options.cacheDir.
   bool open(const std::string& epubPath, const Options& options, std::string* error);
+#endif
+  // Any platform: the book and the page cache come from the caller and must
+  // outlive the Reader. Call setBudget() and useFonts() first if needed.
+  bool openWith(freeink::book::BookSource& source, freeink::book::CacheStorage& cache, const Options& options,
+                std::string* error);
+  void setBudget(const ArenaBudget& budget) { budget_ = budget; }
+#if XO_ENGINE
+  // Use a font family that the caller loaded (the device reads it from SD).
+  void useFonts(CpFamily* family) { externalFonts_ = family; }
+#endif
+  // Renders a page into any frame target (the X4 passes use its plane formats).
+  BookStatus renderPageTo(size_t chapterIndex, uint32_t pageIndex, const freeink::book::FrameTarget& target);
+  size_t layoutArenaHighWater() const { return layoutArena_.highWater(); }
+  size_t sheetArenaHighWater() const { return sheetArena_.highWater(); }
 
   const freeink::book::BookMetadata& metadata() const { return book_.metadata(); }
   size_t chapterCount() const { return chapters_.size(); }
@@ -101,7 +121,7 @@ class Reader {
   const Options& options() const { return options_; }
   const std::string& fontDescription() const { return fontDescription_; }
 #if XO_ENGINE
-  const CpFamily* cpfont() const { return cpfont_.get(); }
+  const CpFamily* cpfont() const { return family_; }
 #endif
   // Width of UTF-8 text at a size and style, with kerning, in pixels.
   int measure(const std::string& text, uint16_t sizePx, uint8_t styleFlags);
@@ -116,8 +136,12 @@ class Reader {
   std::vector<uint8_t> bookBuf_, layoutBuf_, renderBuf_, sheetBuf_, indexBuf_;
   freeink::book::Arena bookArena_, layoutArena_, renderArena_, sheetArena_, indexArena_;
 
-  HostFileSource source_;
-  HostCacheStorage cache_;
+#if !defined(ARDUINO)
+  HostFileSource hostSource_;
+  HostCacheStorage hostCache_;
+#endif
+  freeink::book::BookSource* src_ = nullptr;
+  freeink::book::CacheStorage* store_ = nullptr;
   freeink::book::Book book_;
   freeink::book::CssStylesheet sheet_;
   freeink::book::CssStylesheet userSheet_;
@@ -138,6 +162,8 @@ class Reader {
   freeink::font::FontChain fonts_;
 #if XO_ENGINE
   std::unique_ptr<CpFamily> cpfont_;
+  CpFamily* externalFonts_ = nullptr;
+  CpFamily* family_ = nullptr;  // the family in use
 #endif
   std::string fontDescription_;
   uint32_t fontPrint_ = 0;

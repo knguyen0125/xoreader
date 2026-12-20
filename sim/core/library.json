@@ -1,0 +1,14 @@
+{
+  "name": "XoReaderCore",
+  "version": "0.1.0",
+  "description": "XOReader Reader: opens a book, lays out chapters into a page cache and renders pages. Shared by the simulator and the device spike.",
+  "dependencies": {
+    "FreeInkBook": "*",
+    "XoFont": "*"
+  },
+  "platforms": "*",
+  "frameworks": "*",
+  "build": {
+    "srcFilter": ["+<reader.cpp>"]
+  }
+}

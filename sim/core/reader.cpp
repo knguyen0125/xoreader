@@ -72,24 +72,45 @@ std::string userStylesheetText(const Options& o) {
 Reader::Reader() = default;
 Reader::~Reader() = default;
 
+#if !defined(ARDUINO)
 bool Reader::open(const std::string& epubPath, const Options& options, std::string* error) {
+  if (!hostSource_.open(epubPath)) {
+    *error = "cannot open " + epubPath;
+    return false;
+  }
+  // One cache folder for each book file.
+  const uint32_t bookId = fnv1a(epubPath.data(), epubPath.size()) ^ static_cast<uint32_t>(hostSource_.size());
+  char folder[32];
+  snprintf(folder, sizeof(folder), "/book_%08x", bookId);
+  if (!hostCache_.init(options.cacheDir + folder)) {
+    *error = "cannot create cache folder " + options.cacheDir + folder;
+    return false;
+  }
+  return openWith(hostSource_, hostCache_, options, error);
+}
+#endif
+
+bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& options, std::string* error) {
   options_ = options;
+  src_ = &source;
+  store_ = &cache;
   bookBuf_.assign(budget_.book, 0);
   layoutBuf_.assign(budget_.layout, 0);
   renderBuf_.assign(budget_.render, 0);
   sheetBuf_.assign(budget_.sheet, 0);
-  indexBuf_.assign(64 * 1024, 0);
+  indexBuf_.assign(budget_.index, 0);
   bookArena_.init(bookBuf_.data(), bookBuf_.size());
   layoutArena_.init(layoutBuf_.data(), layoutBuf_.size());
   renderArena_.init(renderBuf_.data(), renderBuf_.size());
   sheetArena_.init(sheetBuf_.data(), sheetBuf_.size());
   indexArena_.init(indexBuf_.data(), indexBuf_.size());
 
-  if (!source_.open(epubPath)) {
-    *error = "cannot open " + epubPath;
+  if (bookBuf_.size() != budget_.book || layoutBuf_.size() != budget_.layout || renderBuf_.size() != budget_.render ||
+      sheetBuf_.size() != budget_.sheet || indexBuf_.size() != budget_.index) {
+    *error = "cannot allocate the memory blocks";
     return false;
   }
-  const BookStatus status = book_.open(source_, bookArena_, layoutArena_);
+  const BookStatus status = book_.open(*src_, bookArena_, layoutArena_);
   layoutArena_.reset();
   if (status != BookStatus::Ok) {
     *error = std::string("book open: ") + bookStatusName(status);
@@ -98,13 +119,19 @@ bool Reader::open(const std::string& epubPath, const Options& options, std::stri
 
   // Book stylesheet from every CSS item in the manifest.
   CssStylesheetBuilder builder;
-  builder.begin(sheetArena_);
+  // Rule capacity from the sheet budget: a rule (64 B) and two compound
+  // selectors (32 B each) per 128 B, after 4 KB for the user sheet.
+  {
+    const size_t usable = budget_.sheet > 8 * 1024 ? budget_.sheet - 4 * 1024 : budget_.sheet / 2;
+    const uint32_t rules = static_cast<uint32_t>(usable / 128) < 512 ? static_cast<uint32_t>(usable / 128) : 512;
+    builder.begin(sheetArena_, CssOrigin::Book, rules, rules * 2);
+  }
   for (size_t m = 0; m < book_.manifestCount(); ++m) {
     const ManifestItem* item = book_.manifestItem(m);
     if (strcmp(item->mediaType, "text/css") != 0) continue;
     const ZipEntry* entry = book_.zip().find(item->href);
     if (entry == nullptr) continue;
-    builder.addSheet(source_, *entry, layoutArena_);
+    builder.addSheet(*src_, *entry, layoutArena_);
     layoutArena_.reset();
     ++cssSheets_;
   }
@@ -126,7 +153,7 @@ bool Reader::open(const std::string& epubPath, const Options& options, std::stri
   // The built-in root alignment is left, as in browsers; the reader's
   // alignment comes from the user stylesheet.
   params_.defaultAlign = TextAlign::Left;
-  params_.fine = cpfont_->fine();
+  params_.fine = family_->fine();
   userCss_ = userStylesheetText(options_);
   if (!userCss_.empty()) {
     CssStylesheetBuilder userBuilder;
@@ -145,15 +172,6 @@ bool Reader::open(const std::string& epubPath, const Options& options, std::stri
   uint32_t fontPrint = fontPrint_;
   for (const auto& face : faces_) fontPrint = fnv1a(face->data.data(), 4096, fontPrint ^ face->data.size());
   generation_ = layoutGenerationHash(params_, fontPrint);
-
-  // One cache folder for each book file.
-  const uint32_t bookId = fnv1a(epubPath.data(), epubPath.size()) ^ static_cast<uint32_t>(source_.size());
-  char folder[32];
-  snprintf(folder, sizeof(folder), "/book_%08x", bookId);
-  if (!cache_.init(options_.cacheDir + folder)) {
-    *error = "cannot create cache folder " + options_.cacheDir + folder;
-    return false;
-  }
 
   chapters_.clear();
   for (size_t s = 0; s < book_.spineCount(); ++s) {
@@ -201,18 +219,30 @@ int Reader::measure(const std::string& text, uint16_t sizePx, uint8_t styleFlags
 bool Reader::loadFonts(std::string* error) {
 #if XO_ENGINE
   {
-    cpfont_ = std::make_unique<CpFamily>();
-    if (!cpfont_->loadDir(options_.cpfontDir, error)) return false;
-    if (!cpfont_->hasSizePx(options_.sizePx())) {
-      fprintf(stderr, "warning: no .cpfont file for %u pt (%u px); using the nearest size (%s)\n",
-              options_.sizePt, options_.sizePx(), cpfont_->describe().c_str());
+    if (family_ == nullptr) {
+      if (externalFonts_ != nullptr) {
+        family_ = externalFonts_;
+      } else {
+#if !defined(ARDUINO)
+        cpfont_ = std::make_unique<CpFamily>();
+        if (!cpfont_->loadDir(options_.cpfontDir, error)) return false;
+        family_ = cpfont_.get();
+#else
+        *error = "no font family";
+        return false;
+#endif
+      }
+      fonts_.add(family_->face(0), StyleNone);
+      fonts_.add(family_->face(1), StyleBold);
+      fonts_.add(family_->face(2), StyleItalic);
+      fonts_.add(family_->face(3), static_cast<uint8_t>(StyleBold | StyleItalic));
     }
-    fonts_.add(cpfont_->face(0), StyleNone);
-    fonts_.add(cpfont_->face(1), StyleBold);
-    fonts_.add(cpfont_->face(2), StyleItalic);
-    fonts_.add(cpfont_->face(3), static_cast<uint8_t>(StyleBold | StyleItalic));
-    fontDescription_ = "cpfont " + options_.cpfontDir + ": " + cpfont_->describe();
-    fontPrint_ = cpfont_->fingerprint();
+    if (!family_->hasSizePx(options_.sizePx())) {
+      fprintf(stderr, "warning: no .cpfont file for %u pt (%u px); using the nearest size (%s)\n",
+              options_.sizePt, options_.sizePx(), family_->describe().c_str());
+    }
+    fontDescription_ = "cpfont " + options_.cpfontDir + ": " + family_->describe();
+    fontPrint_ = family_->fingerprint();
     return true;
   }
 #else
@@ -255,8 +285,8 @@ const ChapterInfo& Reader::layoutChapter(size_t index) {
   // A complete cache file from an earlier run is reused, as on a device.
   PageCacheReader existing;
   indexArena_.reset();
-  if (cache_.exists(info.cacheName.c_str()) &&
-      existing.open(cache_, info.cacheName.c_str(), generation_, indexArena_) == BookStatus::Ok &&
+  if (store_->exists(info.cacheName.c_str()) &&
+      existing.open(*store_, info.cacheName.c_str(), generation_, indexArena_) == BookStatus::Ok &&
       !existing.isPartial()) {
     info.pages = existing.pageCount();
     return info;
@@ -270,14 +300,14 @@ const ChapterInfo& Reader::layoutChapter(size_t index) {
   indexArena_.reset();
   layoutArena_.init(layoutBuf_.data(), layoutBuf_.size());  // also resets the high-water mark
   PageCacheWriter writer;
-  if (!writer.begin(cache_, info.cacheName.c_str(), generation_, indexArena_)) {
+  if (!writer.begin(*store_, info.cacheName.c_str(), generation_, indexArena_)) {
     info.status = BookStatus::IoError;
     return info;
   }
   uint32_t pages = 0;
   uint32_t totalChars = 0;
   const auto t0 = std::chrono::steady_clock::now();
-  info.status = ChapterLayout::layout(source_, book_.zip(), *entry, info.href.c_str(), params_, layoutArena_,
+  info.status = ChapterLayout::layout(*src_, book_.zip(), *entry, info.href.c_str(), params_, layoutArena_,
                                       writer, &pages, &totalChars);
   writer.setTotalChars(totalChars);
   const bool finished = writer.finish();
@@ -294,7 +324,7 @@ bool Reader::openPage(size_t chapterIndex, uint32_t pageIndex, Page* page, size_
   if (pageIndex >= info.pages) return false;
   indexArena_.reset();
   PageCacheReader reader;
-  if (reader.open(cache_, info.cacheName.c_str(), generation_, indexArena_) != BookStatus::Ok) return false;
+  if (reader.open(*store_, info.cacheName.c_str(), generation_, indexArena_) != BookStatus::Ok) return false;
   *mark = renderArena_.mark();
   return reader.readPage(pageIndex, renderArena_, page) == BookStatus::Ok;
 }
@@ -312,28 +342,33 @@ bool Reader::forEachPage(size_t chapterIndex, const std::function<bool(const Pag
   return true;
 }
 
-bool Reader::renderPage(size_t chapterIndex, uint32_t pageIndex, Image* out) {
+BookStatus Reader::renderPageTo(size_t chapterIndex, uint32_t pageIndex, const FrameTarget& target) {
   Page page{};
   size_t mark = 0;
-  if (!openPage(chapterIndex, pageIndex, &page, &mark)) return false;
+  if (!openPage(chapterIndex, pageIndex, &page, &mark)) return BookStatus::NotFound;
+#if XO_ENGINE
+  const BookStatus status = PageRenderer::render(page, fonts_, *src_, book_.zip(), renderArena_, target, params_.fine);
+#else
+  const BookStatus status = PageRenderer::render(page, fonts_, *src_, book_.zip(), renderArena_, target);
+#endif
+  renderArena_.release(mark);
+  return status;
+}
 
+#if !defined(ARDUINO)
+bool Reader::renderPage(size_t chapterIndex, uint32_t pageIndex, Image* out) {
   const int w = options_.pageWidth;
   const int h = options_.pageHeight;
   out->width = w;
   out->height = h;
   out->gray.assign(static_cast<size_t>(w) * h, 255);
-
   std::vector<uint8_t> fb(static_cast<size_t>(w) * h, 255);
   FrameTarget target{fb.data(), static_cast<int16_t>(w), static_cast<int16_t>(h), static_cast<int16_t>(w),
                      FrameFormat::Gray8, FrameRotation::None};
-#if XO_ENGINE
-  const BookStatus status = PageRenderer::render(page, fonts_, source_, book_.zip(), renderArena_, target, params_.fine);
-#else
-  const BookStatus status = PageRenderer::render(page, fonts_, source_, book_.zip(), renderArena_, target);
-#endif
+  const BookStatus status = renderPageTo(chapterIndex, pageIndex, target);
   for (size_t i = 0; i < fb.size(); ++i) out->gray[i] = kLevelGray[level4(fb[i])];
-  renderArena_.release(mark);
   return status == BookStatus::Ok;
 }
+#endif
 
 }  // namespace xo

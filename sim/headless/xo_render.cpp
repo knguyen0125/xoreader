@@ -64,6 +64,9 @@ void makeDirs(const std::string& dir) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  bool checkPlanes = false;
+  uint32_t planePages = 0;
+  uint64_t planeDiff = 0;
   std::string outDir = "out/render";
   long maxPages = -1;
   bool png = true;
@@ -78,6 +81,7 @@ int main(int argc, char** argv) {
     else if (arg == "--no-hyphenate") options.hyphenate = false;
     else if (arg == "--hyphenate") options.hyphenate = true;
     else if (arg == "--no-repeat-thead") options.repeatTableHeader = false;
+    else if (arg == "--check-x4-planes") checkPlanes = true;
     else if (arg == "--left") options.justify = false;
     else if (arg == "--fonts" && a + 1 < argc) options.fontDir = argv[++a];
     else if (arg == "--cpfont" && a + 1 < argc) options.cpfontDir = argv[++a];
@@ -131,6 +135,36 @@ int main(int argc, char** argv) {
     for (uint32_t p = 0; p < limit; ++p) {
       xo::Image image;
       if (!reader.renderPage(c, p, &image)) continue;
+#if XO_ENGINE
+      if (checkPlanes) {
+        // The X4 passes (panel 800 x 480, portrait rotation), combined into
+        // levels, must equal the aa4 page.
+        using namespace freeink::book;
+        const int pw = 800, ph = 480, wb = pw / 8;
+        std::vector<uint8_t> bw(static_cast<size_t>(wb) * ph, 0xFF), lsb(bw.size(), 0), msb(bw.size(), 0);
+        const FrameFormat formats[3] = {FrameFormat::X4Bw, FrameFormat::X4GrayLsb, FrameFormat::X4GrayMsb};
+        uint8_t* planes[3] = {bw.data(), lsb.data(), msb.data()};
+        for (int k = 0; k < 3; ++k) {
+          FrameTarget t{planes[k], static_cast<int16_t>(pw), static_cast<int16_t>(ph), static_cast<int16_t>(wb),
+                        formats[k], FrameRotation::Portrait};
+          reader.renderPageTo(c, p, t);
+        }
+        static const uint8_t kGray[4] = {255, 196, 124, 17};  // white, light, dark, black (simulator aa4)
+        uint32_t diff = 0;
+        for (int y = 0; y < image.height; ++y) {
+          for (int x = 0; x < image.width; ++x) {
+            const int px = y, py = ph - 1 - x;  // portrait: 90 degrees clockwise
+            const size_t byte = static_cast<size_t>(py) * wb + px / 8;
+            const uint8_t bit = static_cast<uint8_t>(0x80 >> (px % 8));
+            const bool ink = (bw[byte] & bit) == 0, l = (lsb[byte] & bit) != 0, m = (msb[byte] & bit) != 0;
+            const int level = !ink ? 0 : (l ? 2 : (m ? 1 : 3));
+            if (kGray[level] != image.gray[static_cast<size_t>(y) * image.width + x]) ++diff;
+          }
+        }
+        ++planePages;
+        planeDiff += diff;
+      }
+#endif
       char file[64];
       snprintf(file, sizeof(file), "/ch%03zu_p%03u.png", c, p);
       if (xo::writeGrayPng(bookDir + file, image.gray.data(), image.width, image.height)) ++written;
@@ -161,6 +195,9 @@ int main(int argc, char** argv) {
   printf("%s: %zu chapters (%u ok, %u failed), %u pages, layout %.0f ms, %u PNG -> %s\n", baseName(bookPath).c_str(),
          reader.chapterCount(), okChapters, failedChapters, totalPages, totalMs, written, bookDir.c_str());
 #if XO_ENGINE
+  if (checkPlanes) {
+    printf("  X4 planes: %u pages, %llu pixels differ from aa4\n", planePages, static_cast<unsigned long long>(planeDiff));
+  }
   if (const xo::CpFamily* cf = reader.cpfont()) {
     const auto& s = cf->stats();
     printf("  font memory %zu B; glyph cache %u hits / %u misses, kern %u / %u, bitmap %u / %u, %u file reads\n",

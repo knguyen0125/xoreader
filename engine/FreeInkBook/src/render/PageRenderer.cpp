@@ -64,6 +64,13 @@ inline void setBlack(const FrameTarget& t, int32_t x, int32_t y) {
       static_cast<uint8_t>(~(0x80u >> (px & 7)));
 }
 
+// XOReader: sets the bit (gray planes select a pixel with a 1 bit).
+inline void setBit(const FrameTarget& t, int32_t x, int32_t y) {
+  int32_t px, py;
+  if (!toPanel(t, x, y, px, py)) return;
+  t.framebuffer[py * t.widthBytes + (px >> 3)] |= static_cast<uint8_t>(0x80u >> (px & 7));
+}
+
 // Applies one glyph coverage sample (0 = transparent, 255 = full ink).
 inline void inkPixel(const FrameTarget& t, int32_t x, int32_t y, uint8_t coverage) {
   if (coverage == 0) return;
@@ -80,6 +87,19 @@ inline void inkPixel(const FrameTarget& t, int32_t x, int32_t y, uint8_t coverag
     case FrameFormat::Mono1Sharp:
       if (coverage >= kInkThreshold) setBlack(t, x, y);
       break;
+    case FrameFormat::X4Bw:
+      if ((coverage >> 4) >= 3) setBlack(t, x, y);
+      break;
+    case FrameFormat::X4GrayLsb: {
+      const uint8_t c4 = coverage >> 4;
+      if (c4 >= 6 && c4 < 10) setBit(t, x, y);
+      break;
+    }
+    case FrameFormat::X4GrayMsb: {
+      const uint8_t c4 = coverage >> 4;
+      if (c4 >= 3 && c4 < 10) setBit(t, x, y);
+      break;
+    }
     case FrameFormat::Mono1Dithered: {
       if (coverage >= kInkSolid) {
         setBlack(t, x, y);
@@ -141,6 +161,7 @@ struct ImageBlit {
       }
       return true;
     }
+    if (t.format == FrameFormat::X4GrayLsb || t.format == FrameFormat::X4GrayMsb) return true;  // XOReader
     if (width > self->errWidth) width = self->errWidth;
     for (uint16_t i = 0; i < width; ++i) {
       int32_t v = gray[i] + self->err[i + 1];
