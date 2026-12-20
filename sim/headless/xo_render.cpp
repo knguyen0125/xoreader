@@ -24,6 +24,8 @@
 #include <string>
 #include <vector>
 
+#include <epub/XmlSax.h>
+
 #include "../core/png.h"
 #include "../core/reader.h"
 
@@ -65,6 +67,7 @@ void makeDirs(const std::string& dir) {
 
 int main(int argc, char** argv) {
   bool checkPlanes = false;
+  int x4LimitKb = 0;
   uint32_t planePages = 0;
   uint64_t planeDiff = 0;
   std::string outDir = "out/render";
@@ -82,6 +85,7 @@ int main(int argc, char** argv) {
     else if (arg == "--hyphenate") options.hyphenate = true;
     else if (arg == "--no-repeat-thead") options.repeatTableHeader = false;
     else if (arg == "--check-x4-planes") checkPlanes = true;
+    else if (arg == "--x4-limit" && a + 1 < argc) x4LimitKb = atoi(argv[++a]);
     else if (arg == "--left") options.justify = false;
     else if (arg == "--fonts" && a + 1 < argc) options.fontDir = argv[++a];
     else if (arg == "--cpfont" && a + 1 < argc) options.cpfontDir = argv[++a];
@@ -195,6 +199,21 @@ int main(int argc, char** argv) {
   printf("%s: %zu chapters (%u ok, %u failed), %u pages, layout %.0f ms, %u PNG -> %s\n", baseName(bookPath).c_str(),
          reader.chapterCount(), okChapters, failedChapters, totalPages, totalMs, written, bookDir.c_str());
 #if XO_ENGINE
+  printf("  expat heap peak %zu B\n", freeink::book::XmlSax::heapPeak());
+  // X4 estimate: what the device needs while it reads this book (the
+  // display buffer and the system are not included).
+  size_t x4Total = 0;
+#if XO_ENGINE
+  {
+    const size_t work = layoutPeak > reader.renderArenaHighWater() ? layoutPeak : reader.renderArenaHighWater();
+    const size_t fontBytes = reader.cpfont() != nullptr ? reader.cpfont()->memoryBytes() : 0;
+    x4Total = work + reader.bookArenaHighWater() + reader.sheetBytes() + reader.indexArenaHighWater() + fontBytes +
+              freeink::book::XmlSax::heapPeak();
+    printf("  X4 estimate %zu B: work %zu, book %zu, sheet %zu, index %zu, fonts %zu, expat %zu\n", x4Total, work,
+           reader.bookArenaHighWater(), reader.sheetBytes(), reader.indexArenaHighWater(), fontBytes,
+           freeink::book::XmlSax::heapPeak());
+  }
+#endif
   if (checkPlanes) {
     printf("  X4 planes: %u pages, %llu pixels differ from aa4\n", planePages, static_cast<unsigned long long>(planeDiff));
   }
@@ -205,5 +224,9 @@ int main(int argc, char** argv) {
            s.reads);
   }
 #endif
+  if (x4LimitKb > 0 && x4Total > static_cast<size_t>(x4LimitKb) * 1024) {
+    printf("  FAIL: X4 estimate %zu B is over the limit of %d KB\n", x4Total, x4LimitKb);
+    return 3;
+  }
   return failedChapters == 0 ? 0 : 1;
 }

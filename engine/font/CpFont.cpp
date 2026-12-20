@@ -61,6 +61,7 @@ uint32_t mix(uint32_t h) {
 struct CpFamily::Style {
   bool present = false;
   bool loaded = false;
+  uint32_t lastUse = 0;
   uint32_t intervalCount = 0;
   uint32_t glyphCount = 0;
   uint8_t advanceY = 0;
@@ -128,7 +129,25 @@ uint8_t CpFamily::resolveStyle(const SizeFile& f, uint8_t style) const {
 CpFamily::Style* CpFamily::styleTables(const SizeFile& f, uint8_t style) {
   Style& s = const_cast<SizeFile&>(f).styles[resolveStyle(f, style)];
   if (!s.present) return nullptr;
+  s.lastUse = ++useClock_;
   if (s.loaded) return &s;
+  // Unload the least recently used style when the limit is reached.
+  uint32_t loaded = 0;
+  Style* oldest = nullptr;
+  for (auto& file : files_) {
+    for (auto& other : file->styles) {
+      if (!other.loaded) continue;
+      ++loaded;
+      if (oldest == nullptr || other.lastUse < oldest->lastUse) oldest = &other;
+    }
+  }
+  if (loaded >= kMaxLoadedStyles && oldest != nullptr) {
+    oldest->loaded = false;
+    std::vector<uint8_t>().swap(oldest->intervals);
+    std::vector<uint8_t>().swap(oldest->leftDense);
+    std::vector<uint8_t>().swap(oldest->rightDense);
+    std::vector<uint8_t>().swap(oldest->ligatures);
+  }
   s.loaded = true;
   s.intervals.resize(s.intervalCount * 12);
   s.ligatures.resize(s.ligatureCount * 8);
@@ -171,16 +190,13 @@ const uint8_t* CpFamily::glyphRecord(const SizeFile& f, uint8_t style, uint32_t 
   const uint8_t id = resolveStyle(f, style);
   const uint32_t key = static_cast<uint32_t>(f.id) << 26 | static_cast<uint32_t>(id) << 24 | (cp & 0xFFFFFF);
   bool hit = false;
-  GlyphSlot& slot = wayOf(glyphCache_, mix(key ^ cp * 0x9E3779B1u), [&](const GlyphSlot& s) {
-    return s.key == key && s.cp == cp;
-  }, &hit);
+  GlyphSlot& slot = wayOf(glyphCache_, mix(key ^ (key & 0x1FFFFF) * 0x9E3779B1u), [&](const GlyphSlot& s) { return s.key == key; }, &hit);
   if (hit) {
     ++stats_.glyphHits;
     return slot.present ? slot.record : nullptr;
   }
   ++stats_.glyphMisses;
   slot.key = key;
-  slot.cp = cp;
   slot.present = false;
   Style* s = styleTables(f, id);
   if (s == nullptr) return nullptr;
@@ -366,7 +382,7 @@ class CpFamily::Fine : public freeink::book::FineMetrics {
 };
 
 CpFamily::CpFamily() {
-  glyphCache_.assign(kGlyphCacheSlots, GlyphSlot{0xFFFFFFFFu, 0, {}, false, false});
+  glyphCache_.assign(kGlyphCacheSlots, GlyphSlot{0xFFFFFFFFu, {}, false, false});
   kernCache_.assign(kKernCacheSlots, KernSlot{0xFFFFFFFFu, 0, false});
   classCache_.assign(kClassCacheSlots, ClassSlot{0xFFFFFFFFu, 0, 0, false});
   bitmapRing_.assign(kBitmapBytes, 0);

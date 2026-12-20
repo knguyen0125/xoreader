@@ -95,18 +95,17 @@ bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& op
   src_ = &source;
   store_ = &cache;
   bookBuf_.assign(budget_.book, 0);
-  layoutBuf_.assign(budget_.layout, 0);
-  renderBuf_.assign(budget_.render, 0);
-  sheetBuf_.assign(budget_.sheet, 0);
+  // Layout and render never run at the same time (a chapter is laid out
+  // completely before its pages are read), so they share one block.
+  layoutBuf_.assign(budget_.layout > budget_.render ? budget_.layout : budget_.render, 0);
   indexBuf_.assign(budget_.index, 0);
   bookArena_.init(bookBuf_.data(), bookBuf_.size());
   layoutArena_.init(layoutBuf_.data(), layoutBuf_.size());
-  renderArena_.init(renderBuf_.data(), renderBuf_.size());
-  sheetArena_.init(sheetBuf_.data(), sheetBuf_.size());
+  renderArena_.init(layoutBuf_.data(), layoutBuf_.size());
   indexArena_.init(indexBuf_.data(), indexBuf_.size());
 
-  if (bookBuf_.size() != budget_.book || layoutBuf_.size() != budget_.layout || renderBuf_.size() != budget_.render ||
-      sheetBuf_.size() != budget_.sheet || indexBuf_.size() != budget_.index) {
+  if (bookBuf_.size() != budget_.book || layoutBuf_.empty() ||
+      indexBuf_.size() != budget_.index) {
     *error = "cannot allocate the memory blocks";
     return false;
   }
@@ -117,24 +116,40 @@ bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& op
     return false;
   }
 
-  // Book stylesheet from every CSS item in the manifest.
+  // Book stylesheet from every CSS item in the manifest, in two passes: the
+  // first counts the rules and compound selectors, the second stores them
+  // in a block of exactly that size (capped by budget_.sheet).
+  const auto addSheets = [&](CssStylesheetBuilder& b, bool count) {
+    for (size_t m = 0; m < book_.manifestCount(); ++m) {
+      const ManifestItem* item = book_.manifestItem(m);
+      if (strcmp(item->mediaType, "text/css") != 0) continue;
+      const ZipEntry* entry = book_.zip().find(item->href);
+      if (entry == nullptr) continue;
+      b.addSheet(*src_, *entry, layoutArena_);
+      layoutArena_.reset();
+      if (!count) ++cssSheets_;
+    }
+  };
+  CssStylesheetBuilder counter;
+  counter.beginCount();
+  addSheets(counter, true);
+  constexpr uint16_t kUserRules = 16, kUserCompounds = 32;
+  const size_t userBytes = kUserRules * sizeof(CssRule) + kUserCompounds * sizeof(CssCompound) + 64;
+  uint32_t rules = counter.ruleCount();
+  uint32_t compounds = counter.compoundCount();
+  size_t bookBytes = rules * sizeof(CssRule) + compounds * sizeof(CssCompound) + 64;
+  if (bookBytes + userBytes > budget_.sheet) {  // cap: keep the first rules that fit
+    const double scale = static_cast<double>(budget_.sheet > userBytes ? budget_.sheet - userBytes : 0) / bookBytes;
+    rules = static_cast<uint32_t>(rules * scale);
+    compounds = static_cast<uint32_t>(compounds * scale);
+    bookBytes = rules * sizeof(CssRule) + compounds * sizeof(CssCompound) + 64;
+  }
+  sheetBuf_.assign(bookBytes + userBytes, 0);
+  sheetArena_.init(sheetBuf_.data(), sheetBuf_.size());
   CssStylesheetBuilder builder;
-  // Rule capacity from the sheet budget: a rule (64 B) and two compound
-  // selectors (32 B each) per 128 B, after 4 KB for the user sheet.
-  {
-    const size_t usable = budget_.sheet > 8 * 1024 ? budget_.sheet - 4 * 1024 : budget_.sheet / 2;
-    const uint32_t rules = static_cast<uint32_t>(usable / 128) < 512 ? static_cast<uint32_t>(usable / 128) : 512;
-    builder.begin(sheetArena_, CssOrigin::Book, rules, rules * 2);
-  }
-  for (size_t m = 0; m < book_.manifestCount(); ++m) {
-    const ManifestItem* item = book_.manifestItem(m);
-    if (strcmp(item->mediaType, "text/css") != 0) continue;
-    const ZipEntry* entry = book_.zip().find(item->href);
-    if (entry == nullptr) continue;
-    builder.addSheet(*src_, *entry, layoutArena_);
-    layoutArena_.reset();
-    ++cssSheets_;
-  }
+  builder.begin(sheetArena_, CssOrigin::Book, static_cast<uint16_t>(rules > 0 ? rules : 1),
+                static_cast<uint16_t>(compounds > 0 ? compounds : 1));
+  addSheets(builder, false);
   sheet_ = builder.finish();
   cssSkipped_ = builder.skippedSheets();
 
@@ -157,7 +172,7 @@ bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& op
   userCss_ = userStylesheetText(options_);
   if (!userCss_.empty()) {
     CssStylesheetBuilder userBuilder;
-    if (userBuilder.begin(sheetArena_, CssOrigin::User, 16, 32)) {
+    if (userBuilder.begin(sheetArena_, CssOrigin::User, kUserRules, kUserCompounds)) {
       userBuilder.addText(userCss_.data(), static_cast<uint32_t>(userCss_.size()));
       userSheet_ = userBuilder.finish();
       params_.userStylesheet = &userSheet_;

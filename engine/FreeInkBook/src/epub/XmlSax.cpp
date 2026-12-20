@@ -1,5 +1,6 @@
 // FreeInkBook — expat-backed streaming XML parse of ZIP entries.
 
+#include <stdlib.h>
 #include "epub/XmlSax.h"
 
 #include <expat.h>
@@ -12,6 +13,37 @@ namespace freeink {
 namespace book {
 
 namespace {
+
+// XOReader: expat allocates from the heap, outside the arenas. Count it, so
+// the X4 budget includes it (xmlHeapPeak()).
+size_t gXmlHeapNow = 0;
+size_t gXmlHeapPeak = 0;
+void* countingMalloc(size_t size) {
+  size_t* p = static_cast<size_t*>(malloc(size + sizeof(size_t) * 2));
+  if (p == nullptr) return nullptr;
+  p[0] = size;
+  gXmlHeapNow += size;
+  if (gXmlHeapNow > gXmlHeapPeak) gXmlHeapPeak = gXmlHeapNow;
+  return p + 2;
+}
+void countingFree(void* ptr) {
+  if (ptr == nullptr) return;
+  size_t* p = static_cast<size_t*>(ptr) - 2;
+  gXmlHeapNow -= p[0];
+  free(p);
+}
+void* countingRealloc(void* ptr, size_t size) {
+  if (ptr == nullptr) return countingMalloc(size);
+  size_t* p = static_cast<size_t*>(ptr) - 2;
+  const size_t old = p[0];
+  size_t* q = static_cast<size_t*>(realloc(p, size + sizeof(size_t) * 2));
+  if (q == nullptr) return nullptr;
+  q[0] = size;
+  gXmlHeapNow = gXmlHeapNow - old + size;
+  if (gXmlHeapNow > gXmlHeapPeak) gXmlHeapPeak = gXmlHeapNow;
+  return q + 2;
+}
+const XML_Memory_Handling_Suite kCountingMemory = {countingMalloc, countingRealloc, countingFree};
 
 constexpr uint32_t kParseChunk = 2048;
 
@@ -28,6 +60,10 @@ void XMLCALL characterData(void* userData, const XML_Char* text, int len) {
 }
 
 }  // namespace
+
+size_t XmlSax::heapNow() { return gXmlHeapNow; }
+size_t XmlSax::heapPeak() { return gXmlHeapPeak; }
+void XmlSax::resetHeapPeak() { gXmlHeapPeak = gXmlHeapNow; }
 
 BookStatus XmlSaxSession::open(BookSource& source, const ZipEntry& entry, Arena& scratch,
                                XmlHandler& handler, bool filterHtmlEntities) {
@@ -52,7 +88,7 @@ BookStatus XmlSaxSession::open(BookSource& source, const ZipEntry& entry, Arena&
     return BookStatus::OutOfMemory;
   }
 
-  XML_Parser parser = XML_ParserCreate(nullptr);
+  XML_Parser parser = XML_ParserCreate_MM(nullptr, &kCountingMemory, nullptr);
   if (parser == nullptr) return BookStatus::OutOfMemory;
   XML_SetUserData(parser, &handler);
   XML_SetElementHandler(parser, startElement, endElement);

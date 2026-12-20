@@ -71,7 +71,7 @@ struct Image {
 struct ArenaBudget {
   size_t book = 256 * 1024;     // container, OPF, TOC: retained while the book is open
   size_t layout = 192 * 1024;   // one chapter layout
-  size_t render = 128 * 1024;   // one page read + images
+  size_t render = 128 * 1024;   // one page read + images; shares the layout block (the larger size wins)
   size_t sheet = 128 * 1024;    // book stylesheet (XOReader rules and compound selectors)
   size_t glyph = 64 * 1024;     // glyph cache for each font face
   size_t index = 64 * 1024;     // page cache index while a chapter is read or written
@@ -99,6 +99,8 @@ class Reader {
   BookStatus renderPageTo(size_t chapterIndex, uint32_t pageIndex, const freeink::book::FrameTarget& target);
   size_t layoutArenaHighWater() const { return layoutArena_.highWater(); }
   size_t sheetArenaHighWater() const { return sheetArena_.highWater(); }
+  size_t sheetBytes() const { return sheetBuf_.size(); }
+  size_t indexArenaHighWater() const { return indexArena_.highWater(); }
 
   const freeink::book::BookMetadata& metadata() const { return book_.metadata(); }
   size_t chapterCount() const { return chapters_.size(); }
@@ -133,7 +135,7 @@ class Reader {
 
   Options options_;
   ArenaBudget budget_;
-  std::vector<uint8_t> bookBuf_, layoutBuf_, renderBuf_, sheetBuf_, indexBuf_;
+  std::vector<uint8_t> bookBuf_, layoutBuf_, sheetBuf_, indexBuf_;  // layoutBuf_: layout and render
   freeink::book::Arena bookArena_, layoutArena_, renderArena_, sheetArena_, indexArena_;
 
 #if !defined(ARDUINO)

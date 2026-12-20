@@ -42,6 +42,10 @@ class XmlHandler {
 
 class XmlSax {
  public:
+  // XOReader: heap that expat uses (it allocates outside the arenas).
+  static size_t heapNow();
+  static size_t heapPeak();
+  static void resetHeapPeak();
   // Streams one ZIP entry through the handler. Inflate and parse buffers are
   // taken from `scratch` and released before returning. With
   // `filterHtmlEntities` the bytes pass through EntityFilter first — use for

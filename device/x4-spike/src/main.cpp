@@ -279,11 +279,14 @@ void setup() {
   // Memory blocks for the X4. The host uses 256/192/128/128/64 KB; these
   // are the first guess, and the log shows each block's peak.
   xo::ArenaBudget budget;
-  budget.book = 48 * 1024;
-  budget.layout = 124 * 1024;  // the engine's fixed buffers need about 121 KB (host, SMALL profile)
-  budget.render = 24 * 1024;
+  // Host estimates (xo-render --x4-limit): layout and render share one
+  // block (95 KB peak); the book stylesheet is sized to the book (16-28 KB,
+  // capped here); expat takes 15-17 KB of heap outside the blocks.
+  budget.book = 32 * 1024;
+  budget.layout = 98 * 1024;
+  budget.render = 0;
   budget.sheet = 32 * 1024;
-  budget.index = 12 * 1024;
+  budget.index = 8 * 1024;
   budget.glyph = 0;
   Serial.printf("[MEM] budget: book %u, layout %u, render %u, sheet %u, index %u\n",
                 static_cast<unsigned>(budget.book), static_cast<unsigned>(budget.layout),
@@ -292,13 +295,13 @@ void setup() {
 
   // Check that the blocks fit before they are allocated (an allocation
   // failure would stop the firmware).
-  const size_t need = budget.book + budget.layout + budget.render + budget.sheet + budget.index;
+  const size_t need = budget.book + budget.layout + budget.sheet + budget.index + 18 * 1024;  // + expat
   const size_t freeNow = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
   const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
   Serial.printf("[MEM] blocks need %u B (largest %u B); free %u B, largest free block %u B; %d B left after\n",
                 static_cast<unsigned>(need), static_cast<unsigned>(budget.layout), static_cast<unsigned>(freeNow),
                 static_cast<unsigned>(largest), static_cast<int>(freeNow) - static_cast<int>(need));
-  if (freeNow < need + 16 * 1024 || largest < budget.layout) {
+  if (freeNow < need + 8 * 1024 || largest < budget.layout) {
     message("the memory blocks do not fit on this device; stopped before allocating (see [MEM])");
     return;
   }

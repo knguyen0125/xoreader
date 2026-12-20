@@ -88,8 +88,7 @@ class CpFamily {
   // Glyph record cache: two-way set-associative; key = file, style, codepoint.
   static constexpr uint32_t kGlyphCacheSlots = 512;
   struct GlyphSlot {
-    uint32_t key;
-    uint32_t cp;
+    uint32_t key;  // file << 26 | style << 24 | codepoint (21 bits)
     uint8_t record[16];
     bool present;
     bool recent;  // the more recently used way of its set
@@ -97,7 +96,7 @@ class CpFamily {
   std::vector<GlyphSlot> glyphCache_;
 
   // Kerning cache: two-way set-associative; key = file, style, class pair.
-  static constexpr uint32_t kKernCacheSlots = 1024;
+  static constexpr uint32_t kKernCacheSlots = 512;
   struct KernSlot {
     uint32_t key;
     int8_t value;
@@ -106,7 +105,7 @@ class CpFamily {
   std::vector<KernSlot> kernCache_;
   // Kerning classes of codepoints outside the dense range (quotes, dashes,
   // small caps): two-way; key = file, style, side, codepoint.
-  static constexpr uint32_t kClassCacheSlots = 512;
+  static constexpr uint32_t kClassCacheSlots = 256;
   struct ClassSlot {
     uint32_t key;
     uint32_t cp;
@@ -116,8 +115,8 @@ class CpFamily {
   std::vector<ClassSlot> classCache_;
 
   // Bitmap cache: a ring of packed 2-bit bitmaps with a direct-mapped index.
-  static constexpr uint32_t kBitmapBytes = 12 * 1024;
-  static constexpr uint32_t kBitmapIndexSlots = 256;
+  static constexpr uint32_t kBitmapBytes = 6 * 1024;
+  static constexpr uint32_t kBitmapIndexSlots = 128;
   struct BitmapSlot {
     uint32_t key;    // file, style, data offset
     uint32_t start;  // absolute ring position (wraps past kBitmapBytes)
@@ -129,6 +128,11 @@ class CpFamily {
   std::vector<uint8_t> bitmapScratch_;
 
   Stats stats_{};
+
+  // Style tables in RAM: at most kMaxLoadedStyles at a time; the least
+  // recently used one is unloaded (it reloads from the file on demand).
+  static constexpr uint32_t kMaxLoadedStyles = 4;
+  uint32_t useClock_ = 0;
 };
 
 }  // namespace xo

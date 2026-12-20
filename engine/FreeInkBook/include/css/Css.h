@@ -154,6 +154,12 @@ class CssStylesheetBuilder {
   // maxRules and maxCompounds size the arrays taken from `arena`.
   bool begin(Arena& arena, CssOrigin origin = CssOrigin::Book, uint16_t maxRules = 512,
              uint16_t maxCompounds = 1024);
+  // XOReader: counts the rules and compound selectors that the sheets give,
+  // without storing them; finish() then returns an empty sheet. A second
+  // builder can then allocate exactly ruleCount() and compoundCount().
+  void beginCount(CssOrigin origin = CssOrigin::Book);
+  uint16_t ruleCount() const { return ruleCount_; }
+  uint16_t compoundCount() const { return compoundCount_; }
   BookStatus addSheet(BookSource& source, const ZipEntry& entry, Arena& scratch);
   void addText(const char* css, uint32_t len);
   CssStylesheet finish();
@@ -168,6 +174,7 @@ class CssStylesheetBuilder {
   CssOrigin origin_ = CssOrigin::Book;
   CssRule* rules_ = nullptr;
   uint16_t ruleCount_ = 0;
+  bool countOnly_ = false;
   CssCompound* compounds_ = nullptr;
   uint16_t compoundCount_ = 0;
   uint16_t skippedSheets_ = 0;

@@ -628,11 +628,27 @@ bool CssStylesheetBuilder::begin(Arena& arena, CssOrigin origin, uint16_t maxRul
   skippedSheets_ = 0;
   skippedSelectors_ = 0;
   contentHash_ = 2166136261u;
+  countOnly_ = false;
   return rules_ != nullptr && compounds_ != nullptr;
 }
 
+void CssStylesheetBuilder::beginCount(CssOrigin origin) {
+  arena_ = nullptr;
+  origin_ = origin;
+  maxRules_ = 65535;
+  maxCompounds_ = 65535;
+  rules_ = nullptr;
+  compounds_ = nullptr;
+  ruleCount_ = 0;
+  compoundCount_ = 0;
+  skippedSheets_ = 0;
+  skippedSelectors_ = 0;
+  contentHash_ = 2166136261u;
+  countOnly_ = true;
+}
+
 void CssStylesheetBuilder::addText(const char* css, uint32_t len) {
-  if (rules_ == nullptr || compounds_ == nullptr) return;
+  if (!countOnly_ && (rules_ == nullptr || compounds_ == nullptr)) return;
   for (uint32_t i = 0; i < len; ++i) {
     contentHash_ ^= static_cast<uint8_t>(css[i]);
     contentHash_ *= 16777619u;
@@ -728,6 +744,11 @@ void CssStylesheetBuilder::addText(const char* css, uint32_t len) {
       }
       if (!ok || count == 0 || pending != CssCombinator::None || compoundCount_ + count > maxCompounds_) {
         ++skippedSelectors_;
+        continue;
+      }
+      if (countOnly_) {
+        compoundCount_ = static_cast<uint16_t>(compoundCount_ + count);
+        ++ruleCount_;
         continue;
       }
       // Store right to left: compounds[0] is the subject.

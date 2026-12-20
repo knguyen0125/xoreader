@@ -830,8 +830,10 @@ class LayoutEngine : public XmlHandler {
     // buffers live in `scratch_` for the whole chapter, and those are
     // allocated *after* init() runs. Releasing per-page copies from the
     // shared arena would free the decompressor out from under the reader.
-    styleText_ = static_cast<char*>(scratch_.alloc(kStyleTextCap, 1));
-    chapterCssOk_ = styleText_ != nullptr && chapterBuilder_.begin(scratch_, CssOrigin::Book, 128, 256);
+    // XOReader: the chapter <style> sheet and its text buffer (19 KB) are
+    // allocated at the first <style> element, not here: most chapters have
+    // none. The allocation sits above the parser buffers and lives to the
+    // end of the chapter, as the other layout buffers do.
     CssStylesheetBuilder uaBuilder;
     if (uaBuilder.begin(scratch_, CssOrigin::BuiltIn, 48, 96)) {
       const char* ua = builtInStylesheet();
@@ -871,7 +873,14 @@ class LayoutEngine : public XmlHandler {
     const char* local = localName(name);
     if (isSuppressedElement(local)) {
       ++suppress_;
-      if (strcmp(local, "style") == 0) ++inStyle_;  // captured, not flowed
+      if (strcmp(local, "style") == 0) {
+        ++inStyle_;  // captured, not flowed
+        if (!chapterCssTried_) {
+          chapterCssTried_ = true;
+          styleText_ = static_cast<char*>(scratch_.alloc(kStyleTextCap, 1));
+          chapterCssOk_ = styleText_ != nullptr && chapterBuilder_.begin(scratch_, CssOrigin::Book, 128, 256);
+        }
+      }
       return;
     }
     if (strcmp(local, "body") == 0) {
@@ -2124,6 +2133,7 @@ class LayoutEngine : public XmlHandler {
   uint32_t styleLen_ = 0;
   int inStyle_ = 0;
   bool chapterCssOk_ = false;
+  bool chapterCssTried_ = false;
   CssStylesheetBuilder chapterBuilder_;
 
   // --- XOReader: CSS matching context --------------------------------------
@@ -2874,13 +2884,22 @@ BookStatus ChapterLayoutSession::begin(BookSource& bookSource, const ZipCatalog*
   countingSink_ = counting;
   engine_ = engine;
   engine->setTableColumns(tableCols, tableCount);
+  const size_t afterEngineObject = scratch.mark();
   if (!engine->init()) {
     state_ = State::Failed;
     return BookStatus::OutOfMemory;
   }
+  const size_t afterInit = scratch.mark();
 
   const BookStatus st = sax_.open(chapterSource, entry, parseArena, *engine,
                                   /*filterHtmlEntities=*/true);
+#if !defined(ARDUINO)
+  if (getenv("XO_MEM_TRACE") != nullptr) {
+    fprintf(stderr, "[mem] engine object %zu (LayoutEngine %zu), init buffers %zu, parser+inflate %zu, total %zu\n",
+            afterEngineObject, sizeof(LayoutEngine), afterInit - afterEngineObject, scratch.mark() - afterInit,
+            scratch.mark());
+  }
+#endif
   if (st != BookStatus::Ok) {
     state_ = State::Failed;
     return st;
