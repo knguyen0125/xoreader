@@ -13,20 +13,45 @@
 
 
 // XOReader: pngle allocates through these (see src/vendor/pngle_impl.c).
-// While a PNG decodes, they take memory from the render scratch arena; the
-// arena is released after the decode, so free() has nothing to do there.
+// While a PNG decodes, they take memory from the render scratch arena (it is
+// released after the decode). What does not fit there comes from the heap:
+// the decoder's own block (41 KB) fills most of CrossPoint's 48 KB, and a
+// wide image needs row buffers of some KB more.
 static freeink::font::Arena* gPngleArena = nullptr;
+static void* gPngleHeap[8];  // the heap blocks of the current decode
+static void pngleRelease() {
+  for (void*& p : gPngleHeap) {
+    free(p);
+    p = nullptr;
+  }
+}
 extern "C" void* xo_pngle_calloc(size_t count, size_t size) {
   if (gPngleArena != nullptr) {
     if (count != 0 && size > SIZE_MAX / count) return nullptr;
     void* p = gPngleArena->alloc(count * size, alignof(max_align_t));
-    if (p != nullptr) memset(p, 0, count * size);
-    return p;
+    if (p != nullptr) {
+      memset(p, 0, count * size);
+      return p;
+    }
+    for (void*& slot : gPngleHeap) {
+      if (slot == nullptr) return slot = calloc(count, size);
+    }
+    return nullptr;
   }
   return calloc(count, size);
 }
 extern "C" void xo_pngle_free(void* ptr) {
-  if (gPngleArena == nullptr) free(ptr);
+  if (gPngleArena == nullptr) {
+    free(ptr);
+    return;
+  }
+  for (void*& slot : gPngleHeap) {
+    if (slot != nullptr && slot == ptr) {
+      free(slot);
+      slot = nullptr;
+      return;
+    }
+  }
 }
 
 namespace freeink {
@@ -154,7 +179,8 @@ BookStatus renderPng(BookSource& source, const ZipEntry& entry, const PageImage&
   state.scaler.rowFn = rowFn;
   state.scaler.user = user;
   state.srcRow = static_cast<uint8_t*>(scratch.alloc(srcW, 1));
-  uint8_t* readBuf = static_cast<uint8_t*>(scratch.alloc(4096, 1));
+  constexpr uint32_t kRead = 1024;
+  uint8_t* readBuf = static_cast<uint8_t*>(scratch.alloc(kRead, 1));
   if (!initScaler(state.scaler, scratch) || state.srcRow == nullptr || readBuf == nullptr) {
     return BookStatus::OutOfMemory;
   }
@@ -176,7 +202,7 @@ BookStatus renderPng(BookSource& source, const ZipEntry& entry, const PageImage&
 
   status = BookStatus::Ok;
   for (;;) {
-    const int32_t n = reader.read(readBuf, 4096);
+    const int32_t n = reader.read(readBuf, kRead);
     if (n < 0) {
       status = BookStatus::IoError;
       break;
@@ -197,6 +223,7 @@ BookStatus renderPng(BookSource& source, const ZipEntry& entry, const PageImage&
   }
   pngle_destroy(pngle);
   gPngleArena = nullptr;
+  pngleRelease();
   return status;
 }
 

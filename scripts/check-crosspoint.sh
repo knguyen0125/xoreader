@@ -5,7 +5,8 @@
 #
 #   scripts/check-crosspoint.sh [--pages N] BOOK.epub...
 #
-# XO_LENT_KB=48 checks the X4 lent block size.
+# XO_LENT=48000 uses the X4 lent block size (layout needs more on a 64-bit
+# host than on the X4; unzip and image decode need the same).
 set -e
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 PAGES=12

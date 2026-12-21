@@ -846,6 +846,12 @@ bool Reader::ensureImageLevels(const PageImage& image) {
   memset(w.err, 0, (image.width + 2u) * sizeof(int16_t));
   // (The book data was loaded before the arena was set up: see beginPage.)
   const BookStatus st = ImageRenderer::render(*src_, book_.zip(), image, arena, LevelWriter::onRow, &w);
+#if !defined(ARDUINO)
+  if (getenv("XO_IMAGE_TRACE") != nullptr) {
+    fprintf(stderr, "[image] %s %ux%u: %s, %u rows, scratch %zu B, refused %zu B\n", image.href, image.width, image.height,
+            bookStatusName(st), w.rowsDone, arena.highWater(), arena.failedAllocSize());
+  }
+#endif
   // Rows the decoder did not deliver stay white.
   memset(w.packed, 0, bpr);
   while (w.ok && w.rowsDone < image.height) {

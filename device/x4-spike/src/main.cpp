@@ -177,8 +177,8 @@ const xo::ChapterInfo& ensureLaidOut(size_t c, const char* why, uint32_t untilPa
   Serial.printf("[LAYOUT] ch %u %s (%s): %u pages%s, %u ms (unzip %u ms), %s, layout block peak %u B, min heap %u\n",
                 static_cast<unsigned>(c), info.href, why, static_cast<unsigned>(info.pages),
                 info.partial ? " so far" : "", static_cast<unsigned>(millis() - t0),
-                static_cast<unsigned>(info.extractMs), cached ? "from cache" : "laid out",
-                static_cast<unsigned>(info.layoutHighWater),
+                static_cast<unsigned>(reader->layoutStats().extractMs), cached ? "from cache" : "laid out",
+                static_cast<unsigned>(reader->layoutStats().layoutHighWater),
                 static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)));
   return info;
 }
