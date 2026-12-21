@@ -295,6 +295,9 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
   xo::Options options;
   options.sizePt = layout.sizePt;
   options.antialias = false;
+  // One-pass drawing: the last 16 KB of the work block keep glyph bitmaps
+  // from page to page (no draw list).
+  options.keptGlyphStore = 16 * 1024;
   options.hyphenate = layout.hyphenate;
   options.align = layout.align;
   options.lineHeight = layout.lineHeight;
@@ -343,11 +346,13 @@ bool XoReaderBook::drawPage(GfxRenderer& renderer, size_t index, uint32_t page) 
   const xo::CpFamily::Stats fs0 = fonts_->stats();
   if (!reader_->beginPage(index, page)) return false;
   const auto status = reader_->drawOpenPage(target);
+  const size_t storeUsed = fonts_->pageStoreUsed(), storeCap = fonts_->pageStoreCap();
   reader_->endPage();
   logHeap("after draw");
   logIo("draw", io0, fs0, fonts_->stats());
-  LOG_DBG("XO", "[PAGE] ch %u p %u drawn in %u ms", static_cast<unsigned>(index), static_cast<unsigned>(page + 1),
-          static_cast<unsigned>(millis() - t0));
+  LOG_DBG("XO", "[PAGE] ch %u p %u drawn in %u ms, glyph store %u/%u B", static_cast<unsigned>(index),
+          static_cast<unsigned>(page + 1), static_cast<unsigned>(millis() - t0), static_cast<unsigned>(storeUsed),
+          static_cast<unsigned>(storeCap));
   return status == freeink::book::BookStatus::Ok;
 }
 
