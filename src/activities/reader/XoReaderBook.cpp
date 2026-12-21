@@ -251,14 +251,14 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
   // (XOReader CLAUDE.md pitfall 3); then the fonts. Sizes for CrossPoint,
   // which leaves about 149 KB free when a book opens (XOReader spike: 200 KB).
   xo::ArenaBudget budget;
-  // Open and layout run in CrossPoint's lent frame buffer (48 KB; layout
-  // peaks at 37-42 KB on the X4). The work block (40 KB) is for page
-  // drawing only: the glyph store and image decode. Book block: sized to
-  // the book (budget.book = 0; most books need 4-10 KB, the feature book
-  // about 12 KB plus an 18 KB stylesheet block).
+  // Book open, layout and image decode run in CrossPoint's lent frame buffer
+  // (48 KB). The work block (24 KB) stays: the page data and the glyph store
+  // while a page is drawn, the page index and the XML parser during a
+  // layout. The book data and the stylesheet (20-35 KB, sized to the book)
+  // live only during an open, a layout or an image decode.
   budget.book = 0;
   budget.layout = 0;
-  budget.render = 40 * 1024;
+  budget.render = 24 * 1024;
   budget.sheet = 32 * 1024;  // a cap: the sheet goes into the book block when it fits
   budget.index = 8 * 1024;  // the page index of one chapter being laid out: 768 pages
   budget.glyph = 0;
@@ -302,10 +302,9 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
   fonts_->releaseFiles();  // each opens again on its first read
   logHeap("font files closed");
   logHeap("fonts");
-  // Still needed: the book block (at least about 4 KB), the index block,
-  // and about 13 KB for the XML parser during a layout (outside the blocks).
+  // Still needed: the book data and the stylesheet (at least about 20 KB).
   {
-    const size_t need = 4 * 1024 + budget.index + 13 * 1024;
+    const size_t need = 20 * 1024;
     const size_t freeNow = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     if (freeNow < need + 2 * 1024) {
       LOG_ERR("XO", "not enough memory: %u B free, need %u B", static_cast<unsigned>(freeNow),
@@ -329,9 +328,10 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
   xo::Options options;
   options.sizePt = layout.sizePt;
   options.antialias = false;
-  // One-pass drawing: the last 26 KB of the work block keep glyph bitmaps
+  // One-pass drawing: the last 18 KB of the work block keep glyph bitmaps
   // from page to page (no draw list).
-  options.keptGlyphStore = 26 * 1024;  // 20 KB of glyphs + 6 KB index; front 14 KB: page data <= 5.4 KB + 4 KB requests
+  options.keptGlyphStore = 18 * 1024;  // 14 KB of glyphs + 4 KB index; front 6 KB: page data
+  options.leanMemory = true;
   options.hyphenate = layout.hyphenate;
   options.align = layout.align;
   options.lineHeight = layout.lineHeight;
@@ -371,9 +371,13 @@ uint32_t XoReaderBook::layoutChapter(size_t index, GfxRenderer& renderer) {
   const xo::ChapterInfo* infoPtr = nullptr;
   withFrameBufferScratch(renderer, *reader_, [&] { infoPtr = &reader_->layoutChapter(index); });
   const xo::ChapterInfo& info = *infoPtr;
-  LOG_INF("XO", "[LAYOUT] ch %u: %u pages in %u ms, layout peak %u B (frame buffer), buffers %u B (work block), status %d",
+  const xo::LayoutStats& st = reader_->layoutStats();
+  LOG_INF("XO", "[LAYOUT] ch %u: %u pages in %u ms (book data %u, unzip %u, layout %u ms), peak %u B (frame buffer), own "
+          "buffers %u B, XML pool %u B + heap %u B, status %d",
           static_cast<unsigned>(index), static_cast<unsigned>(info.pages), static_cast<unsigned>(millis() - t0),
-          static_cast<unsigned>(info.layoutHighWater), static_cast<unsigned>(info.bufferHighWater),
+          static_cast<unsigned>(st.loadMs), static_cast<unsigned>(st.extractMs), static_cast<unsigned>(st.layoutMs),
+          static_cast<unsigned>(st.layoutHighWater), static_cast<unsigned>(st.bufferHighWater),
+          static_cast<unsigned>(st.xmlPoolPeak), static_cast<unsigned>(st.xmlHeapPeak),
           static_cast<int>(info.status));
   logHeap("after layout");
   logIo("layout", io0, fs0, fonts_->stats());
