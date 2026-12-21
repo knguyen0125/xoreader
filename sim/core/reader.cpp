@@ -193,7 +193,7 @@ bool Reader::open(const std::string& epubPath, const Options& options, std::stri
 
 size_t Reader::workFront() const {
   const size_t keep = options_.keptGlyphStore;
-  return keep > 0 && keep + 16 * 1024 < layoutBuf_.size() ? layoutBuf_.size() - keep : layoutBuf_.size();
+  return keep > 0 && keep + 12 * 1024 <= layoutBuf_.size() ? layoutBuf_.size() - keep : layoutBuf_.size();
 }
 
 void Reader::initRenderArena(bool whole) {
