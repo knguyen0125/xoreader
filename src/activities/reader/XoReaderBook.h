@@ -46,6 +46,10 @@ class XoReaderBook {
   // Lays out chapter `index` in the lent frame buffer: the screen content is
   // lost, so the caller draws the page next.
   uint32_t layoutChapter(size_t index, GfxRenderer& renderer);
+  // Frees the engine's rebuildable font memory (style tables, open font
+  // files); they load again on use. For features that need memory for a
+  // while (endnotes, dictionary), and before a layout when memory is low.
+  void trimMemory();
   // Draws page `page` of chapter `index` into the renderer's frame buffer
   // (black and white, portrait). The caller refreshes the display.
   bool drawPage(GfxRenderer& renderer, size_t index, uint32_t page);

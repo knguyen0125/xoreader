@@ -346,7 +346,17 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
   return true;
 }
 
+void XoReaderBook::trimMemory() {
+  fonts_->releaseStyles();
+  fonts_->releaseFiles();
+  logHeap("font memory trimmed");
+}
+
 uint32_t XoReaderBook::layoutChapter(size_t index, GfxRenderer& renderer) {
+  // As CrossPoint before a chapter build: when free memory is low, unload
+  // the font tables first (a layout loads up to 6, 2.6 KB each).
+  constexpr size_t kLayoutMinFree = 24 * 1024;
+  if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < kLayoutMinFree) trimMemory();
   const uint32_t t0 = millis();
   const IoStats io0 = gIo;
   const xo::CpFamily::Stats fs0 = fonts_->stats();
