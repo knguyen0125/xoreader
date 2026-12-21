@@ -66,7 +66,10 @@ class SdCacheStorage : public CacheStorage {
     return Storage.ensureDirectoryExists(dir.c_str());
   }
   bool exists(const char* name) override { return Storage.exists(path(name).c_str()); }
-  bool remove(const char* name) override { return Storage.remove(path(name).c_str()); }
+  bool remove(const char* name) override {
+    closeRead();
+    return Storage.remove(path(name).c_str());
+  }
   int64_t fileSize(const char* name) override {
     HalFile f = Storage.open(path(name).c_str(), O_RDONLY);
     return f ? static_cast<int64_t>(f.fileSize()) : -1;
@@ -81,13 +84,13 @@ class SdCacheStorage : public CacheStorage {
     return readFile_.read(dst, len);
   }
   bool beginWrite(const char* name) override {
-    readFile_.close();
-    readName_.clear();
+    closeRead();
     writeFile_ = Storage.open(path(name).c_str(), O_RDWR | O_CREAT | O_TRUNC);
     return static_cast<bool>(writeFile_);
   }
-  bool write(const void* data, uint32_t len) override { return writeFile_.write(data, len) == len; }
+  bool write(const void* data, uint32_t len) override { return writeFile_ && writeFile_.write(data, len) == len; }
   bool endWrite() override {
+    if (!writeFile_) return false;
     writeFile_.flush();
     return writeFile_.close();
   }
@@ -102,6 +105,11 @@ class SdCacheStorage : public CacheStorage {
 
  private:
   std::string path(const char* name) const { return dir_ + "/" + name; }
+  // HalFile asserts on close() when it was never opened.
+  void closeRead() {
+    if (readFile_) readFile_.close();
+    readName_.clear();
+  }
   std::string dir_;
   std::string readName_;
   HalFile readFile_;
