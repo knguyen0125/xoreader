@@ -82,10 +82,9 @@ struct CssDecl {
   int16_t marginLeftNegPct = -1;  // XOReader: -1 unset; a negative margin-left, its size in % of em
   int16_t lineHeightPct = -1;     // XOReader: -1 unset, 0 normal, else % of the font size (inherited)
   int8_t floatLeft = -1;          // XOReader: -1 unset, 1 float: left, 0 none or right
-  // Add new fields HERE, at the end: BuiltInSheet.inc lists the fields by
-  // position (tools/gen_builtin_sheet.cpp printDecl). Add the field to
-  // printDecl too, then run scripts/gen-builtin-sheet.sh. A field added in
-  // the middle shifts every later value (sup became underline once).
+  // Stylesheets store declarations packed by byte position (packCssDecl),
+  // the built-in sheet too: after a change to this struct, run
+  // scripts/gen-builtin-sheet.sh (test.sh checks it).
 
   void applyOver(const CssDecl& over);
   bool hidden() const { return displayNone == 1 || (positionAbsolute == 1 && offscreen == 1); }
@@ -122,18 +121,25 @@ struct CssRule {
   uint8_t hasImportant;
   uint32_t specificity;    // ids << 16 | classes/attrs/pseudo << 8 | tags
   uint16_t order;
-  uint16_t importantIndex;  // XOReader: index into CssStylesheet::importants when hasImportant
-  CssDecl decl;
+  uint16_t declAt;       // XOReader: the declarations, at CssStylesheet::decls + declAt (packed)
+  uint16_t importantAt;  // XOReader: the !important ones when hasImportant
 };
+
+// XOReader: a declaration block in a stylesheet: a count, then (byte
+// position, value) pairs for the bytes of a CssDecl that differ from the
+// defaults. Most blocks set 1 to 4 properties: 3 to 13 bytes instead of 64.
+constexpr uint32_t kMaxPackedDecl = 1 + 2 * sizeof(CssDecl);
+uint32_t packCssDecl(const CssDecl& decl, uint8_t* out);  // out: kMaxPackedDecl bytes; returns the length
+void unpackCssDecl(const uint8_t* packed, CssDecl* out);
 
 struct CssStylesheet {
   const CssRule* rules = nullptr;
   uint16_t ruleCount = 0;
   const CssCompound* compounds = nullptr;
   uint16_t compoundCount = 0;
-  // XOReader: the !important declarations, only for the rules that have them.
-  const CssDecl* importants = nullptr;
-  uint16_t importantCount = 0;
+  // XOReader: the packed declarations of all rules.
+  const uint8_t* decls = nullptr;
+  uint32_t declBytes = 0;
   CssOrigin origin = CssOrigin::Book;
   uint32_t contentHash = 0;  // folds into the layout generation hash
 };
@@ -189,14 +195,15 @@ class CssStylesheetBuilder {
  public:
   // maxRules and maxCompounds size the arrays taken from `arena`.
   bool begin(Arena& arena, CssOrigin origin = CssOrigin::Book, uint16_t maxRules = 512,
-             uint16_t maxCompounds = 1024, uint16_t maxImportants = 0xFFFF);
+             uint16_t maxCompounds = 1024, uint32_t maxDeclBytes = 0);  // 0: 24 bytes per rule
   // XOReader: counts the rules and compound selectors that the sheets give,
   // without storing them; finish() then returns an empty sheet. A second
-  // builder can then allocate exactly ruleCount() and compoundCount().
+  // builder can then allocate exactly ruleCount(), compoundCount() and
+  // declBytes().
   void beginCount(CssOrigin origin = CssOrigin::Book);
   uint16_t ruleCount() const { return ruleCount_; }
   uint16_t compoundCount() const { return compoundCount_; }
-  uint16_t importantCount() const { return importantCount_; }
+  uint32_t declBytes() const { return declBytes_; }
   BookStatus addSheet(BookSource& source, const ZipEntry& entry, Arena& scratch);
   void addText(const char* css, uint32_t len);
   CssStylesheet finish();
@@ -212,9 +219,9 @@ class CssStylesheetBuilder {
   CssRule* rules_ = nullptr;
   uint16_t ruleCount_ = 0;
   bool countOnly_ = false;
-  CssDecl* importants_ = nullptr;
-  uint16_t importantCount_ = 0;
-  uint16_t maxImportants_ = 0;
+  uint8_t* decls_ = nullptr;
+  uint32_t declBytes_ = 0;
+  uint32_t maxDeclBytes_ = 0;
   CssCompound* compounds_ = nullptr;
   uint16_t compoundCount_ = 0;
   uint16_t skippedSheets_ = 0;

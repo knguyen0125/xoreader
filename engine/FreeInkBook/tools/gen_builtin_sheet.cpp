@@ -15,22 +15,6 @@
 
 using namespace freeink::book;
 
-namespace {
-
-void printDecl(const CssDecl& d) {
-  printf("{%u, %d, %d, %d, static_cast<TextAlign>(%u), %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, "
-         "{%d, %d, %d, %d}, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d}",
-         d.sizePct, d.sizeRootRelative, d.weightBold, d.styleItalic, static_cast<unsigned>(d.align), d.textIndentSet,
-         d.textIndentPct, d.marginLeftPct, d.marginTopPct, d.marginBottomPct, d.paddingLeftPct, d.marginRightPct,
-         d.paddingRightPct, d.marginLeftAuto, d.marginRightAuto, d.maxWidthPct, d.marginTopWidthPct,
-         d.paddingBottomPct, d.paddingTopPct, d.border[0], d.border[1], d.border[2], d.border[3], d.listStyle,
-         d.displayNone, d.displayBlock, d.underline, d.vertAlign, d.smallCaps, d.textTransform, d.oldstyleNums,
-         d.positionAbsolute, d.offscreen, d.widthPct, d.visibility, d.letterSpacingPct, d.textIndentWidth,
-         d.marginLeftNegPct, d.lineHeightPct, d.floatLeft);
-}
-
-}  // namespace
-
 int main() {
   std::vector<uint8_t> buf(64 * 1024);
   Arena arena(buf.data(), buf.size());
@@ -50,22 +34,17 @@ int main() {
            static_cast<unsigned>(c.attrOp), c.firstChild, static_cast<unsigned>(c.combinator));
   }
   printf("};\n");
-  printf("constexpr CssDecl kBuiltInImportants[] = {\n");
-  for (uint16_t i = 0; i < s.importantCount; ++i) {
-    printf("  ");
-    printDecl(s.importants[i]);
-    printf(",\n");
-  }
-  if (s.importantCount == 0) printf("  {},\n");
-  printf("};\n");
-  printf("constexpr uint16_t kBuiltInImportantCount = %u;\n", s.importantCount);
+  // Packed declarations: they hold byte positions in CssDecl.
+  printf("static_assert(sizeof(CssDecl) == %u, \"run scripts/gen-builtin-sheet.sh\");\n",
+         static_cast<unsigned>(sizeof(CssDecl)));
+  printf("constexpr uint8_t kBuiltInDecls[] = {");
+  for (uint32_t i = 0; i < s.declBytes; ++i) printf("%s%u,", i % 24 == 0 ? "\n  " : " ", s.decls[i]);
+  printf("\n};\n");
   printf("constexpr CssRule kBuiltInRules[] = {\n");
   for (uint16_t i = 0; i < s.ruleCount; ++i) {
     const CssRule& r = s.rules[i];
-    printf("  {%u, %u, %u, 0x%08xu, %u, %u, ", r.firstCompound, r.compoundCount, r.hasImportant, r.specificity,
-           r.order, r.importantIndex);
-    printDecl(r.decl);
-    printf("},\n");
+    printf("  {%u, %u, %u, 0x%08xu, %u, %u, %u},\n", r.firstCompound, r.compoundCount, r.hasImportant, r.specificity,
+           r.order, r.declAt, r.importantAt);
   }
   printf("};\n");
   return 0;

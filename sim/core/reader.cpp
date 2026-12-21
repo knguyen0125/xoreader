@@ -284,18 +284,18 @@ size_t Reader::countSheet() {
   constexpr uint16_t kUserRules = 16, kUserCompounds = 32;
   SheetCount& c = sheetCount_;
   c.userBytes = kUserRules * sizeof(CssRule) + kUserCompounds * sizeof(CssCompound) +
-                (kUserRules / 4 + 1) * sizeof(CssDecl) + 96;
+                kUserRules * 24 + 96;  // CssStylesheetBuilder's default for the declarations
   c.rules = counter.ruleCount();
   c.compounds = counter.compoundCount();
-  c.importants = counter.importantCount();
-  c.bookBytes = c.rules * sizeof(CssRule) + c.compounds * sizeof(CssCompound) + c.importants * sizeof(CssDecl) + 96;
+  c.declBytes = counter.declBytes();
+  c.bookBytes = c.rules * sizeof(CssRule) + c.compounds * sizeof(CssCompound) + c.declBytes + 96;
   if (c.bookBytes + c.userBytes > budget_.sheet) {  // cap: keep the first rules that fit
     const double scale =
         static_cast<double>(budget_.sheet > c.userBytes ? budget_.sheet - c.userBytes : 0) / c.bookBytes;
     c.rules = static_cast<uint32_t>(c.rules * scale);
     c.compounds = static_cast<uint32_t>(c.compounds * scale);
-    c.importants = static_cast<uint32_t>(c.importants * scale);
-    c.bookBytes = c.rules * sizeof(CssRule) + c.compounds * sizeof(CssCompound) + c.importants * sizeof(CssDecl) + 96;
+    c.declBytes = static_cast<uint32_t>(c.declBytes * scale);
+    c.bookBytes = c.rules * sizeof(CssRule) + c.compounds * sizeof(CssCompound) + c.declBytes + 96;
   }
   return c.bookBytes + c.userBytes;
 }
@@ -465,7 +465,7 @@ bool Reader::loadBook(std::string* error) {
   const SheetCount& c = sheetCount_;
   CssStylesheetBuilder builder;
   builder.begin(sheetArena_, CssOrigin::Book, static_cast<uint16_t>(c.rules > 0 ? c.rules : 1),
-                static_cast<uint16_t>(c.compounds > 0 ? c.compounds : 1), static_cast<uint16_t>(c.importants));
+                static_cast<uint16_t>(c.compounds > 0 ? c.compounds : 1), c.declBytes > 0 ? c.declBytes : 1);
   addBookSheets(builder, false);
   sheet_ = builder.finish();
   cssSkipped_ = builder.skippedSheets();

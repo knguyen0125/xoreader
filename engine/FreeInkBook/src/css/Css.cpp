@@ -6,6 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <new>
+#include <type_traits>
+
 namespace freeink {
 namespace book {
 
@@ -774,25 +777,68 @@ void CssDecl::applyOver(const CssDecl& over) {
   if (over.widthPct >= 0) widthPct = over.widthPct;
 }
 
+static_assert(sizeof(CssDecl) <= 255 && std::is_trivially_copyable<CssDecl>::value, "packed by byte position");
+
+namespace {
+// The bytes of a default CssDecl, and which bytes are padding (no defined
+// value): a default object made in 0x00 memory and one in 0xFF memory differ
+// only there.
+struct DeclDefaults {
+  uint8_t value[sizeof(CssDecl)];
+  bool padding[sizeof(CssDecl)];
+  DeclDefaults() {
+    alignas(CssDecl) uint8_t other[sizeof(CssDecl)];
+    alignas(CssDecl) uint8_t mine[sizeof(CssDecl)];
+    memset(mine, 0x00, sizeof(mine));
+    memset(other, 0xFF, sizeof(other));
+    new (mine) CssDecl;
+    new (other) CssDecl;
+    memcpy(value, mine, sizeof(value));
+    for (uint32_t i = 0; i < sizeof(CssDecl); ++i) padding[i] = mine[i] != other[i];
+  }
+};
+}  // namespace
+
+uint32_t packCssDecl(const CssDecl& decl, uint8_t* out) {
+  static const DeclDefaults defaults;
+  uint8_t bytes[sizeof(CssDecl)];
+  memcpy(bytes, &decl, sizeof(bytes));
+  uint8_t n = 0;
+  for (uint32_t i = 0; i < sizeof(CssDecl); ++i) {
+    if (defaults.padding[i] || bytes[i] == defaults.value[i]) continue;
+    out[1 + n * 2] = static_cast<uint8_t>(i);
+    out[2 + n * 2] = bytes[i];
+    ++n;
+  }
+  out[0] = n;
+  return 1u + n * 2u;
+}
+
+void unpackCssDecl(const uint8_t* packed, CssDecl* out) {
+  *out = CssDecl{};
+  auto* bytes = reinterpret_cast<uint8_t*>(out);
+  for (uint32_t k = 0; k < packed[0]; ++k) bytes[packed[1 + k * 2]] = packed[2 + k * 2];
+}
+
 bool CssStylesheetBuilder::begin(Arena& arena, CssOrigin origin, uint16_t maxRules, uint16_t maxCompounds,
-                                 uint16_t maxImportants) {
+                                 uint32_t maxDeclBytes) {
   arena_ = &arena;
   origin_ = origin;
   maxRules_ = maxRules;
   maxCompounds_ = maxCompounds;
   rules_ = arena.allocArray<CssRule>(maxRules);
   compounds_ = arena.allocArray<CssCompound>(maxCompounds);
-  // Default: room for !important declarations in a quarter of the rules.
-  maxImportants_ = maxImportants != 0xFFFF ? maxImportants : static_cast<uint16_t>(maxRules / 4 + 1);
-  importants_ = maxImportants_ > 0 ? arena.allocArray<CssDecl>(maxImportants_) : nullptr;
-  importantCount_ = 0;
+  maxDeclBytes_ = maxDeclBytes != 0 ? maxDeclBytes : maxRules * 24u;
+  if (maxDeclBytes_ > 0xFFFF) maxDeclBytes_ = 0xFFFF;  // 16-bit positions
+  decls_ = static_cast<uint8_t*>(arena.alloc(maxDeclBytes_, 1));
+  declBytes_ = 0;
   ruleCount_ = 0;
   compoundCount_ = 0;
   skippedSheets_ = 0;
   skippedSelectors_ = 0;
   contentHash_ = 2166136261u;
   countOnly_ = false;
-  return rules_ != nullptr && compounds_ != nullptr;
+  return rules_ != nullptr && compounds_ != nullptr && decls_ != nullptr;
 }
 
 void CssStylesheetBuilder::beginCount(CssOrigin origin) {
@@ -802,9 +848,9 @@ void CssStylesheetBuilder::beginCount(CssOrigin origin) {
   maxCompounds_ = 65535;
   rules_ = nullptr;
   compounds_ = nullptr;
-  importants_ = nullptr;
-  importantCount_ = 0;
-  maxImportants_ = 65535;
+  decls_ = nullptr;
+  declBytes_ = 0;
+  maxDeclBytes_ = 65535;
   ruleCount_ = 0;
   compoundCount_ = 0;
   skippedSheets_ = 0;
@@ -858,6 +904,12 @@ void CssStylesheetBuilder::addText(const char* css, uint32_t len) {
     CssDecl important;
     const bool hasImportant =
         parseDeclarations(declStart, static_cast<uint32_t>(declEnd - declStart), &normal, &important);
+    // Packed once, with the first selector that is stored.
+    uint8_t packed[kMaxPackedDecl], packedImportant[kMaxPackedDecl];
+    const uint32_t packedLen = packCssDecl(normal, packed);
+    const uint32_t packedImportantLen = hasImportant ? packCssDecl(important, packedImportant) : 0;
+    uint16_t declAt = 0, importantAt = 0;
+    bool declStored = false;
 
     const char* s = selStart;
     while (s < selEnd) {
@@ -926,13 +978,23 @@ void CssStylesheetBuilder::addText(const char* css, uint32_t len) {
       }
       if (countOnly_) {
         compoundCount_ = static_cast<uint16_t>(compoundCount_ + count);
-        if (hasImportant) ++importantCount_;
+        if (!declStored) declBytes_ += packedLen + packedImportantLen;
+        declStored = true;
         ++ruleCount_;
         continue;
       }
-      if (hasImportant && importantCount_ >= maxImportants_) {
-        ++skippedSelectors_;
-        continue;
+      if (!declStored) {  // once for all selectors of the rule
+        if (declBytes_ + packedLen + packedImportantLen > maxDeclBytes_) {
+          ++skippedSelectors_;
+          continue;
+        }
+        declAt = static_cast<uint16_t>(declBytes_);
+        memcpy(decls_ + declBytes_, packed, packedLen);
+        declBytes_ += packedLen;
+        importantAt = static_cast<uint16_t>(declBytes_);
+        memcpy(decls_ + declBytes_, packedImportant, packedImportantLen);
+        declBytes_ += packedImportantLen;
+        declStored = true;
       }
       // Store right to left: compounds[0] is the subject.
       const uint16_t first = compoundCount_;
@@ -945,14 +1007,10 @@ void CssStylesheetBuilder::addText(const char* css, uint32_t len) {
       rule.firstCompound = first;
       rule.compoundCount = count;
       rule.hasImportant = hasImportant ? 1 : 0;
-      rule.importantIndex = 0;
-      if (hasImportant) {
-        rule.importantIndex = importantCount_;
-        importants_[importantCount_++] = important;
-      }
+      rule.declAt = declAt;
+      rule.importantAt = importantAt;
       rule.specificity = specificity;
       rule.order = ruleCount_;
-      rule.decl = normal;
       ++ruleCount_;
     }
   }
@@ -996,8 +1054,8 @@ CssStylesheet CssStylesheetBuilder::finish() {
   sheet.ruleCount = ruleCount_;
   sheet.compounds = compounds_;
   sheet.compoundCount = compoundCount_;
-  sheet.importants = importants_;
-  sheet.importantCount = importantCount_;
+  sheet.decls = decls_;
+  sheet.declBytes = declBytes_;
   sheet.origin = origin_;
   sheet.contentHash = contentHash_;
   return sheet;
@@ -1016,7 +1074,7 @@ CssDecl cascadeFor(const CssStylesheet* const* sheets, uint8_t sheetCount, const
     uint8_t level;  // 0-2 normal by origin, 3-5 important (book, user, built-in)
     uint32_t specificity;
     uint32_t order;
-    const CssDecl* decl;
+    const uint8_t* packed;
   };
   Match matches[kMaxMatches];
   uint16_t count = 0;
@@ -1027,7 +1085,7 @@ CssDecl cascadeFor(const CssStylesheet* const* sheets, uint8_t sheetCount, const
 
   for (uint8_t s = 0; s < sheetCount; ++s) {
     const CssStylesheet* sheet = sheets[s];
-    if (sheet == nullptr) continue;
+    if (sheet == nullptr || sheet->decls == nullptr) continue;
     const uint8_t origin = static_cast<uint8_t>(sheet->origin);
     for (uint16_t r = 0; r < sheet->ruleCount; ++r) {
       const CssRule& rule = sheet->rules[r];
@@ -1038,9 +1096,9 @@ CssDecl cascadeFor(const CssStylesheet* const* sheets, uint8_t sheetCount, const
       if (((comps[0].firstChild & 2) != 0) != firstLetter) continue;
       if (!matchFrom(comps, rule.compoundCount, 0, ctx, subject, -1)) continue;
       const uint32_t order = static_cast<uint32_t>(s) << 16 | rule.order;
-      if (count < kMaxMatches) matches[count++] = {origin, rule.specificity, order, &rule.decl};
+      if (count < kMaxMatches) matches[count++] = {origin, rule.specificity, order, sheet->decls + rule.declAt};
       if (rule.hasImportant && count < kMaxMatches) {
-        matches[count++] = {static_cast<uint8_t>(5 - origin), rule.specificity, order, &sheet->importants[rule.importantIndex]};
+        matches[count++] = {static_cast<uint8_t>(5 - origin), rule.specificity, order, sheet->decls + rule.importantAt};
       }
     }
   }
@@ -1065,7 +1123,9 @@ CssDecl cascadeFor(const CssStylesheet* const* sheets, uint8_t sheetCount, const
       out.applyOver(*inlineDecl);
       inlineDone = true;
     }
-    out.applyOver(*matches[i].decl);
+    CssDecl decl;
+    unpackCssDecl(matches[i].packed, &decl);
+    out.applyOver(decl);
   }
   if (!inlineDone) out.applyOver(*inlineDecl);
   return out;
@@ -1104,8 +1164,8 @@ const CssStylesheet* compiledBuiltInSheet() {
     s.ruleCount = static_cast<uint16_t>(sizeof(kBuiltInRules) / sizeof(kBuiltInRules[0]));
     s.compounds = kBuiltInCompounds;
     s.compoundCount = static_cast<uint16_t>(sizeof(kBuiltInCompounds) / sizeof(kBuiltInCompounds[0]));
-    s.importants = kBuiltInImportants;
-    s.importantCount = kBuiltInImportantCount;
+    s.decls = kBuiltInDecls;
+    s.declBytes = sizeof(kBuiltInDecls);
     s.origin = CssOrigin::BuiltIn;
     s.contentHash = kBuiltInTextHash;
     return s;

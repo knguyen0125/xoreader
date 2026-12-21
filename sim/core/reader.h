@@ -305,7 +305,7 @@ class Reader {
   bool (*allocCheck_)(size_t) = nullptr;
 #if XO_ENGINE
   struct SheetCount {
-    uint32_t rules = 0, compounds = 0, importants = 0;
+    uint32_t rules = 0, compounds = 0, declBytes = 0;
     size_t bookBytes = 0, userBytes = 0;
   };
   SheetCount sheetCount_;

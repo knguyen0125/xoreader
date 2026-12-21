@@ -922,7 +922,7 @@ class LayoutEngine : public XmlHandler {
           if (!chapterCssOk_) {
             // No room in the scratch: a heap block, freed with the engine.
             scratch_.release(before);
-            const size_t need = kStyleTextCap + 128 * sizeof(CssRule) + 256 * sizeof(CssCompound) + 256;
+            const size_t need = kStyleTextCap + 128 * (sizeof(CssRule) + 24) + 256 * sizeof(CssCompound) + 256;
             styleHeap_ = malloc(need);
             styleArena_.init(styleHeap_, styleHeap_ != nullptr ? need : 0);
             styleText_ = static_cast<char*>(styleArena_.alloc(kStyleTextCap, 1));
