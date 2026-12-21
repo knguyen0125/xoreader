@@ -155,6 +155,7 @@ int main(int argc, char** argv) {
   double totalMs = 0;
   size_t layoutPeak = 0;
   size_t xmlPoolPeak = 0, xmlHeapPeak = 0, bufferPeak = 0;
+  [[maybe_unused]] uint64_t sharpDiff = 0;
   std::string chaptersJson;
   for (size_t c = 0; c < reader.chapterCount(); ++c) {
     if (getenv("XO_STEP_TEST") != nullptr) {
@@ -191,6 +192,23 @@ int main(int argc, char** argv) {
       xo::Image image;
       if (!reader.renderPage(c, p, &image)) continue;
 #if XO_ENGINE
+      if (crosspoint && !options.antialias) {
+        // The frame the firmware shows (FrameFormat::X4Sharp, 1 bit, drawn
+        // from the packed glyph store) must equal the page.
+        using namespace freeink::book;
+        std::vector<uint8_t> bw(48000, 0xFF);
+        reader.beginPage(c, p);
+        const bool hasImages = reader.openPageHasImages();
+        reader.drawOpenPage(FrameTarget{bw.data(), 800, 480, 100, FrameFormat::X4Sharp, FrameRotation::Portrait});
+        reader.endPage();
+        for (int y = 0; y < image.height && !hasImages; ++y) {
+          for (int x = 0; x < image.width; ++x) {
+            const int px = y, py = 479 - x;
+            const bool ink = (bw[static_cast<size_t>(py) * 100 + px / 8] & (0x80 >> (px % 8))) == 0;
+            if (ink != (image.gray[static_cast<size_t>(y) * image.width + x] < 128)) ++sharpDiff;
+          }
+        }
+      }
       if (checkPlanes) {
         // The X4 passes (panel 800 x 480, portrait rotation), combined into
         // levels, must equal the aa4 page.
@@ -258,8 +276,8 @@ int main(int argc, char** argv) {
          reader.chapterCount(), okChapters, failedChapters, totalPages, totalMs, written, bookDir.c_str());
 #if XO_ENGINE
   if (crosspoint) {
-    printf("  crosspoint: layout peak %zu B (lent), layout buffers %zu B, XML pool %zu B, XML heap %zu B\n", layoutPeak,
-           bufferPeak, xmlPoolPeak, xmlHeapPeak);
+    printf("  crosspoint: layout peak %zu B (lent), layout buffers %zu B, XML pool %zu B, XML heap %zu B, 1-bit frames: %llu pixels differ\n", layoutPeak,
+           bufferPeak, xmlPoolPeak, xmlHeapPeak, static_cast<unsigned long long>(sharpDiff));
   } else {
     printf("  expat heap peak %zu B\n", freeink::book::XmlSax::heapPeak());
   }

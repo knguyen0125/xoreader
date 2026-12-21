@@ -256,6 +256,7 @@ class Reader {
   // also measures them), releaseBook frees them (Options::leanMemory).
   bool loadBook(std::string* error);
   void releaseBook();
+  void endLean();  // the book data and the font tables of a layout go
   bool bookLoaded_ = false;
   size_t bookSize_ = 0;   // the measured size of the book block (0: not measured)
   size_t sheetNeed_ = 0;  // the measured size of the stylesheet block

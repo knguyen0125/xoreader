@@ -29,6 +29,7 @@
 #include "BookStorage.h"
 #include "BookTypes.h"
 #include "layout/ChapterLayout.h"
+#include "text/FineMetrics.h"
 
 namespace freeink {
 namespace book {
@@ -50,6 +51,8 @@ class PageCacheWriter : public PageSink {
   // The index (8 bytes per page) accumulates in `arena` in chunks allocated
   // as pages arrive, until finish(). `arena` must stay valid throughout.
   bool begin(CacheStorage& storage, const char* name, uint32_t generationHash, Arena& arena);
+  // XOReader: store each run's kerning in the file (call before the first page).
+  void setMetrics(FineMetrics* fine) { fine_ = fine; }
   bool onPage(const Page& page) override;
   void onAnchor(uint32_t idHash, uint32_t charStart) override;
   bool finish();
@@ -114,6 +117,14 @@ class PageCacheWriter : public PageSink {
 
   CacheStorage* storage_ = nullptr;
   const char* name_ = nullptr;
+  FineMetrics* fine_ = nullptr;
+  bool writeKerns(const PageTextRun& run);
+  // XOReader: small records are collected here before they go to the storage
+  // (a page has about 200).
+  static constexpr uint32_t kBufferSize = 1024;
+  uint8_t* buffer_ = nullptr;
+  uint32_t buffered_ = 0;
+  bool flush();
   Arena* arena_ = nullptr;  // chunk source; caller's build scratch
   IndexChunk* firstChunk_ = nullptr;
   IndexChunk* curChunk_ = nullptr;

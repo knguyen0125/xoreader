@@ -46,6 +46,13 @@ class CpFamily {
   // Unloads every style's tables (character, kerning classes, advances);
   // each loads again on its next use. For a host that is short of memory.
   void releaseStyles();
+  // For a host that keeps the font memory small between layouts (CrossPoint):
+  // the kerning, class and advance tables and the full glyph record cache
+  // exist from beginLayout() to endLayout(). Drawing a cached page needs only
+  // the character tables and the page store. A host that calls neither keeps
+  // everything it used.
+  void beginLayout();
+  void endLayout();
   // Adds one size file; the name gives its point size ("ND_Bitter_M_SC_14.cpfont").
   bool addFile(const std::string& name, std::unique_ptr<FontFileSource> file);
   // Host helper: adds every *.cpfont file in `dir`, then finish().
@@ -66,7 +73,8 @@ class CpFamily {
   // Bytes allocated for tables and caches (not counting the files).
   size_t memoryBytes() const;
   struct Stats {
-    uint32_t glyphHits, glyphMisses, kernHits, kernMisses, bitmapHits, bitmapMisses, reads, styleLoads, recordBlockHits;
+    uint32_t glyphHits, glyphMisses, kernHits, kernMisses, bitmapHits, bitmapMisses, reads, styleLoads, recordBlockHits,
+        layoutLoads;
   };
   const Stats& stats() const { return stats_; }
 
@@ -98,6 +106,12 @@ class CpFamily {
   const uint8_t* lastPixels_ = nullptr;
   const uint8_t* lastPacked_ = nullptr;
 
+  // Packed mode: rasterize() gives the packed image of a glyph in the page
+  // store as its pixels (packedFor(pixels) then returns the same pointer),
+  // for a renderer that draws packed images. No unpacking, no pixel buffer.
+  bool packedMode_ = false;
+
+  struct LayoutTables;
   struct Style;
   struct SizeFile;
   const SizeFile* pick(uint16_t sizePx) const;
@@ -108,11 +122,12 @@ class CpFamily {
   bool advance16(const SizeFile& f, uint8_t style, uint32_t cp, int16_t* out);
   int8_t kern(const SizeFile& f, uint8_t style, uint32_t left, uint32_t right);
   const uint8_t* bitmap(const SizeFile& f, uint8_t style, const uint8_t* record);
-  const uint8_t* pageGlyph(const SizeFile& f, uint8_t style, const uint8_t* record);
+  const uint8_t* pageGlyph(const SizeFile& f, uint8_t style, uint32_t cp);
   uint32_t ligature(const SizeFile& f, uint8_t style, uint32_t left, uint32_t right);
   uint8_t resolveStyle(const SizeFile& f, uint8_t style) const;
   uint8_t kernClass(const SizeFile& f, const Style& s, bool left, uint32_t cp);
   Style* styleTables(const SizeFile& f, uint8_t style);
+  Style* layoutTables(const SizeFile& f, uint8_t style);
 
  private:
   class Face;
@@ -142,6 +157,7 @@ class CpFamily {
 #else
   static constexpr uint32_t kGlyphCacheSlots = 768;
 #endif
+  static constexpr uint32_t kDrawGlyphSlots = 64;  // after endLayout()
   struct GlyphSlot {
     uint32_t key;  // file << 26 | style << 24 | codepoint (21 bits)
     uint8_t record[16];
@@ -201,9 +217,8 @@ class CpFamily {
   std::vector<uint8_t> bitmapScratch_;
 
   struct PageSlot {
-    uint32_t key;
-    uint16_t offset;  // in the page store (at most 64 KB)
-    uint16_t len;
+    uint32_t key;     // glyphKey; 0: empty
+    uint16_t offset;  // in the page store, in 2-byte steps
   };
   static constexpr uint32_t kPageSlots = 512;
   PageSlot* pageIndex_ = nullptr;  // kPageSlots entries at the start of the store
@@ -218,7 +233,13 @@ class CpFamily {
   uint32_t keptKeys_ = 0;
   uint8_t* wants_ = nullptr;
   size_t wantsBytes_ = 0;
-  bool inPageStoreIndex(uint32_t key, uint32_t size) const;
+  uint32_t glyphKey(const SizeFile& f, uint8_t style, uint32_t cp) const;
+  const uint8_t* findPageGlyph(uint32_t key) const;
+  bool addPageGlyph(uint32_t key, const uint8_t* record, uint8_t** image);
+  uint32_t lastKey_ = 0;  // the glyph rasterized last, and its advance
+  int16_t lastAdvance_ = 0;
+  std::vector<uint8_t> pixels_;  // one glyph as 8-bit coverage (not in packed mode)
+  bool drawOnly_ = false;        // between endLayout() and beginLayout()
 
   Stats stats_{};
   // The last glyph-record blocks read (kRecordBlock records of 16 B each).

@@ -369,6 +369,13 @@ std::string Reader::cacheName(size_t index, bool second) const {
   return s;
 }
 
+void Reader::endLean() {
+  releaseBook();
+#if XO_ENGINE
+  if (family_ != nullptr) family_->endLayout();
+#endif
+}
+
 void Reader::releaseBook() {
   if (!bookLoaded_) return;
   bookLoaded_ = false;
@@ -388,25 +395,27 @@ bool Reader::loadBook(std::string* error) {
   if (bookLoaded_) return true;
   initLayoutArena();
   // The book block (container, OPF, TOC). With an unknown size and layout
-  // scratch: read the book into a large block, then give the rest back
-  // (most books need 4-15 KB). The next loads know the size.
+  // scratch: read the book into a block that is large enough (most books
+  // need 4-15 KB), then give the rest back. The next loads know the size.
   const bool measure = bookSize_ == 0 && layoutScratch_ != nullptr;
   size_t size = bookSize_ != 0 ? bookSize_ : 32 * 1024;
-  if (measure) {
-    for (size = 160 * 1024; size > 16 * 1024 && !fits(size); size -= 16 * 1024) {
-    }
+  BookStatus status = BookStatus::OutOfMemory;
+  for (;; size *= 2) {
+    if (!fits(size) || !bookBuf_.allocate(size)) break;
+    bookArena_.init(bookBuf_.data(), bookBuf_.size());
+    status = book_.open(*src_, bookArena_, layoutArena_);
+    layoutArena_.reset();
+    if (status != BookStatus::OutOfMemory || !measure || size >= 256 * 1024) break;
+    bookBuf_.release();
   }
-  if (!fits(size) || !bookBuf_.allocate(size)) {
-    *error = "not enough memory for the book block (" + std::to_string(size) + " B)";
-    return false;
-  }
-  bookArena_.init(bookBuf_.data(), bookBuf_.size());
-  BookStatus status = book_.open(*src_, bookArena_, layoutArena_);
-  layoutArena_.reset();
   if (status == BookStatus::Ok && measure) {
-    bookSize_ = bookArena_.mark() + 64;
-    if (!bookBuf_.shrink(bookSize_)) {  // moved: read again at the new address
-      bookArena_.init(bookBuf_.data(), bookBuf_.size());
+    const size_t used = bookArena_.mark();
+    bookSize_ = used + 64;
+    const bool same = bookBuf_.shrink(bookSize_);
+    bookArena_.init(bookBuf_.data(), bookBuf_.size());  // the arena must end where the block ends now
+    if (same) {
+      bookArena_.alloc(used, 1);
+    } else {  // moved: read again at the new address
       status = book_.open(*src_, bookArena_, layoutArena_);
       layoutArena_.reset();
     }
@@ -583,7 +592,7 @@ const ChapterInfo& Reader::buildChapter(size_t index, uint32_t untilPages, const
   struct Release {
     Reader* reader;
     ~Release() {
-      if (reader != nullptr) reader->releaseBook();
+      if (reader != nullptr) reader->endLean();
     }
   } release{options_.leanMemory ? this : nullptr};
   if (info.laidOut && !info.partial) return info;
@@ -618,6 +627,9 @@ const ChapterInfo& Reader::buildChapter(size_t index, uint32_t untilPages, const
     info.laidOut = true;
     return info;
   }
+#if XO_ENGINE
+  if (options_.leanMemory) family_->beginLayout();
+#endif
   stats_.loadMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tl).count();
   const ZipEntry* entry = book_.zip().find(info.href);
   if (entry == nullptr) {
@@ -655,6 +667,9 @@ const ChapterInfo& Reader::buildChapter(size_t index, uint32_t untilPages, const
     info.laidOut = true;
     return info;
   }
+#if XO_ENGINE
+  writer.setMetrics(params_.fine);
+#endif
   const auto t0 = std::chrono::steady_clock::now();
   ChapterLayoutSession session;
 #if XO_ENGINE
@@ -915,6 +930,11 @@ bool Reader::beginPage(size_t chapterIndex, uint32_t pageIndex) {
     family_->beginPageGlyphs(layoutBuf_.data() + workFront(), layoutBuf_.size() - workFront(), true, wants,
                              wants != nullptr ? kWants : 0);
     family_->prewarmPage(openPage_);
+    // Draw the packed images from the store: no unpacking.
+    drawList_.packed = true;
+    drawList_.user = family_;
+    drawList_.resolve = [](const uint8_t* px, void* user) { return static_cast<CpFamily*>(user)->packedFor(px); };
+    memcpy(drawList_.levelCoverage, CpFamily::levelCoverage(), 4);
   } else if (family_ != nullptr) {
     // The draw list (about 1,500 glyphs), then the page's glyph bitmaps in
     // the rest of the work block.
@@ -958,8 +978,10 @@ BookStatus Reader::drawOpenPage(const FrameTarget& target, Parts parts) {
     if (drawList_.complete) {
       PageRenderer::replay(drawList_, target);
     } else {
+      family_->packedMode_ = drawList_.packed;
       PageRenderer::renderText(openPage_, fonts_, target, nullptr, params_.fine,
-                               drawList_.items != nullptr ? &drawList_ : nullptr);
+                               drawList_.items != nullptr || drawList_.packed ? &drawList_ : nullptr);
+      family_->packedMode_ = false;
     }
     PageRenderer::renderRules(openPage_, target);
   }

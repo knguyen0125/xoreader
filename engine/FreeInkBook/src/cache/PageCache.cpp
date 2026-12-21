@@ -10,7 +10,7 @@ namespace book {
 
 namespace {
 
-constexpr uint16_t kFormatVersion = 3;  // v3: link records + anchor table
+constexpr uint16_t kFormatVersion = 4;  // v3: link records + anchor table
 constexpr uint32_t kHeaderSize = 12;
 constexpr uint32_t kFooterSize = 24;  // v3: + anchors + totalChars
 // Partial (suspended-build) footer: the final footer's five u32 fields plus
@@ -121,7 +121,9 @@ bool PageCacheWriter::begin(CacheStorage& storage, const char* name, uint32_t ge
   anchorHashes_ = arena.allocArray<uint32_t>(kMaxAnchors);
   anchorChars_ = arena.allocArray<uint32_t>(kMaxAnchors);
   anchorCount_ = 0;
-  if (anchorHashes_ == nullptr || anchorChars_ == nullptr) {
+  buffer_ = static_cast<uint8_t*>(arena.alloc(kBufferSize, 1));
+  buffered_ = 0;
+  if (anchorHashes_ == nullptr || anchorChars_ == nullptr || buffer_ == nullptr) {
     failed_ = true;
     return false;
   }
@@ -144,11 +146,83 @@ bool PageCacheWriter::begin(CacheStorage& storage, const char* name, uint32_t ge
 
 bool PageCacheWriter::writeRaw(const void* data, uint32_t len) {
   if (failed_ || !open_) return false;
-  if (!storage_->write(data, len)) {
-    failed_ = true;
-    return false;
-  }
   writeOffset_ += len;
+  const uint8_t* p = static_cast<const uint8_t*>(data);
+  while (len > 0) {
+    const uint32_t n = len < kBufferSize - buffered_ ? len : kBufferSize - buffered_;
+    memcpy(buffer_ + buffered_, p, n);
+    buffered_ += n;
+    p += n;
+    len -= n;
+    if (buffered_ == kBufferSize && !flush()) return false;
+  }
+  return true;
+}
+
+bool PageCacheWriter::flush() {
+  if (buffered_ > 0 && !failed_ && !storage_->write(buffer_, buffered_)) failed_ = true;
+  buffered_ = 0;
+  return !failed_;
+}
+
+namespace {
+uint32_t nextCodepoint(const char* text, uint32_t len, uint32_t& i) {
+  const auto* u = reinterpret_cast<const uint8_t*>(text + i);
+  const uint32_t left = len - i;
+  uint32_t cp = u[0], n = 1;
+  if (u[0] >= 0xF0 && left >= 4) {
+    cp = (u[0] & 0x07u) << 18 | (u[1] & 0x3Fu) << 12 | (u[2] & 0x3Fu) << 6 | (u[3] & 0x3Fu);
+    n = 4;
+  } else if (u[0] >= 0xE0 && left >= 3) {
+    cp = (u[0] & 0x0Fu) << 12 | (u[1] & 0x3Fu) << 6 | (u[2] & 0x3Fu);
+    n = 3;
+  } else if (u[0] >= 0xC0 && left >= 2) {
+    cp = (u[0] & 0x1Fu) << 6 | (u[1] & 0x3Fu);
+    n = 2;
+  }
+  i += n;
+  return cp;
+}
+}  // namespace
+
+// The kerning of a run: a count, then (skip, value) pairs for the
+// codepoints that have kerning before them. 0xFFFF: not stored (no metrics,
+// or a value that does not fit), the renderer asks the font.
+bool PageCacheWriter::writeKerns(const PageTextRun& run) {
+  uint16_t count = 0;
+  bool store = fine_ != nullptr;
+  uint8_t head[2];
+  for (int pass = 0; pass < 2; ++pass) {  // count, then write
+    if (pass == 1) {
+      putU16(head, store ? count : 0xFFFF);
+      if (!writeRaw(head, 2)) return false;
+      if (!store) return true;
+    }
+    uint32_t prev = 0, skip = 0;
+    for (uint32_t i = 0; store && i < run.len;) {
+      const uint32_t cp = nextCodepoint(run.text, run.len, i);
+      const int32_t k = prev != 0 ? fine_->kerning16(prev, cp, run.sizePx, run.styleFlags) : 0;
+      prev = cp;
+      if (k == 0) {
+        ++skip;
+        if (skip < 255) continue;
+        skip = 254;  // a pair with value 0 only carries the skip
+        const uint8_t pair[2] = {254, 0};
+        if (pass == 0) ++count;
+        else if (!writeRaw(pair, 2)) return false;
+        skip = 0;
+        continue;
+      }
+      if (k < -128 || k > 127 || count >= 0xFFF0) {
+        store = false;
+        break;
+      }
+      const uint8_t pair[2] = {static_cast<uint8_t>(skip), static_cast<uint8_t>(static_cast<int8_t>(k))};
+      if (pass == 0) ++count;
+      else if (!writeRaw(pair, 2)) return false;
+      skip = 0;
+    }
+  }
   return true;
 }
 
@@ -203,6 +277,7 @@ bool PageCacheWriter::onPage(const Page& page) {
     putU16(rec + 8, run.len);
     if (!writeRaw(rec, sizeof(rec))) return false;
     if (!writeRaw(run.text, run.len)) return false;
+    if (!writeKerns(run)) return false;
   }
   for (uint16_t m = 0; m < page.imageCount; ++m) {
     const PageImage& img = page.images[m];
@@ -259,7 +334,7 @@ bool PageCacheWriter::finish() {
   footer[23] = 'X';
   writeRaw(footer, sizeof(footer));
 
-  const bool committed = !failed_ && storage_->endWrite();
+  const bool committed = flush() && storage_->endWrite();
   open_ = false;
   if (!committed) {
     storage_->remove(name_);
@@ -316,7 +391,7 @@ bool PageCacheWriter::suspend(uint32_t bytesConsumed, uint32_t bytesTotal) {
   footer[31] = 'x';
   writeRaw(footer, sizeof(footer));
 
-  const bool committed = !failed_ && storage_->endWrite();
+  const bool committed = flush() && storage_->endWrite();
   open_ = false;
   if (!committed) {
     storage_->remove(name_);
@@ -378,6 +453,7 @@ BookStatus PageCacheWriter::readPage(uint32_t pageIndex, Arena& scratch, Page* o
   if (blobEnd <= blobOffset || blobEnd - blobOffset > kMaxBlobSize) return BookStatus::Stale;
   const uint32_t blobLen = blobEnd - blobOffset;
 
+  if (!flush()) return BookStatus::IoError;
   uint8_t* blob = static_cast<uint8_t*>(scratch.alloc(blobLen, 4));
   if (blob == nullptr) return BookStatus::OutOfMemory;
   uint32_t got = 0;
@@ -584,6 +660,17 @@ static BookStatus decodePageBlob(const uint8_t* blob, uint32_t blobLen, uint32_t
     if (pos + run.len > blobLen) return BookStatus::Stale;
     run.text = reinterpret_cast<const char*>(blob + pos);  // in-place, no copy
     pos += run.len;
+    if (pos + 2 > blobLen) return BookStatus::Stale;
+    const uint16_t kernCount = getU16(blob + pos);
+    pos += 2;
+    run.kerns = nullptr;
+    run.kernCount = 0;
+    if (kernCount != 0xFFFF) {
+      if (pos + kernCount * 2u > blobLen) return BookStatus::Stale;
+      run.kerns = blob + pos;
+      run.kernCount = kernCount;
+      pos += kernCount * 2u;
+    }
   }
   for (uint16_t m = 0; m < imageCount; ++m) {
     if (pos + 10 > blobLen) return BookStatus::Stale;

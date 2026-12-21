@@ -70,6 +70,11 @@ struct PageTextRun {
   uint16_t sizePx;     // resolved size — headings differ from body
   uint8_t styleFlags;  // StyleFlags bits
   uint8_t letterSpacingQ = 0;  // XOReader: extra space after each character, in 1/4 px
+  // XOReader: the run's kerning, stored in the page file so that drawing
+  // needs no kerning tables: pairs of bytes (codepoints to skip, kerning
+  // before the next one as int8 in 1/16 px). nullptr: ask the font.
+  const uint8_t* kerns = nullptr;
+  uint16_t kernCount = 0;
 };
 
 // One placed image. `href` is the container path of the image entry,

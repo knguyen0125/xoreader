@@ -263,6 +263,19 @@ struct ImageBlit {
 
 }  // namespace
 
+// One glyph image packed at 2 bits per pixel (levels, MSB first).
+static void drawPacked(const FrameTarget& target, const uint8_t* pixels, int32_t w, int32_t h, int32_t x, int32_t y,
+                       const uint8_t levelCoverage[4]) {
+  if (blitPackedX4Portrait(target, pixels, w, h, x, y, levelCoverage)) return;
+  for (int32_t gy = 0; gy < h; ++gy) {
+    for (int32_t gx = 0; gx < w; ++gx) {
+      const uint32_t i = static_cast<uint32_t>(gy * w + gx);
+      const uint8_t level = (pixels[i >> 2] >> (6 - 2 * (i & 3))) & 3;
+      inkPixel(target, x + gx, y + gy, levelCoverage[level]);
+    }
+  }
+}
+
 uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const FrameTarget& target,
                                   uint32_t* firstMissingOut, FineMetrics* fine, DrawList* record) {
   uint32_t missing = 0;
@@ -294,9 +307,22 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
     int32_t pen16 = run.x * 16;  // XOReader: pen position in 1/16 px
     uint32_t i = 0;
     uint32_t prev = 0;
+    // The run's stored kerning: the next pair, and the codepoints to skip before it.
+    uint16_t kernAt = 0;
+    uint32_t kernSkip = run.kernCount > 0 ? run.kerns[0] : UINT32_MAX;
     while (i < run.len) {
       const uint32_t cp = decodeUtf8(run.text, run.len, i);
-      if (prev != 0) {
+      int32_t storedKern = 0;
+      if (kernSkip == 0) {
+        storedKern = static_cast<int8_t>(run.kerns[kernAt * 2 + 1]);
+        ++kernAt;
+        kernSkip = kernAt < run.kernCount ? run.kerns[kernAt * 2] : UINT32_MAX;
+      } else if (kernSkip != UINT32_MAX) {
+        --kernSkip;
+      }
+      if (prev != 0 && run.kerns != nullptr) {
+        pen16 += storedKern;
+      } else if (prev != 0) {
         pen16 += fine != nullptr ? fine->kerning16(prev, cp, run.sizePx, run.styleFlags)
                                  : fonts.kerning(prev, cp, run.sizePx, run.styleFlags) * 16;
       }
@@ -313,7 +339,14 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
         const int strikes =
             (run.styleFlags & StyleBold) != 0 && (faceFlags & StyleBold) == 0 ? 2 : 1;
         add(glyph->pixels, penX + glyph->xoff, run.baselineY + glyph->yoff, glyph->width, glyph->height, strikes);
-        for (int s = 0; s < strikes; ++s) {
+        const uint8_t* packed = record != nullptr && record->packed ? record->resolve(glyph->pixels, record->user) : nullptr;
+        if (packed != nullptr) {
+          for (int s = 0; s < strikes && glyph->width > 0 && glyph->height > 0; ++s) {
+            drawPacked(target, packed, glyph->width, glyph->height, penX + glyph->xoff + s, run.baselineY + glyph->yoff,
+                       record->levelCoverage);
+          }
+        }
+        for (int s = 0; s < strikes && packed == nullptr; ++s) {
           if (blitGlyphX4Portrait(target, *glyph, penX + glyph->xoff + s, run.baselineY + glyph->yoff)) continue;
           for (uint16_t gy = 0; gy < glyph->height; ++gy) {
             const uint8_t* srcRow = glyph->pixels + static_cast<uint32_t>(gy) * glyph->width;
@@ -372,14 +405,7 @@ void PageRenderer::replay(const DrawList& list, const FrameTarget& target) {
       continue;
     }
     for (int s = 0; s < it.strikes; ++s) {
-      if (blitPackedX4Portrait(target, it.pixels, it.w, it.h, it.x + s, it.y, list.levelCoverage)) continue;
-      for (int32_t gy = 0; gy < it.h; ++gy) {
-        for (int32_t gx = 0; gx < it.w; ++gx) {
-          const uint32_t i = static_cast<uint32_t>(gy * it.w + gx);
-          const uint8_t level = (it.pixels[i >> 2] >> (6 - 2 * (i & 3))) & 3;
-          inkPixel(target, it.x + gx + s, it.y + gy, list.levelCoverage[level]);
-        }
-      }
+      drawPacked(target, it.pixels, it.w, it.h, it.x + s, it.y, list.levelCoverage);
     }
   }
 }

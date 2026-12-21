@@ -84,6 +84,9 @@ struct DrawList {
   const uint8_t* (*resolve)(const uint8_t* pixels, void* user) = nullptr;
   void* user = nullptr;
   uint8_t levelCoverage[4] = {0, 85, 170, 255};
+  // The faces give packed images as glyph pixels when they can (resolve()
+  // then returns the image): draw them packed. Works without `items` too.
+  bool packed = false;
 };
 
 class PageRenderer {

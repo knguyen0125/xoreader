@@ -32,6 +32,23 @@ scripts/build.sh >/dev/null
 VARIANT=baseline scripts/build.sh >/dev/null
 echo "   xo and baseline variants built"
 
+# The memory checker finds writes outside a block, which a normal host run
+# survives and the X4 does not.
+echo "== memory checker (CrossPoint set-up)"
+if BUILD_NAME=asan XO_EXTRA_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=address" scripts/build.sh >"$ROOT/out/asan-build.txt" 2>&1; then
+  if build/asan/bin/xo-render --crosspoint --pages 3 --out out/asan --cache "out/asan/cache-$$" "$FEATURE" >out/asan.txt 2>&1 \
+    && ! grep -q "ERROR: AddressSanitizer\|runtime error" out/asan.txt; then
+    echo "   clean"
+  else
+    grep -m4 "ERROR: AddressSanitizer\|runtime error" out/asan.txt | sed 's/^/   /'
+    fail=1
+  fi
+  rm -rf "out/asan/cache-$$"
+else
+  echo "   the build failed: out/asan-build.txt"
+  fail=1
+fi
+
 echo "== built-in stylesheet"
 scripts/gen-builtin-sheet.sh --check
 
