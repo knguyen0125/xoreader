@@ -159,8 +159,11 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout) {
   // (XOReader CLAUDE.md pitfall 3); then the fonts. Sizes for CrossPoint,
   // which leaves about 149 KB free when a book opens (XOReader spike: 200 KB).
   xo::ArenaBudget budget;
-  budget.book = 24 * 1024;
-  budget.layout = 64 * 1024;
+  // Work block 56 KB (spike: 64 KB): layout peaks at 37-42 KB; the glyph
+  // store takes the rest. Book block 32 KB: the feature book's data and
+  // stylesheet need about 30 KB.
+  budget.book = 32 * 1024;
+  budget.layout = 56 * 1024;
   budget.render = 0;
   budget.sheet = 32 * 1024;  // a cap: the sheet goes into the book block when it fits
   budget.index = 4 * 1024;

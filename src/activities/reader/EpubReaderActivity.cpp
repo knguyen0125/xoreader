@@ -289,7 +289,13 @@ bool EpubReaderActivity::loadBook() {
   {
     std::optional<GfxRenderer::FrameBufferLoan> loan;
     if (uncached) loan.emplace(renderer);
+#if XO_ENGINE
+    // The XOReader engine parses the book's CSS itself: CrossPoint's copy
+    // would only take memory.
+    loaded = loadedEpub->load(true, true);
+#else
     loaded = loadedEpub->load(true, SETTINGS.embeddedStyle == 0);
+#endif
   }
   if (!loaded) {
     // Surfaced by handleLoadFailure() as a dialog; loadedEpub dies with this
