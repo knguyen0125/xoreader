@@ -1,0 +1,13 @@
+# Corpus books for ./test.sh, relative to $CORPUS (default ~/books).
+# Chosen for coverage: SE books, raw :has(), calibre line-height, Vietnamese,
+# large books, and a book whose compressed CSS once lost rules at 64 KB.
+(a book of the local collection)
+(a book of the local collection)
+(a book of the local collection)
+(a book of the local collection)
+(a book of the local collection)
+(a book of the local collection)
+(a book of the local collection)
+(a book of the local collection)
+(a book of the local collection)
+(a book of the local collection)

@@ -53,6 +53,9 @@ The X4 runs the normal build (`-e x4`) with AA off (`kAntialias = false`), commi
 
 ## 3. Build and test (host)
 
+**Run `./test.sh` before every commit that touches the engine, the reader core or the fonts.** It builds both variants, checks `BuiltInSheet.inc`, runs the CSS probe, and compares 1,205 rendered pages (the feature book with and without AA, plus 10 corpus books at `--work 64`) and the page counts with `tests/golden`. About 30 s. After an intended change: look at the new pages in `out/test/changed/` (the old feature book pages are in `tests/golden/feature/`), then run `./test.sh --update` and commit the new references with the change. The corpus books are listed in `tests/golden/corpus.txt` (not in git; `$CORPUS`, default `~/books`).
+
+
 ```sh
 scripts/build.sh                          # XOReader engine -> build/xo/bin
 VARIANT=baseline scripts/build.sh         # SDK engine -> build/baseline/bin. Must still build: see pitfall 10.
@@ -119,7 +122,7 @@ Log tags: `[MEM]` heap, `[LAYOUT]` each chapter layout with its reason (`boot`, 
 9. **Bump `kLayoutRevision` (`engine/FreeInkBook/src/cache/PageCache.cpp`) after a layout change.** Old caches are otherwise reused. On the X4 this is also the way to force a cold layout.
 10. **Keep the baseline build working.** XOReader-only code in `sim/` needs `#if XO_ENGINE` guards. The draw list once broke the baseline build without a warning.
 11. **CSS parsed through the inflater needs about 43 KB more scratch.** Extract CSS before parsing. Without this, a large compressed CSS file lost rules at a 64 KB block (`corpus-10`: 2,576 pages instead of 2,310).
-12. **The built-in stylesheet is generated, and `CssDecl` fields are positional.** After a change to the built-in CSS, run `scripts/gen-builtin-sheet.sh`. A new `CssDecl` field goes at the END of the struct and into `printDecl` in `tools/gen_builtin_sheet.cpp`, then regenerate. `--check` does not catch a missing field: a field added in the middle once shifted every later value (superscripts became underlines) while the probe still passed 28/28. After any CSS struct change, compare the feature book pages with a previous render.
+12. **The built-in stylesheet is generated, and `CssDecl` fields are positional.** After a change to the built-in CSS, run `scripts/gen-builtin-sheet.sh`. A new `CssDecl` field goes at the END of the struct and into `printDecl` in `tools/gen_builtin_sheet.cpp`, then regenerate. `--check` does not catch a missing field: a field added in the middle once shifted every later value (superscripts became underlines) while the probe still passed 28/28. `./test.sh` now catches this.
 13. **Reader mode on the display does not change the 585 ms refresh.** CrossPoint's logged 470 ms most likely does not include the SPI transfer.
 14. **Feedback must come fast, or the user presses twice.** A second press before the new page shows is dropped (rule below). With slow feedback, the user thinks the first press was lost. Show something within about 0.6 s.
 15. **Input rules (the user's choice):** a press before the new page is visible is dropped. One press during the gray pass is kept and turns the page next. A burst gives one turn.
