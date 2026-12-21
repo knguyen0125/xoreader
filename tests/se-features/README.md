@@ -130,13 +130,13 @@ Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or 
 | `display: none` span | Hidden | **Pass** |
 | `visibility: hidden` | Gap | **Pass**: "visible [gap] text" |
 | `text-transform: uppercase` | Capitals | **Pass** |
-| `letter-spacing` | Letter-spaced | **Fail**: not supported |
+| `letter-spacing` | Letter-spaced | **Pass** |
 | `font-size: 2em`, `.5em` | Bigger, smaller | **Pass** |
-| Negative `margin-left` | Starts left of the margin | **Partial**: ignored, stays on the page |
-| `text-indent: 50%` | Half-width indent | **Fail**: not supported |
-| `line-height: 3` | Triple spacing | **Fail**: not supported |
-| Drop cap (`::first-letter`, `float`) | Large first letter | **Fail**: not supported (expected) |
-| `:not()`, `[class^=]`, `:has()` | Applied | **Fail**: selectors skipped (expected). Note: SE `core.css` uses `:has()` for heading margins |
+| Negative `margin-left` | Starts left of the margin | **Pass**: moves left, at most to the page edge |
+| `text-indent: 50%` | Half-width indent | **Pass** (the test rule now outranks `p.xo-expect + p`, which set the indent to 0 in a browser too) |
+| `line-height: 3` | Triple spacing | **Pass**: CSS half-leading; the book's line-height is followed unless the reader sets one (`--line-height`) |
+| Drop cap (`::first-letter`, `float`) | Large first letter | **Partial**: a drop cap beside the first 2 lines; the largest font file (27 pt) is too small for 3 lines |
+| `:not()`, `[class^=]`, `:has()` | Applied | **Pass** for `:not()` and `[class^=]` (values up to 16 characters). `:has()` works (chapter pre-pass), but SE's build rewrites it to classes, and wrongly for this test (`class="has-p.xo-marker"`), so the built book cannot pass it; a copy with raw `:has()` passes |
 | `:nth-child(2)` | Only the second line bold | **Pass** |
 | Book `!important` (`text-align: right`) | Right-aligned | **Pass** |
 | `style` attribute | Centered | **Pass** |

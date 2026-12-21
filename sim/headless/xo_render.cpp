@@ -13,6 +13,7 @@
 //     --align A        XOReader: book | justify | left; add "!" to force
 //     --indent E       XOReader: book | size in em; add "!" to force
 //     --para-space E   XOReader: book | size in em; add "!" to force
+//     --line-height N  XOReader: book (default: the book's CSS) | a number; overrides the book
 //     --cpfont DIR     XOReader: .cpfont family (default out/fonts/ND_Bitter_M_SC)
 //     --fonts DIR      baseline: TTF folder (default assets/fonts/Bitter)
 //   Pages are rendered in the X4's 4 gray levels (aa4).
@@ -96,6 +97,7 @@ int main(int argc, char** argv) {
     else if (arg == "--align" && a + 1 < argc) options.align = argv[++a];
     else if (arg == "--indent" && a + 1 < argc) options.indent = argv[++a];
     else if (arg == "--para-space" && a + 1 < argc) options.paraSpace = argv[++a];
+    else if (arg == "--line-height" && a + 1 < argc) options.lineHeight = argv[++a];
     else if (arg == "--cache" && a + 1 < argc) options.cacheDir = argv[++a];
     else if (arg[0] != '-') bookPath = argv[a];
     else {

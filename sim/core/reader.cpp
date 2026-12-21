@@ -64,6 +64,11 @@ std::string userStylesheetText(const Options& o) {
   if (bare(o.paraSpace) != "book") {
     css += "p { margin-bottom: " + bare(o.paraSpace) + "em" + imp(o.paraSpace) + "; }\n";
   }
+  // Line height: the book's CSS by default; a reader value overrides it
+  // (user !important beats the book's rules, as in CSS).
+  if (bare(o.lineHeight) != "book") {
+    css += "body, p, li, dd, blockquote, div { line-height: " + bare(o.lineHeight) + " !important; }\n";
+  }
   return css;
 #else
   (void)o;

@@ -48,6 +48,9 @@ struct Options {
   std::string align = "justify";  // book | justify | left, optional "!"
   std::string indent = "book";    // book | <em>, optional "!"
   std::string paraSpace = "book"; // book | <em>, optional "!"
+  // XOReader: book (the book's CSS line-height, as a browser) | a number
+  // such as 1.4: the reader's line height, which then overrides the book.
+  std::string lineHeight = "book";
 };
 
 // The user stylesheet text for `options` (empty for the baseline engine).

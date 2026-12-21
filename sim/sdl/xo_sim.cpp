@@ -94,6 +94,7 @@ int main(int argc, char** argv) {
     else if (arg == "--align" && a + 1 < argc) options.align = argv[++a];
     else if (arg == "--indent" && a + 1 < argc) options.indent = argv[++a];
     else if (arg == "--para-space" && a + 1 < argc) options.paraSpace = argv[++a];
+    else if (arg == "--line-height" && a + 1 < argc) options.lineHeight = argv[++a];
     else if (arg[0] != '-') bookPath = argv[a];
   }
   if (bookPath == nullptr) {
