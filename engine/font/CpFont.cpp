@@ -224,6 +224,19 @@ bool CpFamily::read(const SizeFile& f, uint32_t offset, void* dst, uint32_t len)
   return f.file->readAt(offset, dst, len) == static_cast<int32_t>(len);
 }
 
+void CpFamily::releaseStyles() {
+  for (auto& f : files_) {
+    for (auto& s : f->styles) {
+      if (!s.loaded) continue;
+      s.loaded = false;
+      releaseTables(s);
+      std::vector<uint8_t>().swap(s.leftDense);
+      std::vector<uint8_t>().swap(s.rightDense);
+      std::vector<int16_t>().swap(s.advances);
+    }
+  }
+}
+
 void CpFamily::releaseFiles() {
   for (auto& f : files_) {
     f->file->release();

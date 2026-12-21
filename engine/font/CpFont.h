@@ -43,6 +43,9 @@ class CpFamily {
 
   // Closes every font file handle (each opens again on its next read).
   void releaseFiles();
+  // Unloads every style's tables (character, kerning classes, advances);
+  // each loads again on its next use. For a host that is short of memory.
+  void releaseStyles();
   // Adds one size file; the name gives its point size ("ND_Bitter_M_SC_14.cpfont").
   bool addFile(const std::string& name, std::unique_ptr<FontFileSource> file);
   // Host helper: adds every *.cpfont file in `dir`, then finish().
