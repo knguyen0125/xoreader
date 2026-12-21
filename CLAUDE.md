@@ -4,7 +4,7 @@ This file tells a new agent (or person) what XOReader is, what is done, how to b
 
 **Rule: keep this file current.** When a change adds a feature, a measurement, a pitfall or an open task, update the matching section in the same commit. Update the "Last updated" line.
 
-Last updated: 2026-12-21, 02:00 (end of session: faster chapter box, cold-cache test, to-do list).
+Last updated: 2026-12-21, about 03:00 (2-bit glyph store, AA setting off by default).
 
 ## 1. What XOReader is
 
@@ -30,23 +30,23 @@ XOReader is a custom firmware for Xteink-class e-readers that focuses on typogra
 | Area | State |
 |---|---|
 | CSS | Selectors and cascade origins. Settings are a user-origin stylesheet. `text-transform`, `sup`/`sub` at 0.75 em, centered blocks, insets, % top margins, lists, tables (borders, whole rows, repeated `thead`), `!important` stored apart. The built-in sheet is in flash (`BuiltInSheet.inc`). |
-| Text | aa4 (4 gray levels) is the only render mode. Size in pt (default 14). Glyph positions in 1/16 px. Hyphenation off by default. |
+| Text | Anti-aliasing is a reader option, **off by default** (`Options.antialias`; host `--aa`; X4 `kAntialias` in `main.cpp`). Off: black and white, ink at ≥ 50 % coverage (`FrameFormat::X4Sharp`). On: aa4, 4 gray levels. Size in pt (default 14). Glyph positions in 1/16 px. Hyphenation off by default. |
 | Fonts | `.cpfont` read on demand through small caches. Real small caps, old-style and fraction figures, ff/ffi/ffl ligatures (U+EB00 blocks and U+FB00–FB04 from `scripts/figure_blocks.py`). |
-| X4 spike | Runs on the user's X4. Per-chapter layout, as CrossPoint: a chapter is laid out only on the press that needs it, behind a "Preparing chapter…" box drawn straight over the frame buffer (shows 0.59–0.65 s after the press). No layout in advance, so a press never waits on a silent layout. The user tested it with warm and cold caches: "it feels fine". Next page prepared and its first pass drawn while idle. Draw list replays glyphs in the later passes. Chapters, CSS and images extracted to the SD cache before use. 64 KB work block. Everything is logged. |
+| X4 spike | Runs on the user's X4. Per-chapter layout, as CrossPoint: a chapter is laid out only on the press that needs it, behind a "Preparing chapter…" box drawn straight over the frame buffer (shows 0.59–0.65 s after the press). No layout in advance, so a press never waits on a silent layout. The user tested it with warm and cold caches: "it feels fine". Next page prepared and its first pass drawn while idle. Draw list replays glyphs in the later passes (AA on). The page glyph store keeps glyphs packed at 2 bits per pixel (at most 7.4 KB on the feature book, 14.6 KB on Book T). Chapters, CSS and images extracted to the SD cache before use. 64 KB work block. Everything is logged. |
 
 ### Device state now
 
-**The X4 runs the `x4-cold` test build.** It clears `/xo/cache` at every boot and skips the benchmark. Flash `-e x4` again before normal use (section 4, step 3).
+The X4 runs the normal build (`-e x4`) with AA off (`kAntialias = false`), commit `1863a12`.
 
 ### To-do (in priority order)
 
-1. **Flash the normal build (`-e x4`) back to the X4.**
-2. **2-bit glyph store for non-Latin pages.** The store keeps glyphs unpacked at 8 bits per pixel. Vietnamese and other-script pages need up to 53 KB, so the draw list is not used and the gray passes take 0.8–1.2 s. The first page of chapter X ("Other Scripts") took 8.5 s. Fix: keep the 2-bit glyphs packed in the store and read 2-bit values in the blit (about 4 times smaller). Check with `XO_STORE_TRACE=1 … --work 64` on `Book T` (now 142 of 209 pages without a draw list).
-3. **Slow first layout of the imprint chapter (5.2 s for 3 pages, cold).** Other cold chapters take 0.3–3 s. Find out why (likely font tables loaded cold during the first layout after boot).
-4. **Back turns are slower (1.0–1.1 s).** Only the next page is prepared. Prepare the previous page too, if memory allows.
-5. **A press kept during the gray pass turns to a page that is not prepared** (+70–350 ms of drawing).
-6. **Cold-boot drawing is slow.** After a restart the glyph cache is empty: the first pages draw in 100–550 ms instead of under 100 ms. The cover decode on a cold title page took 4.2 s.
-7. **Layout speed.** Cold chapter layout is 0.3–3 s (an advance table is one idea).
+1. **Slow first layout of the imprint chapter (5.2 s for 3 pages, cold).** Other cold chapters take 0.3–3 s. Find out why (likely font tables loaded cold during the first layout after boot).
+2. **Cold drawing of non-Latin pages.** The first draw of a chapter IX–X page takes 0.75–1.5 s (glyphs read from the SD card). Prepared turns hide it; a press during preparation or a kept press does not.
+3. **Back turns are slower.** Only the next page is prepared. Prepare the previous page too, if memory allows.
+4. **A press kept during the gray pass (AA on) turns to a page that is not prepared** (+70–350 ms of drawing).
+5. **Cold-boot drawing is slow.** After a restart the glyph cache is empty: the first pages draw in 100–600 ms instead of under 100 ms. The cover decode on a cold title page took 4.2 s.
+6. **Layout speed.** Cold chapter layout is 0.3–3 s (an advance table is one idea).
+7. **AA setting in a menu or settings file.** It is a firmware constant now (the user's choice "Firmware for now").
 8. **Write the measured X4 limits into `poc/README.md`.**
 9. **ADR 0001 (accepted): hybrid glyph path with a new `.xofont` format and its own converter.** Production quality, with a local `test.sh`. KOReader-like search is not in scope. The X4 limits it waited for are now known (section 5).
 10. **Later:** reading position saved over restarts, a book block for very long books (the 642-chapter book needs 140 KB), refresh-frequency setting (the user chose a full refresh every 10th page), a reader UI (the spike has none).
@@ -57,7 +57,7 @@ XOReader is a custom firmware for Xteink-class e-readers that focuses on typogra
 scripts/build.sh                          # XOReader engine -> build/xo/bin
 VARIANT=baseline scripts/build.sh         # SDK engine -> build/baseline/bin. Must still build: see pitfall 10.
 rm -rf out/cache out/m && build/xo/bin/se-probe --out out/m build/se-probe.epub   # expect 28 passed
-build/xo/bin/xo-render --check-x4-planes --out out/m2 --cache out/m2/cache build/se-features/test-author_xoreader-feature-test.epub
+build/xo/bin/xo-render --aa --check-x4-planes --out out/m2 --cache out/m2/cache build/se-features/test-author_xoreader-feature-test.epub
                                           # expect "27 pixels differ" (glyph overlaps)
 build/xo/bin/xo-render --work 64 --x4-limit 300 ...   # one 64 KB work block, as on the X4; prints the X4 memory estimate
 XO_STORE_TRACE=1 build/xo/bin/xo-render --work 64 --check-x4-planes ...  # glyph store use and draw list per page
@@ -100,7 +100,8 @@ Log tags: `[MEM]` heap, `[LAYOUT]` each chapter layout with its reason (`boot`, 
 | Book open | 0.16 s; 0.73 s the first time (CSS files extracted once) |
 | Book open to first chapter ready | 0.05–0.4 s more (was 29 s for whole-book layout) |
 | New chapter, first time | box after 0.59–0.65 s, then unzip 0.08–0.4 s + layout 0.3–3 s (5.2 s for the imprint, see to-do 3); new page 1.5–4 s after the press. Later: from the SD cache in about 50 ms. |
-| Forward turn to a prepared page | press to refresh start 0–1 ms. Page done 0.82–0.85 s: B/W refresh 585 ms, gray passes 60–80 ms, gray refresh 145 ms, restore 30–43 ms. |
+| Forward turn to a prepared page, AA off (default) | press to refresh start 0 ms, page done 0.59 s (one fast refresh). |
+| Forward turn to a prepared page, AA on | press to refresh start 0–1 ms. Page done 0.82–0.87 s: B/W refresh 585 ms, gray passes 60–90 ms (also on Vietnamese and other-script pages, was 0.8–1.2 s before the 2-bit store), gray refresh 145 ms, restore 30–47 ms. |
 | Full refresh (every 10th page) | 1.8 s refresh, about 2.05 s turn |
 | Image page, first visit | about 1.4–1.5 s (decoded once to a `.lvl` file) |
 | CrossPoint 2.1.0 for comparison | free 91–96 KB while reading, refresh 470 + 144 ms |
@@ -111,7 +112,7 @@ Log tags: `[MEM]` heap, `[LAYOUT]` each chapter layout with its reason (`boot`, 
 2. **A log recorder holds the USB port.** Flashing then fails with "multiple access on port". Stop the recorder (your own task or process only), then flash.
 3. **The X4 heap has one large free piece (114,676 B).** Allocate the work block first. A smaller block taken first breaks the piece, and the spike boot-loops with `std::bad_alloc`.
 4. **Layout, extraction and page drawing share one work block.** Close any open or prepared page (`reader->endPage()`) before a layout or an extraction. The spike does this in `prepareNext()` and in `loop()`.
-5. **The glyph store takes the rest of the work block.** Anything else allocated from the block (the draw list, image decode) makes the store smaller. If the store is too small, the draw list stops and the gray passes become 3–10 times slower. Check `[PAGE] … draw list used` after a memory change. This caused a regression once (a fixed 24.5 KB draw list at 64 KB).
+5. **The glyph store takes the rest of the work block.** It keeps glyphs packed at 2 bits; the first pass unpacks one glyph at a time and the draw list keeps the packed copy (`CpFamily::packedFor`). Empty glyphs (spaces) are not recorded, or the list stops. Anything else allocated from the block (the draw list, image decode) makes the store smaller. If the store is too small, the draw list stops and the gray passes become 3–10 times slower. Check `[PAGE] … draw list used` after a memory change. This caused a regression once (a fixed 24.5 KB draw list at 64 KB).
 6. **Host sizes are not device sizes.** Pointers are 8 B on the host and 4 B on the X4, so host arena peaks and store caps differ. Confirm memory changes on the X4.
 7. **expat uses the heap (10–14 KB), outside the arenas.** It is counted in `XmlSax::heapPeak()`. Parse chunk 512 B.
 8. **Extracted files are keyed by the entry and the book file size, not by the settings.** Name `x_<hash>.bin` in the cache folder. A copy is valid only if its size equals the entry's uncompressed size.
