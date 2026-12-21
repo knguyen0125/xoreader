@@ -1575,8 +1575,15 @@ class LayoutEngine : public XmlHandler {
   }
 
   const Span& spanAt(uint32_t byteOffset) const {
+    // Characters come in order: the last answer mostly still holds.
+    const uint16_t k = lastSpan_;
+    if (k < spanCount_ && spans_[k].start <= byteOffset &&
+        (k + 1 == spanCount_ || spans_[k + 1].start > byteOffset)) {
+      return spans_[k];
+    }
     uint16_t found = 0;
     for (uint16_t s = 0; s < spanCount_ && spans_[s].start <= byteOffset; ++s) found = s;
+    lastSpan_ = found;
     return spans_[found];
   }
 
@@ -1730,7 +1737,9 @@ class LayoutEngine : public XmlHandler {
       const uint32_t shaped = arabPresentation(cp, form);
       if (shaped != 0 && params_.font->covers(shaped)) cp = shaped;
     }
-    while (i < end && &spanAt(i) == &span) {
+    while (i < end) {
+      if (params_.fine != nullptr && !params_.fine->startsLigature(cp)) break;  // most letters
+      if (&spanAt(i) != &span) break;
       if (params_.focusReading && ((levels_[pos] ^ levels_[i]) & kFocusBold)) break;
       uint32_t j = i;
       const uint32_t next = decodeUtf8(parText_, end, j);
@@ -1873,6 +1882,10 @@ class LayoutEngine : public XmlHandler {
     uint32_t prevCp = 0;
     uint32_t lastBreakEnd = 0;
     uint32_t wordStart = 0;
+    // The line's width without the spaces at its end (1/16 px): now, and at
+    // the last break opportunity. So a line is not measured a second time.
+    int32_t inkWidth16 = 0;
+    int32_t breakInkWidth16 = 0;
 
     while (i < parLen_ && lineCount_ + 1 < kMaxLinesPerPar) {
       const int32_t maxWidth =
@@ -1895,6 +1908,7 @@ class LayoutEngine : public XmlHandler {
         // at the previous space when it fits meaningfully more text.
         uint32_t breakEnd = 0;
         uint8_t flags = 0;
+        int32_t width16 = kMeasure;
         const uint32_t hyphenAt =
             tryHyphenBreak(lineStart, wordStart > lineStart ? wordStart : lineStart, maxWidth);
         if (hyphenAt > lineStart &&
@@ -1904,10 +1918,13 @@ class LayoutEngine : public XmlHandler {
         } else if (lastBreakEnd > lineStart) {
           breakEnd = lastBreakEnd;
           if (lastBreakShy_) flags = kLineHyphen;
+          width16 = breakInkWidth16;
         } else {
           breakEnd = charStart;  // force mid-word, no opportunity at all
+          width16 = inkWidth16;
         }
-        recordLine(lineStart, breakEnd, flags);
+        recordLine(lineStart, breakEnd, flags, width16);
+        inkWidth16 = 0;
         lineStart = breakEnd;
         while (lineStart < parLen_ && parText_[lineStart] == ' ') ++lineStart;
         i = lineStart;
@@ -1921,10 +1938,12 @@ class LayoutEngine : public XmlHandler {
       lineWidth += adv;
       lineWidth16 += adv16;
       prevCp = cp;
+      if (cp != ' ' && cp != '\n') inkWidth16 = lineWidth16;
 
       const char brk = breaks_[i - 1];  // opportunity after this character
       if (brk == LINEBREAK_MUSTBREAK) {
-        recordLine(lineStart, i, kLineLast);
+        recordLine(lineStart, i, kLineLast, inkWidth16);
+        inkWidth16 = 0;
         lineStart = i;
         lineWidth = 0;
         lineWidth16 = 0;
@@ -1933,18 +1952,22 @@ class LayoutEngine : public XmlHandler {
         wordStart = i;
       } else if (brk == LINEBREAK_ALLOWBREAK) {
         lastBreakEnd = i;
+        breakInkWidth16 = inkWidth16;
         lastBreakShy_ = cp == 0xAD;  // breaking here must render a hyphen
         wordStart = i;
         while (wordStart < parLen_ && parText_[wordStart] == ' ') ++wordStart;
       }
     }
     if (lineStart < parLen_ && lineCount_ < kMaxLinesPerPar) {
-      recordLine(lineStart, parLen_, kLineLast);
+      // i < parLen_: the line limit was reached, the rest was not measured.
+      recordLine(lineStart, parLen_, kLineLast, i >= parLen_ ? inkWidth16 : kMeasure);
     }
     if (lineCount_ > 0) lines_[lineCount_ - 1].flags |= kLineLast;
   }
 
-  void recordLine(uint32_t start, uint32_t end, uint8_t flags) {
+  static constexpr int32_t kMeasure = INT32_MIN;  // recordLine: measure the line
+  // width16: the line's width without its end spaces, when it is known.
+  void recordLine(uint32_t start, uint32_t end, uint8_t flags, int32_t width16) {
     while (end > start && (parText_[end - 1] == ' ' || parText_[end - 1] == '\n')) --end;
     LineRec& rec = lines_[lineCount_++];
     rec.start = start;
@@ -1966,7 +1989,12 @@ class LayoutEngine : public XmlHandler {
       }
       prev = cp;
     }
-    rec.naturalWidth = measureRange(start, end);
+    rec.naturalWidth = width16 != kMeasure ? round16(width16) : measureRange(start, end);
+#if defined(XO_CHECK_WIDTHS)
+    if (rec.naturalWidth != measureRange(start, end)) {
+      fprintf(stderr, "[width] line %u-%u: %d, measured %d\n", start, end, rec.naturalWidth, measureRange(start, end));
+    }
+#endif
     if (flags & kLineHyphen) {
       const Span& span = spanAt(end > start ? end - 1 : start);
       rec.naturalWidth += params_.font->advance('-', spanSizePx(span), span.flags);
@@ -2268,19 +2296,7 @@ class LayoutEngine : public XmlHandler {
   // run/arena capacity is hit. Returns false on stop/failure.
   bool emitSeg(const Seg& sg, bool addHyphen, int16_t& baselineY, int32_t& x,
                uint16_t sizePx) {
-    // Measure the segment (kerning resets at its start, matching natural
-    // width accounting at gap boundaries).
     int32_t segWidth = 0;
-    {
-      uint32_t i = sg.start;
-      uint32_t prev = 0;
-      while (i < sg.end) {
-        const uint32_t cp = decodeShaped(sg.end, i, *sg.span);
-        segWidth += advance16For(cp, prev, *sg.span, sg.extraFlags);
-        prev = cp;
-      }
-      segWidth = round16(segWidth);
-    }
     const uint8_t runFlags = static_cast<uint8_t>(sg.span->flags | sg.extraFlags);
     const uint32_t segLen = sg.end - sg.start;
     // 2x: plain-text input is not validated UTF-8, and a stray continuation
@@ -2304,14 +2320,20 @@ class LayoutEngine : public XmlHandler {
     }
     // Re-encode: ligatures bake in, soft hyphens drop, RTL runs mirror
     // brackets (UAX #9 L4).
+    // The segment's width is measured here too (kerning resets at its
+    // start, matching natural width accounting at gap boundaries).
     uint32_t outLen = 0;
     uint32_t ci = sg.start;
+    uint32_t prevShaped = 0;
     while (ci < sg.end) {
       uint32_t cp2 = decodeShaped(sg.end, ci, *sg.span);
+      segWidth += advance16For(cp2, prevShaped, *sg.span, sg.extraFlags);
+      prevShaped = cp2;
       if (cp2 == 0xAD || cp2 == 0x200B || cp2 == 0x2060 || cp2 == 0xFEFF) continue;  // no glyph
       if (sg.level & 1) cp2 = bidiMirror(cp2);
       outLen += encodeUtf8(cp2, copy + outLen);
     }
+    segWidth = round16(segWidth);
     if ((sg.level & 1) && outLen > 1) reverseUtf8(copy, outLen);  // store visual order (L2)
     if (addHyphen) {
       copy[outLen++] = '-';
@@ -2400,6 +2422,7 @@ class LayoutEngine : public XmlHandler {
   uint16_t imageCount_ = 0;
   int16_t pageY_ = 0;
   uint32_t pageCount_ = 0;
+  mutable uint16_t lastSpan_ = 0;  // the last answer of spanAt()
   char* styleText_ = nullptr;
   void* styleHeap_ = nullptr;  // XOReader: the chapter sheet's block when the scratch is full
   Arena styleArena_;

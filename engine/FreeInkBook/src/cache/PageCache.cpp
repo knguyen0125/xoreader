@@ -189,39 +189,39 @@ uint32_t nextCodepoint(const char* text, uint32_t len, uint32_t& i) {
 // codepoints that have kerning before them. 0xFFFF: not stored (no metrics,
 // or a value that does not fit), the renderer asks the font.
 bool PageCacheWriter::writeKerns(const PageTextRun& run) {
-  uint16_t count = 0;
-  bool store = fine_ != nullptr;
-  uint8_t head[2];
-  for (int pass = 0; pass < 2; ++pass) {  // count, then write
-    if (pass == 1) {
-      putU16(head, store ? count : 0xFFFF);
-      if (!writeRaw(head, 2)) return false;
-      if (!store) return true;
-    }
+  uint8_t pairs[2 * 96];  // a run is mostly one word or one line
+  for (int pass = 0; pass < 2; ++pass) {  // pass 1 only for a run with more pairs
+    uint16_t count = 0;
+    bool store = fine_ != nullptr;
+    const auto put = [&](uint32_t skip, int32_t value) {
+      const uint8_t pair[2] = {static_cast<uint8_t>(skip), static_cast<uint8_t>(static_cast<int8_t>(value))};
+      if (pass == 1) writeRaw(pair, 2);
+      else if (count < sizeof(pairs) / 2) memcpy(pairs + count * 2, pair, 2);
+      ++count;
+    };
     uint32_t prev = 0, skip = 0;
     for (uint32_t i = 0; store && i < run.len;) {
       const uint32_t cp = nextCodepoint(run.text, run.len, i);
       const int32_t k = prev != 0 ? fine_->kerning16(prev, cp, run.sizePx, run.styleFlags) : 0;
       prev = cp;
       if (k == 0) {
-        ++skip;
-        if (skip < 255) continue;
-        skip = 254;  // a pair with value 0 only carries the skip
-        const uint8_t pair[2] = {254, 0};
-        if (pass == 0) ++count;
-        else if (!writeRaw(pair, 2)) return false;
-        skip = 0;
-        continue;
-      }
-      if (k < -128 || k > 127 || count >= 0xFFF0) {
+        if (++skip == 255) {  // a pair with value 0 only carries the skip
+          put(254, 0);
+          skip = 0;
+        }
+      } else if (k < -128 || k > 127 || count >= 0xFFF0) {
         store = false;
-        break;
+      } else {
+        put(skip, k);
+        skip = 0;
       }
-      const uint8_t pair[2] = {static_cast<uint8_t>(skip), static_cast<uint8_t>(static_cast<int8_t>(k))};
-      if (pass == 0) ++count;
-      else if (!writeRaw(pair, 2)) return false;
-      skip = 0;
     }
+    if (pass == 1) return !failed_;
+    uint8_t head[2];
+    putU16(head, store ? count : 0xFFFF);
+    if (!writeRaw(head, 2)) return false;
+    if (!store) return true;
+    if (count <= sizeof(pairs) / 2) return writeRaw(pairs, count * 2u);
   }
   return true;
 }

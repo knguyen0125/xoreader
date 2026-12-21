@@ -17,6 +17,12 @@ class FineMetrics {
   virtual ~FineMetrics() = default;
   virtual int32_t advance16(uint32_t codepoint, uint16_t sizePx, uint8_t styleFlags) = 0;
   virtual int32_t kerning16(uint32_t left, uint32_t right, uint16_t sizePx, uint8_t styleFlags) = 0;
+  // False when no face has a ligature that starts with `codepoint` (a quick
+  // answer: layout asks for every character).
+  virtual bool startsLigature(uint32_t codepoint) {
+    (void)codepoint;
+    return true;
+  }
 };
 
 }  // namespace book

@@ -158,6 +158,12 @@ struct CpFamily::SharedTables {
   uint32_t refs = 0;
   std::vector<uint8_t> intervals;
   std::vector<uint8_t> ligatures;
+  // Quick answers for the questions layout asks for every character: which
+  // codepoints below kQuick have a glyph (one bit each), and which low bits
+  // a ligature's first codepoint can have.
+  static constexpr uint32_t kQuick = 0x500;
+  uint32_t quick[kQuick / 32] = {};
+  uint32_t ligatureLeft = 0;  // bit (cp & 31)
 };
 
 int32_t CpFamily::Style::glyphIndex(uint32_t cp) const {
@@ -189,7 +195,14 @@ int32_t CpFamily::Style::glyphIndex(uint32_t cp) const {
   return -1;
 }
 
+const CpFamily::SharedTables* CpFamily::loadFaceTables(uint8_t style) {
+  const SizeFile* f = pick(28);
+  const Style* s = f != nullptr ? styleTables(*f, style) : nullptr;
+  return faceTables_[style & 3] = s != nullptr ? s->tables : nullptr;
+}
+
 void CpFamily::releaseTables(Style& s) {
+  for (auto& t : faceTables_) t = nullptr;
   SharedTables* t = s.tables;
   s.tables = nullptr;
   if (t == nullptr || --t->refs > 0) return;
@@ -338,6 +351,15 @@ CpFamily::Style* CpFamily::styleTables(const SizeFile& f, uint8_t style) {
       ok = read(f, s.ligaturesAt(), t->ligatures.data(), static_cast<uint32_t>(t->ligatures.size()));
     }
     if (ok) {
+      Style probe;
+      probe.tables = t.get();
+      probe.glyphCount = s.glyphCount;
+      for (uint32_t cp = 0; cp < SharedTables::kQuick; ++cp) {
+        if (probe.glyphIndex(cp) >= 0) t->quick[cp / 32] |= 1u << (cp % 32);
+      }
+      for (uint32_t k = 0; k < t->ligatureCount; ++k) {
+        t->ligatureLeft |= 1u << ((rd32(t->ligatures.data() + k * 8) >> 16) & 31);
+      }
       shared_.push_back(std::move(t));
       found = shared_.back().get();
     }
@@ -767,10 +789,9 @@ void CpFamily::endPageGlyphs() {
 uint32_t CpFamily::ligature(const SizeFile& f, uint8_t style, uint32_t left, uint32_t right) {
   if (left > 0xFFFF || right > 0xFFFF) return 0;
   Style* s = styleTables(f, style);
-  if (s == nullptr) return 0;
+  if (s == nullptr || s->tables == nullptr || (s->tables->ligatureLeft >> (left & 31) & 1) == 0) return 0;
   const uint32_t key = left << 16 | right;
   for (uint8_t i = 0; i < s->ligatureCount; ++i) {
-    if (s->tables == nullptr) return 0;
     if (rd32(s->tables->ligatures.data() + i * 8) == key) return rd32(s->tables->ligatures.data() + i * 8 + 4);
   }
   return 0;
@@ -780,12 +801,13 @@ class CpFamily::Face : public freeink::font::RasterFont {
  public:
   Face(CpFamily* family, uint8_t style) : family_(family), style_(style) {}
 
+  // The character table answers this; no glyph record is read.
   bool hasGlyph(uint32_t codepoint) const override {
+    const SharedTables* t = family_->faceTables(style_);
+    if (t == nullptr) return false;
+    if (codepoint < SharedTables::kQuick) return (t->quick[codepoint / 32] >> (codepoint % 32) & 1) != 0;
     const SizeFile* f = family_->pick(28);
-    if (f == nullptr) return false;
-    // The character table answers this; no glyph record is read.
-    const Style* s = family_->styleTables(*f, style_);
-    return s != nullptr && s->glyphIndex(codepoint) >= 0;
+    return f->styles[family_->resolveStyle(*f, style_)].glyphIndex(codepoint) >= 0;
   }
   int16_t advance(uint32_t codepoint, uint16_t sizePx, uint8_t) override {
     const SizeFile* f = family_->pick(sizePx);
@@ -801,8 +823,9 @@ class CpFamily::Face : public freeink::font::RasterFont {
     return f != nullptr ? f->styles[family_->resolveStyle(*f, style_)].ascender : static_cast<int16_t>(sizePx);
   }
   uint32_t ligature(uint32_t left, uint32_t right, uint8_t) override {
-    const SizeFile* f = family_->pick(28);
-    return f != nullptr ? family_->ligature(*f, style_, left, right) : 0;
+    const SharedTables* t = family_->faceTables(style_);
+    if (t == nullptr || (t->ligatureLeft >> (left & 31) & 1) == 0) return 0;
+    return family_->ligature(*family_->pick(28), style_, left, right);
   }
   int16_t kerning(uint32_t left, uint32_t right, uint16_t sizePx, uint8_t) override {
     const SizeFile* f = family_->pick(sizePx);
@@ -865,6 +888,13 @@ class CpFamily::Fine : public freeink::book::FineMetrics {
     const SizeFile* f = family_->pick(sizePx);
     return f != nullptr ? family_->kern(*f, styleFlags & 3, left, right) : 0;  // 4.4 fixed point = 1/16 px
   }
+  bool startsLigature(uint32_t codepoint) override {
+    for (uint8_t s = 0; s < 4; ++s) {
+      const SharedTables* t = family_->faceTables(s);
+      if (t == nullptr || (t->ligatureLeft >> (codepoint & 31) & 1) != 0) return true;
+    }
+    return false;
+  }
 
  private:
   CpFamily* family_;
@@ -919,6 +949,7 @@ bool CpFamily::finish(std::string* error) {
   }
   std::sort(files_.begin(), files_.end(), [](const auto& a, const auto& b) { return a->px < b->px; });
   for (size_t i = 0; i < files_.size(); ++i) files_[i]->id = static_cast<uint8_t>(i);
+  for (Picked& p : picked_) p = {};
   for (uint8_t s = 0; s < 4; ++s) faces_.push_back(std::make_unique<Face>(this, s));
   return true;
 }
@@ -970,10 +1001,16 @@ bool CpFamily::loadDir(const std::string& dir, std::string* error) {
 #endif
 
 const CpFamily::SizeFile* CpFamily::pick(uint16_t sizePx) const {
+  // Asked for every character, with two sizes in turn (the text's and 28).
+  for (const Picked& p : picked_) {
+    if (p.sizePx == sizePx && p.file != nullptr) return p.file;
+  }
   const SizeFile* best = nullptr;
   for (const auto& f : files_) {
     if (best == nullptr || std::abs(f->px - sizePx) < std::abs(best->px - sizePx)) best = f.get();
   }
+  picked_[nextPicked_] = {sizePx, best};
+  nextPicked_ = static_cast<uint8_t>((nextPicked_ + 1) % 4);
   return best;
 }
 

@@ -140,7 +140,20 @@ class CpFamily {
   struct SharedTables;
   std::vector<std::unique_ptr<SharedTables>> shared_;
   void releaseTables(Style& s);
+  // The character tables a face answers from (those of the 28 px file).
+  const SharedTables* faceTables_[4] = {};
+  const SharedTables* loadFaceTables(uint8_t style);
+  const SharedTables* faceTables(uint8_t style) {
+    const SharedTables* t = faceTables_[style & 3];
+    return t != nullptr ? t : loadFaceTables(style);
+  }
   uint32_t readClock_ = 0;
+  struct Picked {
+    uint16_t sizePx = 0;
+    const SizeFile* file = nullptr;
+  };
+  mutable Picked picked_[4];  // the last answers of pick()
+  mutable uint8_t nextPicked_ = 0;
   std::vector<std::unique_ptr<Face>> faces_;
   std::unique_ptr<Fine> fine_;
   bool smallCaps_ = true;
