@@ -517,7 +517,7 @@ BookStatus Reader::renderPageTo(size_t chapterIndex, uint32_t pageIndex, const F
 #if XO_ENGINE
 void Reader::imageLevelsName(const PageImage& image, char* out, size_t cap) {
   const uint32_t h = fnv1a(image.href, strlen(image.href));
-  snprintf(out, cap, "img_%08x_%ux%u.lvl", static_cast<unsigned>(h), image.width, image.height);
+  snprintf(out, cap, "img2_%08x_%ux%u.lvl", static_cast<unsigned>(h), image.width, image.height);
 }
 
 namespace {
