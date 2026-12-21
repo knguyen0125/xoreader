@@ -47,9 +47,9 @@ Notes:
 | `chapter-12` | Stress: long words, URL, 20 nested `div`, empty elements, invisible characters, `display: none`, `visibility`, `text-transform`, `letter-spacing`, font sizes, negative margin, % indent, `line-height`, drop cap, `:not`, `:nth-child`, `[class^=]`, book `!important`, `:has`, `style` attribute, missing image |
 | `endnotes` | Endnote list and back link |
 
-## Results: 2026-12-20, 14 pt, aa4, hyphenation off
+## Results: 2026-12-21, 14 pt, AA off (text black and white, images in 4 gray levels), hyphenation off
 
-Updated after the fixes for all small caps, `text-transform`, the superscript raise and size, old-style and fraction figures, right margins, centered blocks, chapter-start top margins, list markers, table columns, table borders, whole tables and repeated table headers (layout revision 1015).
+Reviewed page by page on 2026-12-21 (all 61 pages), after the fixes for `visibility`, zero-width characters, missing-glyph boxes, the JPEG black-to-white wrap, table and image margins, image `width`/`max-width`, collapsed paragraph margins, table row fit, and the CJK font family (layout revision 1025). Before that: the fixes for all small caps, `text-transform`, the superscript raise and size, old-style and fraction figures, right margins, centered blocks, chapter-start top margins, list markers, table columns, table borders, whole tables and repeated table headers (layout revision 1015).
 
 Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or **Fail**.
 
@@ -57,8 +57,8 @@ Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or 
 
 | Test | Expected | XOReader | Baseline |
 |---|---|---|---|
-| Title page | SVG title as an image, full width, 3 em top margin; hidden text | **Partial**: image shows, text hidden; image small, not full width | **Partial**: same |
-| Imprint | Centered logo; justified paragraphs, 75 % wide, smaller | **Partial**: logo and text show; `width: 75%` and `font-size: smaller` ignored | **Fail**: no paragraphs |
+| Title page | SVG title as an image, full width, 3 em top margin; hidden text | **Partial**: image shows with its 3 em top margin, text hidden; the SVG is drawn at its own size, not full width | **Partial**: same |
+| Imprint | Centered logo; justified paragraphs, 75 % wide, smaller | **Pass**: logo at `max-width: 25%` below the 3 em header margin; paragraphs 75 % wide and smaller | **Fail**: no paragraphs |
 | Dedication | Centered, upright, top margin | **Pass** | **Fail**: no text |
 | Full-page epigraph | Centered block, italic, `em` upright, citation in small caps | **Pass**: centered block, 80 % wide, below its 3 em top margin | **Fail**: only the citation shows |
 | Half title page | Title one fifth down the page | **Pass** | **Fail**: not shown |
@@ -80,54 +80,55 @@ Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or 
 | Poem | Block centered; hanging lines; `i1`, `i2` indents; blank line between stanzas | **Partial**: lines, indents and stanzas correct; the block is not centered (`display: table`) | **Fail** |
 | Song | Same as the poem | **Partial**: same as the poem | **Fail** |
 | Letter | Right dateline, no indent after salutation, right valediction, small-caps signature, left postscript | **Pass** | **Fail** |
-| Drama | Two columns; persona right-aligned in small caps; stage directions italic in parentheses | **Partial**: two columns, persona right-aligned in small caps, speech beside it, rows spaced; parentheses from `::before` and `::after` missing | **Partial**: cells stack, persona right-aligned |
+| Drama | Two columns; persona right-aligned in small caps; stage directions italic in parentheses | **Partial**: two columns, persona right-aligned in small caps, speech beside it, rows spaced; parentheses from `::before` and `::after` missing. The persona column is wider than `width: 20%` because "Polonius" in small caps needs more (as in a browser) | **Partial**: cells stack, persona right-aligned |
 | Ordered and nested lists | Numbers and bullets, indents | **Pass**: numbers and bullets hang left of the text | **Fail** |
-| Table | Three columns | **Pass**: columns side by side, sized by their content (automatic table layout) | **Fail** |
+| Table | Three columns, 1 em above | **Pass**: columns side by side, sized by their content (automatic table layout); the 1 em top margin shows | **Fail** |
 | Table with `border: 1px solid` cells | One line around every cell; a table that fits on one page is not split | **Pass**: it starts on the next page when the space left is too small | **Fail** |
-| Long table with `<thead>` | Splits across pages; whole rows; the header row repeats on each continued page | **Pass** (`--no-repeat-thead` turns the repeat off) | **Fail** |
+| Long table with `<thead>` | Splits across pages; whole rows; the header row repeats on each continued page | **Pass**: continued pages are full (8 rows) (`--no-repeat-thead` turns the repeat off) | **Fail** |
 | Definition list | Bold term, indented definition | **Pass** | **Partial**: terms only |
 | Nested blockquote, `cite` | Inner one more indented; citation italic, right, title upright | **Pass** | **Partial**: citation only |
 | PNG with transparency | Centered, transparent parts white | **Pass** | **Pass** |
-| JPEG | Centered, as wide as the text | **Partial**: shown, but posterized to 4 gray levels with no dithering | **Partial**: same |
+| JPEG | Centered, as wide as the text | **Pass**: dithered to 4 gray levels (the white dots in black areas, from a decoder wrap, are fixed) | **Partial**: same |
 | `figcaption` | Centered italic | **Pass** | **Pass** |
-| Endnotes | Numbered list; back link ↩ | **Partial**: numbered; ↩ glyph missing | **Fail** |
-| Colophon, Uncopyright | Centered colophon with small caps names; italic Uncopyright verse | **Pass** (the rules between colophon paragraphs from `p + p::before` are missing) | **Fail** |
+| Endnotes | Numbered list; back link ↩ | **Pass** with the CJK family (↩ from its fallbacks); **Partial** with the plain family (↩ shows as a box) | **Fail** |
+| Colophon, Uncopyright | Centered colophon with small caps names; italic Uncopyright verse; 1 em between Uncopyright paragraphs | **Pass** (the rules between colophon paragraphs from `p + p::before` are missing). Paragraph margins now collapse | **Fail** |
 
 ### Scripts and font features
 
-| Test | Expected | XOReader (`.cpfont` with the reduced fallback set) |
-|---|---|---|
-| Vietnamese text and small caps | All diacritics; small caps with diacritics | **Pass** |
-| Latin Extended | All glyphs | **Pass** |
-| Greek, monotonic letters | All glyphs | **Pass** |
-| Greek, polytonic letters (ἀ ῇ ὁ) | All glyphs | **Fail**: missing, shown as gaps |
-| Cyrillic and Cyrillic small caps | All glyphs; small caps | **Pass** |
-| Hebrew, Arabic | Right to left | **Fail**: no glyphs (no fallback font in the reduced build) |
-| Japanese, Chinese, Korean | CJK glyphs | **Fail**: no glyphs (no CJK fallback in the reduced build) |
-| Symbols | All glyphs | **Partial**: most show; № and ℔ missing |
-| Emoji | Emoji glyphs | **Fail**: wrong glyph |
-| Ligatures fi, fl | Ligature glyphs | **Pass** |
-| Ligatures ff, ffi, ffl | Ligature glyphs | **Pass**: Bitter's `f_f`, `f_f_i` and `f_f_l` glyphs at U+FB00, U+FB03 and U+FB04. "Shelfful" also gets ff, as in browsers: Bitter has no exception for it.
-| ß and "ss" | ß as one letter; "ss" stays | **Pass** |
-| Kerning | Close pairs (AV, To, Ya) | **Pass** (by eye) |
-| Small caps (`b`) | Real small caps | **Pass** |
-| All small caps (acronym) | Capitals as small caps | **Pass** |
-| Bold, italic, bold italic | Real faces | **Pass** |
-| Combining marks | Marks on their letters | **Pass** |
+| Test | Expected | `ND_Bitter_M_SC` | `ND_Bitter_M_SC_CJK` |
+|---|---|---|---|
+| Vietnamese text and small caps | All diacritics; small caps with diacritics | **Pass** | **Pass** |
+| Latin Extended | All glyphs | **Pass** | **Pass** |
+| Greek, monotonic letters | All glyphs | **Pass** | **Pass** |
+| Greek, polytonic letters (ἀ ῇ ὁ) | All glyphs | **Pass** (`greek` preset added) | **Pass** |
+| Cyrillic and Cyrillic small caps | All glyphs; small caps | **Pass** | **Pass** |
+| Hebrew | Right to left | **Fail**: boxes | **Pass** |
+| Arabic | Joined letters, right to left | **Fail**: boxes | **Fail**: boxes (not in the font; needs shaping) |
+| Japanese, Chinese, Korean | CJK glyphs | **Fail**: boxes | **Pass** |
+| Symbols | All glyphs | **Pass** (U+2100–214F added: № ℔) | **Pass** |
+| Emoji | Emoji glyphs | **Fail**: boxes | **Pass** (monochrome Noto Emoji) |
+| Ligatures fi, fl | Ligature glyphs | **Pass** | **Pass** |
+| Ligatures ff, ffi, ffl | Ligature glyphs | **Pass**: Bitter's `f_f`, `f_f_i` and `f_f_l` glyphs at U+FB00, U+FB03 and U+FB04. "Shelfful" also gets ff, as in browsers: Bitter has no exception for it. | **Pass** |
+| ß and "ss" | ß as one letter; "ss" stays | **Pass** | **Pass** |
+| Kerning | Close pairs (AV, To, Ya) | **Pass** (by eye) | **Pass** (kerning kept only for Latin, Greek, Cyrillic, Vietnamese and punctuation, so the class count stays under 255) |
+| Small caps (`b`) | Real small caps | **Pass** | **Pass** |
+| All small caps (acronym) | Capitals as small caps | **Pass** | **Pass** |
+| Bold, italic, bold italic | Real faces | **Pass** | **Pass** |
+| Combining marks | Marks on their letters | **Pass** | **Pass** |
 
 ### Stress
 
 | Test | Expected | XOReader |
 |---|---|---|
 | Long words | Break at the line end; nothing off the page | **Partial**: hyphenation is off by default, so long words break without a hyphen |
-| Long URL | Breaks after `/`, no hyphens | **Partial**: no hyphens with the default settings; with `--hyphenate`, hyphens go inside the URL |
+| Long URL | Breaks after `/`, no hyphens | **Pass** with the default settings (with `--hyphenate`, hyphens go inside the URL) |
 | No break opportunity | Forced break | **Pass** |
 | 20 nested `div` | Text shows | **Pass** |
 | Empty elements | No blank lines, no extra spaces | **Pass** |
-| Zero-width space | No visible space | **Fail**: drawn as a space |
+| Zero-width space | No visible space | **Pass**: no width; a line can break there |
 | Word joiner, soft hyphen, U+FEFF, no-break spaces | No visible effect | **Pass** |
 | `display: none` span | Hidden | **Pass** |
-| `visibility: hidden` | Gap | **Fail**: text shows |
+| `visibility: hidden` | Gap | **Pass**: "visible [gap] text" |
 | `text-transform: uppercase` | Capitals | **Pass** |
 | `letter-spacing` | Letter-spaced | **Fail**: not supported |
 | `font-size: 2em`, `.5em` | Bigger, smaller | **Pass** |
@@ -137,9 +138,10 @@ Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or 
 | Drop cap (`::first-letter`, `float`) | Large first letter | **Fail**: not supported (expected) |
 | `:not()`, `[class^=]`, `:has()` | Applied | **Fail**: selectors skipped (expected). Note: SE `core.css` uses `:has()` for heading margins |
 | `:nth-child(2)` | Only the second line bold | **Pass** |
-| Book `!important` (`text-align: right`) | Right-aligned | **Fail**: the line is not right-aligned |
-| `style` attribute | Centered | **Fail**: inline styles are not read |
+| Book `!important` (`text-align: right`) | Right-aligned | **Pass** |
+| `style` attribute | Centered | **Pass** |
 | Missing image | No hole, chapter continues | **Pass** |
+| Missing glyph | A visible box, so missing text shows | **Pass**: a hollow 0.55 em box (combining marks and format characters stay invisible) |
 
 ## Main findings
 
@@ -153,7 +155,5 @@ Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or 
 | Fixed: old-style figures and fractions | The `.cpfont` build leaves out glyphs without a codepoint. `scripts/figure_blocks.py` adds Bitter's `onum`, `numr` and `dnom` digits at U+EB00–U+EB29. The engine reads `font-variant-numeric`, and maps digits around U+2044 to numerators and denominators. | `text/FigureBlock.h`, `scripts/figure_blocks.py` |
 | Fixed: all small caps and `sup` | `se build` writes `all-small-caps` as `small-caps` + `text-transform: lowercase`. The engine now reads `text-transform`. The superscript raise is now a third of the paragraph size, not of the superscript size. | `text/CaseMap.h`, `ChapterLayout.cpp` |
 | Baseline hides almost all text | The SDK matcher uses only the last part of a selector, so `se.css`'s title-page rule (`... p { position: absolute; left: -999em }`) hides every `p` | SDK FreeInkBook (the reason for ADR 0003) |
-| Book `!important` not applied to `text-align` | A book cannot force alignment | Cascade in `Css.cpp` |
-| Zero-width space drawn as a space | Gaps in words | `onText` (U+200B) |
-| Missing fallback glyphs | Polytonic Greek, Hebrew, Arabic, CJK, ↩, №, emoji | `scripts/build-cpfonts.sh` uses a reduced fallback set |
-| JPEG posterized | Photos and gradients look flat | Image path in aa4 |
+| Missing glyphs | Only Arabic (needs shaping) in `ND_Bitter_M_SC_CJK`; the plain family also lacks Hebrew, CJK, ↩ and emoji. A missing glyph now shows as a box. | `CJK=1 scripts/build-cpfonts.sh` (about 530 MB, 12 sizes) |
+| Fixed: JPEG white dots | TJpgDec stored unclipped 16-bit gray values; black wrapped to white | `third_party/tjpgd/tjpgd.c` (BYTECLIP) |
