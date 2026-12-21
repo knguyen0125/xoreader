@@ -18,7 +18,7 @@ case "$VARIANT" in
   baseline) BOOK="$SDK/book/FreeInkBook"; VARIANT_FLAG=""; VARIANT_SRCS="" ;;
   *) echo "VARIANT must be xo or baseline" >&2; exit 1 ;;
 esac
-BUILD="$ROOT/build/$VARIANT"
+BUILD="$ROOT/build/${BUILD_NAME:-$VARIANT}"
 mkdir -p "$BUILD/obj" "$BUILD/bin"
 
 if [ ! -f "$BOOK/src/FreeInkBook.cpp" ]; then
@@ -51,7 +51,7 @@ SDK_SRCS="$BOOK/src/FreeInkBook.cpp $BOOK/src/BookCatalog.cpp $BOOK/src/epub/Zip
   $BOOK/src/text/Hyphenator.cpp $BOOK/src/css/Css.cpp $BOOK/src/layout/ChapterLayout.cpp \
   $BOOK/src/cache/PageCache.cpp $BOOK/src/render/ImageRenderer.cpp $FONT/src/TtfFont.cpp $BOOK/src/render/PageRenderer.cpp"
 CORE_SRCS="$ROOT/sim/core/host_storage.cpp $ROOT/sim/core/png.cpp $ROOT/sim/core/reader.cpp $VARIANT_SRCS"
-CXX_FLAGS="$OPT -std=c++17 -Wall -Wextra $PROFILE_FLAG $VARIANT_FLAG $INCLUDES"
+CXX_FLAGS="$OPT -std=c++17 -Wall -Wextra $PROFILE_FLAG $VARIANT_FLAG ${XO_EXTRA_FLAGS:-} $INCLUDES"
 
 OBJS=""
 for src in $SDK_SRCS $CORE_SRCS; do

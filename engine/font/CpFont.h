@@ -112,7 +112,9 @@ class CpFamily {
   // XO_SMALL_FONT_CACHE: a host firmware with less free heap (CrossPoint
   // keeps about 149 KB free when a book opens; the spike 200 KB) trades
   // some file reads for about 16 KB.
-#ifdef XO_SMALL_FONT_CACHE
+#ifdef XO_GLYPH_SLOTS
+  static constexpr uint32_t kGlyphCacheSlots = XO_GLYPH_SLOTS;
+#elif defined(XO_SMALL_FONT_CACHE)
   static constexpr uint32_t kGlyphCacheSlots = 256;
 #else
   static constexpr uint32_t kGlyphCacheSlots = 768;
@@ -126,7 +128,9 @@ class CpFamily {
   std::vector<GlyphSlot> glyphCache_;
 
   // Kerning cache: two-way set-associative; key = file, style, class pair.
-#ifdef XO_SMALL_FONT_CACHE
+#ifdef XO_KERN_SLOTS
+  static constexpr uint32_t kKernCacheSlots = XO_KERN_SLOTS;
+#elif defined(XO_SMALL_FONT_CACHE)
   static constexpr uint32_t kKernCacheSlots = 128;
 #else
   static constexpr uint32_t kKernCacheSlots = 512;
@@ -194,7 +198,9 @@ class CpFamily {
 
   // Style tables in RAM: at most kMaxLoadedStyles at a time; the least
   // recently used one is unloaded (it reloads from the file on demand).
-#ifdef XO_SMALL_FONT_CACHE
+#ifdef XO_MAX_STYLES
+  static constexpr uint32_t kMaxLoadedStyles = XO_MAX_STYLES;
+#elif defined(XO_SMALL_FONT_CACHE)
   static constexpr uint32_t kMaxLoadedStyles = 4;
 #else
   static constexpr uint32_t kMaxLoadedStyles = 6;
