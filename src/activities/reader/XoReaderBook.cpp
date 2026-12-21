@@ -156,6 +156,10 @@ class SdCacheStorage : public CacheStorage {
   }
   bool endWrite() override {
     if (!writeFile_) return false;
+    // Before the layout frees its memory: what a chapter needs.
+    LOG_INF("XO", "[MEM] end of writing %s: free %u, largest %u", writeName_.c_str(),
+            static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
     writeFile_.flush();
     if (!writeFile_.close()) return false;
     const std::string to = path(writeName_.c_str()), from = path(tmpName_);
@@ -199,7 +203,7 @@ void logIo(const char* what, const IoStats& before, const xo::CpFamily::Stats& f
           "glyph miss %u, kern miss %u, bitmap miss %u, style loads %u",
           what, f.first, f.second, b.first, b.second, r.first, r.second, w.first, w.second,
           fa.glyphMisses - fb.glyphMisses, fa.kernMisses - fb.kernMisses, fa.bitmapMisses - fb.bitmapMisses,
-          fa.styleLoads - fb.styleLoads);
+          fa.styleLoads - fb.styleLoads + fa.layoutLoads - fb.layoutLoads);
 }
 
 void logHeap(const char* what) {
@@ -380,7 +384,7 @@ void XoReaderBook::trimMemory() {
 uint32_t XoReaderBook::layoutChapter(size_t index, GfxRenderer& renderer) {
   // As CrossPoint before a chapter build: when free memory is low, unload
   // the font tables first (a layout loads up to 6, 2.6 KB each).
-  constexpr size_t kLayoutMinFree = 24 * 1024;
+  constexpr size_t kLayoutMinFree = 48 * 1024;
   if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < kLayoutMinFree) trimMemory();
   const uint32_t t0 = millis();
   const IoStats io0 = gIo;
