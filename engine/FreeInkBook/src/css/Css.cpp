@@ -236,6 +236,24 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
       // XOReader: a % indent is a share of the text width, as in CSS.
       decl->textIndentWidth = valueLen > 1 && value[valueLen - 1] == '%' ? 1 : 0;
     }
+  } else if (propIs("line-height")) {
+    // XOReader: normal, a number (times the font size), em, % or px.
+    if (valueIs("normal")) {
+      decl->lineHeightPct = 0;
+    } else if (lengthToPct(value, valueLen, &pct)) {
+      decl->lineHeightPct = clampPct(pct, 0, 1000);
+    } else {
+      // A plain number: "3" or "1.5".
+      int32_t whole = 0, frac = 0, div = 1;
+      uint32_t i = 0;
+      bool any = false;
+      while (i < valueLen && value[i] >= '0' && value[i] <= '9') whole = whole * 10 + (value[i++] - '0'), any = true;
+      if (i < valueLen && value[i] == '.') {
+        ++i;
+        while (i < valueLen && value[i] >= '0' && value[i] <= '9' && div < 1000) frac = frac * 10 + (value[i++] - '0'), div *= 10, any = true;
+      }
+      if (any && i == valueLen) decl->lineHeightPct = clampPct(whole * 100 + frac * 100 / div, 0, 1000);
+    }
   } else if (propIs("letter-spacing")) {
     // XOReader: extra space after each character, in % of em.
     if (valueIs("normal")) decl->letterSpacingPct = 0;
@@ -399,7 +417,8 @@ bool isNameChar(char c) {
 
 // Parses one compound selector at `p`. Returns false if it uses a feature
 // that is not supported. `specificity` accumulates.
-bool parseCompound(const char*& p, const char* end, CssCompound* c, uint32_t* specificity) {
+bool parseCompound(const char*& p, const char* end, CssCompound* c, uint32_t* specificity,
+                   CssCompound* notOut = nullptr, bool* hasNot = nullptr) {
   memset(c, 0, sizeof(*c));
   bool any = false;
   uint8_t classCount = 0;
@@ -460,8 +479,12 @@ bool parseCompound(const char*& p, const char* end, CssCompound* c, uint32_t* sp
         } else if (p + 1 < end && p[1] == '=' && (*p == '~' || *p == '|')) {
           c->attrOp = *p == '~' ? CssAttrOp::Includes : CssAttrOp::DashMatch;
           p += 2;
+        } else if (p + 1 < end && p[1] == '=' && (*p == '^' || *p == '$' || *p == '*')) {
+          // XOReader: substring tests on values up to 16 characters.
+          c->attrOp = *p == '^' ? CssAttrOp::Prefix : (*p == '$' ? CssAttrOp::Suffix : CssAttrOp::Substring);
+          p += 2;
         } else {
-          return false;  // ^= $= *= are not supported
+          return false;
         }
         while (p < end && isSpace(*p)) ++p;
         const char* v = p;
@@ -470,10 +493,16 @@ bool parseCompound(const char*& p, const char* end, CssCompound* c, uint32_t* sp
           v = p;
           while (p < end && *p != q) ++p;
           c->attrValue = cssHash(v, static_cast<uint32_t>(p - v));
+          c->pad = static_cast<uint8_t>(p - v > 255 ? 255 : p - v);
           if (p < end) ++p;
         } else {
           while (p < end && *p != ']' && !isSpace(*p)) ++p;
           c->attrValue = cssHash(v, static_cast<uint32_t>(p - v));
+          c->pad = static_cast<uint8_t>(p - v > 255 ? 255 : p - v);
+        }
+        if ((c->attrOp == CssAttrOp::Prefix || c->attrOp == CssAttrOp::Suffix ||
+             c->attrOp == CssAttrOp::Substring) && (c->pad == 0 || c->pad > 16)) {
+          return false;  // empty never matches; longer than the stored 16 characters
         }
         while (p < end && isSpace(*p)) ++p;
         if (p < end && *p != ']') return false;  // flags such as " i"
@@ -489,6 +518,16 @@ bool parseCompound(const char*& p, const char* end, CssCompound* c, uint32_t* sp
       if (static_cast<uint32_t>(p - s) == 11 && strncmp(s, "first-child", 11) == 0) {
         c->firstChild = 1;
         *specificity += 1u << 8;
+      } else if (static_cast<uint32_t>(p - s) == 3 && strncmp(s, "not", 3) == 0 && p < end && *p == '(' &&
+                 notOut != nullptr && !*hasNot) {
+        // XOReader: :not(one simple compound); its specificity counts.
+        ++p;
+        while (p < end && isSpace(*p)) ++p;
+        if (!parseCompound(p, end, notOut, specificity)) return false;
+        while (p < end && isSpace(*p)) ++p;
+        if (p >= end || *p != ')') return false;
+        ++p;
+        *hasNot = true;
       } else {
         return false;
       }
@@ -498,6 +537,27 @@ bool parseCompound(const char*& p, const char* end, CssCompound* c, uint32_t* sp
     any = true;
   }
   return any;
+}
+
+// XOReader: ^= $= *= against the first 16 characters of a value of
+// length `len` (c.pad is the selector value's length).
+bool substringMatches(const CssCompound& c, const char* head, uint8_t len) {
+  const uint32_t n = c.pad;
+  const uint32_t stored = len < 16 ? len : 16;
+  if (n == 0 || n > len) return false;
+  switch (c.attrOp) {
+    case CssAttrOp::Prefix:
+      return n <= stored && cssHash(head, n) == c.attrValue;
+    case CssAttrOp::Suffix:
+      return len <= 16 && cssHash(head + len - n, n) == c.attrValue;
+    case CssAttrOp::Substring:
+      for (uint32_t at = 0; at + n <= stored; ++at) {
+        if (cssHash(head + at, n) == c.attrValue) return true;
+      }
+      return false;
+    default:
+      return false;
+  }
 }
 
 bool compoundMatches(const CssCompound& c, const CssElement& e) {
@@ -513,6 +573,9 @@ bool compoundMatches(const CssCompound& c, const CssElement& e) {
       }
     }
     if (!found) return false;
+  }
+  if (c.attrOp >= CssAttrOp::Prefix && c.attrName == hashLower("class", 5)) {
+    return substringMatches(c, e.classHead, e.classLen);  // [class^=...]: classes are not in attrs
   }
   if (c.attrOp != CssAttrOp::None) {
     const CssElement::Attr* a = nullptr;
@@ -534,6 +597,11 @@ bool compoundMatches(const CssCompound& c, const CssElement& e) {
       case CssAttrOp::DashMatch:
         if (a->value != c.attrValue && a->dashPrefix != c.attrValue) return false;
         break;
+      case CssAttrOp::Prefix:
+      case CssAttrOp::Suffix:
+      case CssAttrOp::Substring:
+        if (!substringMatches(c, a->head, a->len)) return false;
+        break;
       case CssAttrOp::None: break;
     }
   }
@@ -545,12 +613,24 @@ const CssElement& elementAt(const CssContext& ctx, uint8_t depth, int8_t sib) {
 }
 
 // Matches compounds[ci..] with compounds[ci] at element (depth, sib).
+bool matchAfter(const CssCompound* comps, uint8_t count, uint8_t ci, const CssContext& ctx, uint8_t depth,
+                int8_t sib);
+
 bool matchFrom(const CssCompound* comps, uint8_t count, uint8_t ci, const CssContext& ctx, uint8_t depth,
                int8_t sib) {
   if (!compoundMatches(comps[ci], elementAt(ctx, depth, sib))) return false;
+  return matchAfter(comps, count, ci, ctx, depth, sib);
+}
+
+// The rest of the selector after compounds[ci] matched element (depth, sib).
+bool matchAfter(const CssCompound* comps, uint8_t count, uint8_t ci, const CssContext& ctx, uint8_t depth,
+                int8_t sib) {
   if (ci + 1 == count) return true;
   const uint8_t next = static_cast<uint8_t>(ci + 1);
   switch (comps[ci].combinator) {
+    case CssCombinator::Not:  // XOReader: the same element must not match the :not() argument
+      return !compoundMatches(comps[next], elementAt(ctx, depth, sib)) &&
+             matchAfter(comps, count, next, ctx, depth, sib);
     case CssCombinator::Child:
       return depth > 0 && matchFrom(comps, count, next, ctx, static_cast<uint8_t>(depth - 1), -1);
     case CssCombinator::Descendant:
@@ -621,6 +701,7 @@ void CssDecl::applyOver(const CssDecl& over) {
   if (over.letterSpacingPct >= 0) letterSpacingPct = over.letterSpacingPct;
   if (over.textIndentWidth >= 0) textIndentWidth = over.textIndentWidth;
   if (over.marginLeftNegPct >= 0) marginLeftNegPct = over.marginLeftNegPct;
+  if (over.lineHeightPct >= 0) lineHeightPct = over.lineHeightPct;
   if (over.displayBlock >= 0) displayBlock = over.displayBlock;
   if (over.underline >= 0) underline = over.underline;
   if (over.vertAlign >= 0) vertAlign = over.vertAlign;
@@ -758,10 +839,22 @@ void CssStylesheetBuilder::addText(const char* css, uint32_t len) {
           }
           pending = CssCombinator::Descendant;
         }
-        if (count >= 8 || !parseCompound(p, end, &parsed[count], &specificity)) {
+        CssCompound notArg;
+        bool hasNot = false;
+        CssCompound owner;
+        if (count >= 7 || !parseCompound(p, end, &owner, &specificity, &notArg, &hasNot)) {
           ok = false;
           break;
         }
+        if (hasNot) {
+          // XOReader: stored right to left, the :not() argument comes right
+          // after its owner, joined by CssCombinator::Not.
+          parsed[count] = notArg;
+          leftOf[count] = pending;
+          ++count;
+          pending = CssCombinator::Not;
+        }
+        parsed[count] = owner;
         leftOf[count] = pending;
         pending = CssCombinator::None;
         ++count;

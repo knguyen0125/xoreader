@@ -80,6 +80,7 @@ struct CssDecl {
   int16_t letterSpacingPct = -1;  // XOReader: -1 unset; % of em (normal = 0), inherited
   int8_t textIndentWidth = -1;    // XOReader: 1 = textIndentPct is % of the text width (CSS %), 0 = % of em
   int16_t marginLeftNegPct = -1;  // XOReader: -1 unset; a negative margin-left, its size in % of em
+  int16_t lineHeightPct = -1;     // XOReader: -1 unset, 0 normal, else % of the font size (inherited)
   // Add new fields HERE, at the end: BuiltInSheet.inc lists the fields by
   // position (tools/gen_builtin_sheet.cpp printDecl). Add the field to
   // printDecl too, then run scripts/gen-builtin-sheet.sh. A field added in
@@ -89,8 +90,13 @@ struct CssDecl {
   bool hidden() const { return displayNone == 1 || (positionAbsolute == 1 && offscreen == 1); }
 };
 
-enum class CssCombinator : uint8_t { None = 0, Descendant, Child, Adjacent, Sibling };
-enum class CssAttrOp : uint8_t { None = 0, Exists, Equals, Includes, DashMatch };
+// Not (XOReader): the next compound is a :not() argument; the same element
+// must not match it.
+enum class CssCombinator : uint8_t { None = 0, Descendant, Child, Adjacent, Sibling, Not };
+// Prefix, Suffix, Substring (XOReader): ^= $= *=; CssCompound::pad holds the
+// value length, and the element side keeps the first 16 characters of its
+// values (CssElement::Attr::head), so values up to 16 characters match.
+enum class CssAttrOp : uint8_t { None = 0, Exists, Equals, Includes, DashMatch, Prefix, Suffix, Substring };
 
 // One compound selector. A selector is a run of these, stored from the
 // subject (rightmost) to the left; `combinator` relates a compound to the
@@ -145,7 +151,11 @@ struct CssElement {
     uint32_t value;               // hash of the whole value
     uint32_t tokens[kMaxTokens];  // hashes of whitespace-separated tokens
     uint32_t dashPrefix;          // hash of the part before the first '-'
+    char head[16];                // XOReader: the first 16 characters (for ^= $= *=)
+    uint8_t len;                  // XOReader: the value's full length (capped at 255)
   } attrs[kMaxAttrs] = {};
+  char classHead[16] = {};        // XOReader: the class attribute's first 16 characters
+  uint8_t classLen = 0;
 };
 
 // The open elements and their previous siblings.

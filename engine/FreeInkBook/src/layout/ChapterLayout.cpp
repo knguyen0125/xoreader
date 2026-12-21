@@ -863,6 +863,7 @@ class LayoutEngine : public XmlHandler {
     root.displayNone = false;
     root.insetPx = 0;
     root.letterSpacingPct = 0;
+    root.lineHeightPct = 0;
     root.rightInsetPx = 0;
     root.transform = 0;
     root.oldstyle = false;
@@ -1183,6 +1184,7 @@ class LayoutEngine : public XmlHandler {
     bool oldstyle;      // XOReader: font-variant-numeric: oldstyle-nums
     uint8_t listStyle;  // XOReader: list-style-type (CssDecl::listStyle values)
     uint8_t letterSpacingPct;  // XOReader: letter-spacing in % of em (inherited)
+    uint16_t lineHeightPct;    // XOReader: CSS line-height in % of the font size; 0 = normal (inherited)
   };
 
   struct ParaStyle {
@@ -1195,6 +1197,7 @@ class LayoutEngine : public XmlHandler {
     int16_t textIndentPct;
     uint16_t spaceBeforePct;
     uint16_t spaceAfterPct;
+    uint16_t lineHeightPct = 0;  // XOReader: CSS line-height of the paragraph; 0 = normal
   };
 
   // --- style stack ----------------------------------------------------------
@@ -1224,6 +1227,7 @@ class LayoutEngine : public XmlHandler {
     if (decl.align != TextAlign::Inherit) next.align = decl.align;
     if (decl.textIndentSet) next.textIndentPct = decl.textIndentPct;
     if (decl.letterSpacingPct >= 0) next.letterSpacingPct = static_cast<uint8_t>(decl.letterSpacingPct);
+    if (decl.lineHeightPct >= 0) next.lineHeightPct = static_cast<uint16_t>(decl.lineHeightPct);
     if (decl.displayNone == 1) next.displayNone = true;
     if (decl.smallCaps > 0) next.flags |= kStyleSmallCaps;
     if (decl.smallCaps == 2) next.flags |= kStyleAllSmallCaps;
@@ -1372,6 +1376,7 @@ class LayoutEngine : public XmlHandler {
     para_.hangPx = 0;
     (void)local;
     para_.textIndentPct = state.textIndentPct;
+    para_.lineHeightPct = state.lineHeightPct;
     para_.spaceBeforePct = decl.marginTopPct >= 0 ? static_cast<uint16_t>(decl.marginTopPct) : 0;
     if (decl.marginTopWidthPct > 0) {  // XOReader: % of the text width
       const int32_t px = (params_.pageWidth - params_.marginLeft - params_.marginRight) * decl.marginTopWidthPct / 100;
@@ -1395,6 +1400,7 @@ class LayoutEngine : public XmlHandler {
     para_.rightIndentPx = state.rightInsetPx;
     para_.hangPx = 0;
     para_.textIndentPct = 0;
+    para_.lineHeightPct = state.lineHeightPct;
     para_.spaceBeforePct = 0;
     para_.spaceAfterPct = 0;
     resetParagraphLinks();
@@ -1405,8 +1411,21 @@ class LayoutEngine : public XmlHandler {
   }
 
   int16_t lineHeightFor(uint16_t sizePx) const {
+    // XOReader: a CSS line-height (book or reader stylesheet) wins over the
+    // reader's default spacing; at least half the font size.
+    if (para_.lineHeightPct > 0) {
+      const int32_t h = static_cast<int32_t>(sizePx) * para_.lineHeightPct / 100;
+      return static_cast<int16_t>(h < static_cast<int32_t>(sizePx) / 2 ? sizePx / 2 : h);
+    }
     const int32_t h = static_cast<int32_t>(params_.font->lineHeight(sizePx)) * params_.lineSpacingPct / 100;
     return static_cast<int16_t>(h < 1 ? 1 : h);  // callers divide by it and advance the page with it
+  }
+  // XOReader: the baseline below the line top: the ascent, plus half the
+  // extra leading of a CSS line-height (CSS half-leading).
+  int16_t baselineOffset(uint16_t sizePx) const {
+    int32_t off = params_.font->ascent(sizePx);
+    if (para_.lineHeightPct > 0) off += (lineHeightFor(sizePx) - params_.font->lineHeight(sizePx)) / 2;
+    return static_cast<int16_t>(off);
   }
 
   uint16_t sizePxForPct(uint16_t sizePct) const {
@@ -1948,7 +1967,7 @@ class LayoutEngine : public XmlHandler {
     const int32_t perGap = justify ? leftover / static_cast<int32_t>(gaps) : 0;
     int32_t gapRemainder = justify ? leftover % static_cast<int32_t>(gaps) : 0;
 
-    int16_t baselineY = static_cast<int16_t>(pageY_ + params_.font->ascent(sizePx));
+    int16_t baselineY = static_cast<int16_t>(pageY_ + baselineOffset(sizePx));
 
     // --- collect segments in LOGICAL order -----------------------------------
     Seg segs[64];
@@ -2104,13 +2123,13 @@ class LayoutEngine : public XmlHandler {
     if (runCount_ >= kMaxRunsPerPage) {
       emitPage();
       if (stopParse) return false;
-      baselineY = static_cast<int16_t>(pageY_ + params_.font->ascent(sizePx));
+      baselineY = static_cast<int16_t>(pageY_ + baselineOffset(sizePx));
     }
     char* copy = static_cast<char*>(pageArena_.alloc(copyLen, 1));
     if (copy == nullptr) {
       emitPage();
       if (stopParse) return false;
-      baselineY = static_cast<int16_t>(pageY_ + params_.font->ascent(sizePx));
+      baselineY = static_cast<int16_t>(pageY_ + baselineOffset(sizePx));
       copy = static_cast<char*>(pageArena_.alloc(copyLen, 1));
       if (copy == nullptr) {
         failed_ = true;
@@ -2797,6 +2816,9 @@ class LayoutEngine : public XmlHandler {
       }
       const char* value = atts[i + 1];
       if (strcmp(name, "class") == 0) {
+        const size_t rawLen = strlen(value);
+        memcpy(e.classHead, value, rawLen < 16 ? rawLen : 16);
+        e.classLen = static_cast<uint8_t>(rawLen > 255 ? 255 : rawLen);
         const char* v = value;
         while (*v != '\0' && e.classCount < CssElement::kMaxClasses) {
           while (*v == ' ' || *v == '\t' || *v == '\n') ++v;
@@ -2812,6 +2834,9 @@ class LayoutEngine : public XmlHandler {
         CssElement::Attr& a = e.attrs[e.attrCount++];
         a.name = cssHashLower(name, static_cast<uint32_t>(strlen(name)));
         a.value = cssHash(value, static_cast<uint32_t>(strlen(value)));
+        const size_t rawLen = strlen(value);
+        memcpy(a.head, value, rawLen < 16 ? rawLen : 16);
+        a.len = static_cast<uint8_t>(rawLen > 255 ? 255 : rawLen);
         const char* dash = strchr(value, '-');
         a.dashPrefix = dash != nullptr ? cssHash(value, static_cast<uint32_t>(dash - value)) : 0;
         const char* v = value;
