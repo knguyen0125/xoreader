@@ -190,11 +190,39 @@ struct CpFamily::SizeFile {
   int px = 0;  // pt at 150 DPI
   uint16_t flags = 0;
   Style styles[4];
+  mutable bool open = true;      // the file handle is open (addFile opened it)
+  mutable uint32_t lastRead = 0;
 };
+
+// At most this many font files keep an open handle (about 0.6 KB each on
+// the X4); a book reads 3-4 sizes, the family has 12.
+constexpr uint32_t kMaxOpenFontFiles = 4;
 
 bool CpFamily::read(const SizeFile& f, uint32_t offset, void* dst, uint32_t len) {
   ++stats_.reads;
+  f.lastRead = ++readClock_;
+  if (!f.open) {
+    f.open = true;
+    uint32_t open = 0;
+    const SizeFile* oldest = nullptr;
+    for (const auto& other : files_) {
+      if (!other->open) continue;
+      ++open;
+      if (other.get() != &f && (oldest == nullptr || other->lastRead < oldest->lastRead)) oldest = other.get();
+    }
+    if (open > kMaxOpenFontFiles && oldest != nullptr) {
+      oldest->file->release();
+      oldest->open = false;
+    }
+  }
   return f.file->readAt(offset, dst, len) == static_cast<int32_t>(len);
+}
+
+void CpFamily::releaseFiles() {
+  for (auto& f : files_) {
+    f->file->release();
+    f->open = false;
+  }
 }
 
 uint8_t CpFamily::resolveStyle(const SizeFile& f, uint8_t style) const {

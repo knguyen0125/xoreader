@@ -31,6 +31,9 @@ class FontFileSource {
   virtual ~FontFileSource() = default;
   virtual int32_t readAt(uint32_t offset, void* dst, uint32_t len) = 0;
   virtual uint32_t size() const = 0;
+  // Optional: free the open file handle; the next readAt opens it again.
+  // The family keeps only the most recently read files open.
+  virtual void release() {}
 };
 
 class CpFamily {
@@ -38,6 +41,8 @@ class CpFamily {
   CpFamily();
   ~CpFamily();
 
+  // Closes every font file handle (each opens again on its next read).
+  void releaseFiles();
   // Adds one size file; the name gives its point size ("ND_Bitter_M_SC_14.cpfont").
   bool addFile(const std::string& name, std::unique_ptr<FontFileSource> file);
   // Host helper: adds every *.cpfont file in `dir`, then finish().
@@ -115,6 +120,7 @@ class CpFamily {
   struct SharedTables;
   std::vector<std::unique_ptr<SharedTables>> shared_;
   void releaseTables(Style& s);
+  uint32_t readClock_ = 0;
   std::vector<std::unique_ptr<Face>> faces_;
   std::unique_ptr<Fine> fine_;
   bool smallCaps_ = true;
