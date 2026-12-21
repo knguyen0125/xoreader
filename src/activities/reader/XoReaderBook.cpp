@@ -5,6 +5,7 @@
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <Logging.h>
+#include <BuildScratch.h>
 #include <esp_heap_caps.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -133,11 +134,26 @@ struct XoReaderBook::Files {
   SdCacheStorage cache;
 };
 
-XoReaderBook* XoReaderBook::get(const std::string& epubPath, const Layout& layout) {
+// Runs `fn` with CrossPoint's frame buffer (48 KB) lent to the engine as
+// its layout memory. Without it, the engine uses its work block.
+template <typename Fn>
+void withFrameBufferScratch(GfxRenderer& renderer, xo::Reader& reader, Fn fn) {
+  GfxRenderer::FrameBufferLoan loan(renderer);
+  size_t size = 0;
+  uint8_t* scratch = buildscratch::claim(32 * 1024, &size);
+  if (scratch == nullptr) LOG_ERR("XO", "frame buffer not lent: layout uses the work block");
+  reader.setLayoutScratch(scratch, size);
+  fn();
+  reader.setLayoutScratch(nullptr, 0);
+  if (scratch != nullptr) buildscratch::release(scratch);
+  loan.end();
+}
+
+XoReaderBook* XoReaderBook::get(const std::string& epubPath, const Layout& layout, GfxRenderer& renderer) {
   if (gBook && gBook->path_ == epubPath && gBook->layout_ == layout) return gBook.get();
   gBook.reset();  // free the old book first: its blocks are large
   std::unique_ptr<XoReaderBook> book(new (std::nothrow) XoReaderBook());
-  if (!book || !book->open(epubPath, layout)) return nullptr;
+  if (!book || !book->open(epubPath, layout, renderer)) return nullptr;
   gBook = std::move(book);
   return gBook.get();
 }
@@ -146,7 +162,7 @@ void XoReaderBook::close() { gBook.reset(); }
 
 XoReaderBook::~XoReaderBook() = default;
 
-bool XoReaderBook::open(const std::string& epubPath, const Layout& layout) {
+bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRenderer& renderer) {
   path_ = epubPath;
   layout_ = layout;
   logHeap("before open");
@@ -159,19 +175,20 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout) {
   // (XOReader CLAUDE.md pitfall 3); then the fonts. Sizes for CrossPoint,
   // which leaves about 149 KB free when a book opens (XOReader spike: 200 KB).
   xo::ArenaBudget budget;
-  // Work block 56 KB (spike: 64 KB): layout peaks at 37-42 KB; the glyph
-  // store takes the rest. Book block 32 KB: the feature book's data and
-  // stylesheet need about 30 KB.
+  // Open and layout run in CrossPoint's lent frame buffer (48 KB; layout
+  // peaks at 37-42 KB on the X4). The work block (40 KB) is for page
+  // drawing only: the glyph store and image decode. Book block 32 KB: the
+  // feature book's data and stylesheet need about 30 KB.
   budget.book = 32 * 1024;
-  budget.layout = 56 * 1024;
-  budget.render = 0;
+  budget.layout = 0;
+  budget.render = 40 * 1024;
   budget.sheet = 32 * 1024;  // a cap: the sheet goes into the book block when it fits
   budget.index = 4 * 1024;
   budget.glyph = 0;
   reader_->setBudget(budget);
   logHeap("engine objects");
-  if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) < budget.layout + 1024) {
-    LOG_ERR("XO", "not enough memory: no free piece of %u B", static_cast<unsigned>(budget.layout));
+  if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) < budget.render + 1024) {
+    LOG_ERR("XO", "not enough memory: no free piece of %u B", static_cast<unsigned>(budget.render));
     return false;
   }
   if (!reader_->reserveWorkBlock()) return false;
@@ -230,7 +247,9 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout) {
   options.marginLeft = layout.marginLeft;
   // CrossPoint builds without exceptions: a failed allocation in the engine
   // aborts. XOReaderBook::get frees the previous book first to avoid that.
-  const bool opened = reader_->openWith(files_->book, files_->cache, options, &error);
+  bool opened = false;
+  withFrameBufferScratch(renderer, *reader_,
+                         [&] { opened = reader_->openWith(files_->book, files_->cache, options, &error); });
   logHeap("after open");
   if (!opened) {
     LOG_ERR("XO", "open failed: %s", error.c_str());
@@ -241,11 +260,14 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout) {
   return true;
 }
 
-uint32_t XoReaderBook::layoutChapter(size_t index) {
+uint32_t XoReaderBook::layoutChapter(size_t index, GfxRenderer& renderer) {
   const uint32_t t0 = millis();
-  const xo::ChapterInfo& info = reader_->layoutChapter(index);
-  LOG_INF("XO", "[LAYOUT] ch %u: %u pages in %u ms", static_cast<unsigned>(index), static_cast<unsigned>(info.pages),
-          static_cast<unsigned>(millis() - t0));
+  const xo::ChapterInfo* infoPtr = nullptr;
+  withFrameBufferScratch(renderer, *reader_, [&] { infoPtr = &reader_->layoutChapter(index); });
+  const xo::ChapterInfo& info = *infoPtr;
+  LOG_INF("XO", "[LAYOUT] ch %u: %u pages in %u ms, layout peak %u B, status %d", static_cast<unsigned>(index),
+          static_cast<unsigned>(info.pages), static_cast<unsigned>(millis() - t0),
+          static_cast<unsigned>(info.layoutHighWater), static_cast<int>(info.status));
   logHeap("after layout");
   return info.pages;
 }

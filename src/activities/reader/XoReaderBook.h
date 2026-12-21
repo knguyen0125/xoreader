@@ -36,14 +36,16 @@ class XoReaderBook {
 
   // The open book for `epubPath` with `layout`, opening it (and closing
   // another) when needed. nullptr when it cannot open (logged).
-  static XoReaderBook* get(const std::string& epubPath, const Layout& layout);
+  static XoReaderBook* get(const std::string& epubPath, const Layout& layout, GfxRenderer& renderer);
   // Frees the open book (leaving the reader).
   static void close();
 
   xo::Reader& reader() { return *reader_; }
   // True when chapter `index` needs no layout (in memory or in the cache).
   bool chapterReady(size_t index) { return reader_->chapterReady(index); }
-  uint32_t layoutChapter(size_t index);
+  // Lays out chapter `index` in the lent frame buffer: the screen content is
+  // lost, so the caller draws the page next.
+  uint32_t layoutChapter(size_t index, GfxRenderer& renderer);
   // Draws page `page` of chapter `index` into the renderer's frame buffer
   // (black and white, portrait). The caller refreshes the display.
   bool drawPage(GfxRenderer& renderer, size_t index, uint32_t page);
@@ -52,7 +54,7 @@ class XoReaderBook {
 
  private:
   XoReaderBook() = default;
-  bool open(const std::string& epubPath, const Layout& layout);
+  bool open(const std::string& epubPath, const Layout& layout, GfxRenderer& renderer);
 
   struct Files;
   std::unique_ptr<Files> files_;

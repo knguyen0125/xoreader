@@ -3735,7 +3735,7 @@ void EpubReaderActivity::renderBookXo(const int marginTop, const int marginRight
   // Line height: the book's CSS (POC; the reader setting comes later).
   layout.lineHeight = "book";
 
-  XoReaderBook* book = XoReaderBook::get(epub->getPath(), layout);
+  XoReaderBook* book = XoReaderBook::get(epub->getPath(), layout, renderer);
   if (book == nullptr) {
     renderer.clearScreen();
     GUI.drawPopup(renderer, tr(STR_INDEX_FAILED));
@@ -3747,7 +3747,7 @@ void EpubReaderActivity::renderBookXo(const int marginTop, const int marginRight
       GUI.drawPopup(renderer, tr(STR_INDEXING));
       pagesUntilFullRefresh = 1;
     }
-    const uint32_t pages = book->layoutChapter(static_cast<size_t>(currentSpineIndex));
+    const uint32_t pages = book->layoutChapter(static_cast<size_t>(currentSpineIndex), renderer);
     section = std::unique_ptr<Section>(new Section(epub, currentSpineIndex, renderer));
     section->pageCount = static_cast<uint16_t>(pages > 65535 ? 65535 : pages);
     if (pendingPageJump.has_value()) {
