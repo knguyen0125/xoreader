@@ -191,6 +191,19 @@ bool Reader::open(const std::string& epubPath, const Options& options, std::stri
 }
 #endif
 
+size_t Reader::workFront() const {
+  const size_t keep = options_.keptGlyphStore;
+  return keep > 0 && keep + 16 * 1024 < layoutBuf_.size() ? layoutBuf_.size() - keep : layoutBuf_.size();
+}
+
+void Reader::initRenderArena(bool whole) {
+  // `whole`: the kept glyphs are written over (layout buffers, images).
+#if XO_ENGINE
+  if (whole && family_ != nullptr) family_->dropPageGlyphs();
+#endif
+  renderArena_.init(layoutBuf_.data(), whole ? layoutBuf_.size() : workFront());
+}
+
 void Reader::initLayoutArena() {
   if (layoutScratch_ != nullptr) {
     layoutArena_.init(layoutScratch_, layoutScratchSize_);
@@ -248,7 +261,7 @@ bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& op
   bookBuf_.assign(bookSize, 0);
   indexBuf_.assign(budget_.index, 0);
   bookArena_.init(bookBuf_.data(), bookBuf_.size());
-  renderArena_.init(layoutBuf_.data(), layoutBuf_.size());
+  initRenderArena(false);
   indexArena_.init(indexBuf_.data(), indexBuf_.size());
 
   if (bookBuf_.size() != bookSize || layoutBuf_.empty() ||
@@ -542,7 +555,7 @@ const ChapterInfo& Reader::buildChapter(size_t index, uint32_t untilPages, const
   // block holds the layout engine's fixed buffers: the scratch keeps room
   // for a chapter <style> sheet and the parser.
 #if XO_ENGINE
-  if (layoutScratch_ != nullptr) renderArena_.reset();
+  if (layoutScratch_ != nullptr) initRenderArena(true);  // also resets its high-water mark
   BookStatus status =
       session.begin(*src_, &book_.zip(), *src_, *entry, info.href.c_str(), params_, layoutArena_, writer, nullptr,
                     nullptr, layoutScratch_ != nullptr ? &renderArena_ : nullptr);
@@ -577,7 +590,7 @@ const ChapterInfo& Reader::buildChapter(size_t index, uint32_t untilPages, const
   info.layoutHighWater = layoutArena_.highWater();
   info.bufferHighWater = layoutScratch_ != nullptr ? renderArena_.highWater() : 0;
   layoutArena_.reset();
-  if (layoutScratch_ != nullptr) renderArena_.reset();
+  if (layoutScratch_ != nullptr) initRenderArena(false);
   if (saved) {
     if (info.laidOut && info.cacheName != target) store_->remove(info.cacheName.c_str());
     info.cacheName = target;
@@ -699,9 +712,21 @@ void Reader::drawImageLevels(const PageImage& image, const FrameTarget& target) 
 
 bool Reader::beginPage(size_t chapterIndex, uint32_t pageIndex) {
   if (pageOpen_) endPage();
+#if XO_ENGINE
+  // With a kept glyph store, a page with images needs the whole block for
+  // the decode: then the kept glyphs are dropped.
+  if (options_.keptGlyphStore > 0) initRenderArena(false);
+#endif
   if (!openPage(chapterIndex, pageIndex, &openPage_, &openMark_)) return false;
   pageOpen_ = true;
 #if XO_ENGINE
+  if (options_.keptGlyphStore > 0 && openPageHasImages()) {
+    // The decode needs the whole work block: drop the kept glyphs and keep
+    // the page data already read (it sits at the start of the block).
+    const size_t used = renderArena_.mark();
+    initRenderArena(true);
+    if (used > 0) renderArena_.alloc(used, 1);
+  }
   // Decode each image once into its level file (the decode uses the free
   // part of the work block, released before the glyph store is set up).
   for (uint16_t i = 0; i < openPage_.imageCount; ++i) {
@@ -709,7 +734,16 @@ bool Reader::beginPage(size_t chapterIndex, uint32_t pageIndex) {
     if (image.href != nullptr && strncmp(image.href, "#xo:", 4) != 0) ensureImageLevels(image);
   }
   drawList_ = DrawList{};
-  if (family_ != nullptr) {
+  const bool keep = options_.keptGlyphStore > 0 && workFront() < layoutBuf_.size() && !openPageHasImages();
+  if (family_ != nullptr && keep) {
+    // One-pass drawing: no draw list; the glyph store at the end of the
+    // work block keeps glyphs from earlier pages.
+    constexpr size_t kWants = 512 * 16;
+    auto* wants = static_cast<uint8_t*>(renderArena_.alloc(kWants, alignof(max_align_t)));
+    family_->beginPageGlyphs(layoutBuf_.data() + workFront(), layoutBuf_.size() - workFront(), true, wants,
+                             wants != nullptr ? kWants : 0);
+    family_->prewarmPage(openPage_);
+  } else if (family_ != nullptr) {
     // The draw list (about 1,500 glyphs), then the page's glyph bitmaps in
     // the rest of the work block.
     // One entry per glyph the page can draw (at most one per UTF-8 byte),

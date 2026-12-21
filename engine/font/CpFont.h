@@ -65,8 +65,15 @@ class CpFamily {
   // Page glyph store: while a page is drawn (in several passes), glyph
   // bitmaps are kept in `buf` (the caller's free memory), so each bitmap is
   // read from the file once per page. endPageGlyphs() before `buf` is reused.
-  void beginPageGlyphs(uint8_t* buf, size_t cap);
+  // keep: when `buf` and `cap` are the same as for the last page, the glyphs
+  // stored for earlier pages stay (a cross-page glyph cache; cleared when it
+  // is 3/4 full). `wants`: memory for prewarmPage's request list; without
+  // it the list sits at the end of the store.
+  void beginPageGlyphs(uint8_t* buf, size_t cap, bool keep = false, uint8_t* wants = nullptr,
+                       size_t wantsBytes = 0);
   void endPageGlyphs();
+  // Forgets the kept glyphs (their memory is used for something else).
+  void dropPageGlyphs() { keptBuf_ = nullptr; }
   // Reads the bitmaps of every glyph that `page` draws into the page store,
   // sorted by file offset, joining nearby bitmaps into one read.
   void prewarmPage(const freeink::book::Page& page);
@@ -184,6 +191,14 @@ class CpFamily {
   size_t pageCap_ = 0;
   size_t pageUsed_ = 0;
   size_t pageDataCap_ = 0;
+  uint32_t pageKeys_ = 0;
+  uint8_t* keptBuf_ = nullptr;  // the store kept from the last page (keep mode)
+  size_t keptCap_ = 0;
+  size_t keptUsed_ = 0;
+  uint32_t keptKeys_ = 0;
+  uint8_t* wants_ = nullptr;
+  size_t wantsBytes_ = 0;
+  bool inPageStoreIndex(uint32_t key, uint32_t size) const;
 
   Stats stats_{};
   // The last glyph-record blocks read (kRecordBlock records of 16 B each).

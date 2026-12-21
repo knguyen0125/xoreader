@@ -403,6 +403,7 @@ const uint8_t* CpFamily::pageGlyph(const SizeFile& f, uint8_t style, const uint8
       ps.offset = static_cast<uint32_t>(pageUsed_);
       ps.len = static_cast<uint16_t>(size);
       pageUsed_ += bytes;
+      ++pageKeys_;
       return pageData_ + ps.offset;
     }
     if (ps.key == key && ps.len == size) {
@@ -413,18 +414,39 @@ const uint8_t* CpFamily::pageGlyph(const SizeFile& f, uint8_t style, const uint8
   return nullptr;
 }
 
-void CpFamily::beginPageGlyphs(uint8_t* buf, size_t cap) {
+void CpFamily::beginPageGlyphs(uint8_t* buf, size_t cap, bool keep, uint8_t* wants, size_t wantsBytes) {
   const size_t indexBytes = kPageSlots * sizeof(PageSlot);
   if (buf == nullptr || cap < indexBytes + 1024) {
     endPageGlyphs();
+    keptBuf_ = nullptr;
     return;
   }
   pageIndex_ = reinterpret_cast<PageSlot*>(buf);
-  memset(pageIndex_, 0, indexBytes);
   pageData_ = buf + indexBytes;
   pageCap_ = cap - indexBytes;
   pageDataCap_ = pageCap_;
-  pageUsed_ = 0;
+  wants_ = wants;
+  wantsBytes_ = wantsBytes;
+  if (keep && keptBuf_ == buf && keptCap_ == cap && keptUsed_ <= pageCap_ * 3 / 4 && keptKeys_ <= kPageSlots * 3 / 4) {
+    pageUsed_ = keptUsed_;
+    pageKeys_ = keptKeys_;
+  } else {
+    memset(pageIndex_, 0, indexBytes);
+    pageUsed_ = 0;
+    pageKeys_ = 0;
+  }
+  keptBuf_ = keep ? buf : nullptr;
+  keptCap_ = cap;
+}
+
+bool CpFamily::inPageStoreIndex(uint32_t key, uint32_t size) const {
+  uint32_t i = mix(key) % kPageSlots;
+  for (uint32_t probe = 0; probe < kPageSlots; ++probe, i = (i + 1) % kPageSlots) {
+    const PageSlot& ps = pageIndex_[i];
+    if (ps.len == 0) return false;
+    if (ps.key == key && ps.len == size) return true;
+  }
+  return false;
 }
 
 void CpFamily::prewarmPage(const freeink::book::Page& page) {
@@ -437,10 +459,17 @@ void CpFamily::prewarmPage(const freeink::book::Page& page) {
     uint8_t file;
     uint8_t w, h;
   };
-  const size_t maxWants = 512;
-  if (pageCap_ < maxWants * sizeof(Want) + 4096) return;
-  Want* wants = reinterpret_cast<Want*>(pageData_ + pageCap_ - maxWants * sizeof(Want));
-  const size_t dataCap = pageCap_ - maxWants * sizeof(Want);
+  size_t maxWants = 512;
+  Want* wants = nullptr;
+  size_t dataCap = pageCap_;
+  if (wants_ != nullptr) {  // a separate list: the kept glyphs stay intact
+    maxWants = wantsBytes_ / sizeof(Want);
+    wants = reinterpret_cast<Want*>(wants_);
+  } else {
+    if (pageCap_ < maxWants * sizeof(Want) + 4096) return;
+    wants = reinterpret_cast<Want*>(pageData_ + pageCap_ - maxWants * sizeof(Want));
+    dataCap = pageCap_ - maxWants * sizeof(Want);
+  }
   pageDataCap_ = dataCap;  // while the requests sit at the end of the store
   size_t n = 0;
   for (uint16_t r = 0; r < page.runCount && n < maxWants; ++r) {
@@ -472,7 +501,7 @@ void CpFamily::prewarmPage(const freeink::book::Page& page) {
       const uint32_t dataOffset = rd32(g + 12);
       const uint32_t key =
           mix(static_cast<uint32_t>(f->id) << 26 | static_cast<uint32_t>(style) << 24) ^ dataOffset;
-      bool dup = false;
+      bool dup = inPageStoreIndex(key, static_cast<uint32_t>(g[0]) * g[1]);  // kept from an earlier page
       for (size_t w = 0; w < n && !dup; ++w) dup = wants[w].key == key && wants[w].len == len;
       if (!dup) wants[n++] = {key, s->bitmapsAt + dataOffset, len, f->id, g[0], g[1]};
     }
@@ -513,6 +542,7 @@ void CpFamily::prewarmPage(const freeink::book::Page& page) {
           ps.offset = static_cast<uint32_t>(pageUsed_);
           ps.len = static_cast<uint16_t>(size);
           pageUsed_ += bytes;
+          ++pageKeys_;
           break;
         }
         if (ps.key == wants[w].key && ps.len == size) break;
@@ -524,6 +554,9 @@ void CpFamily::prewarmPage(const freeink::book::Page& page) {
 }
 
 void CpFamily::endPageGlyphs() {
+  keptUsed_ = pageUsed_;
+  keptKeys_ = pageKeys_;
+  wants_ = nullptr;
   pageIndex_ = nullptr;
   pageData_ = nullptr;
   pageCap_ = 0;

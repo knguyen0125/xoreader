@@ -91,6 +91,7 @@ int main(int argc, char** argv) {
     else if (arg == "--check-x4-planes") checkPlanes = true;
     else if (arg == "--x4-limit" && a + 1 < argc) x4LimitKb = atoi(argv[++a]);
     else if (arg == "--work" && a + 1 < argc) workKb = atoi(argv[++a]);
+    else if (arg == "--keep-glyphs" && a + 1 < argc) options.keptGlyphStore = static_cast<size_t>(atoi(argv[++a])) * 1024;
     else if (arg == "--left") options.justify = false;
     else if (arg == "--fonts" && a + 1 < argc) options.fontDir = argv[++a];
     else if (arg == "--cpfont" && a + 1 < argc) options.cpfontDir = argv[++a];

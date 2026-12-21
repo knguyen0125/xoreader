@@ -53,6 +53,11 @@ struct Options {
   std::string lineHeight = "book";
   // Page margins in px; -1 keeps the engine default (24 left/right, 20 top/bottom).
   // A host firmware (CrossPoint) sets them from its screen margins and status bar.
+  // Bytes at the end of the work block that keep glyph bitmaps from page to
+  // page (a cross-page glyph cache). For hosts that draw each page in one
+  // pass: no draw list (no AA gray passes from it). 0: a store per page and
+  // a draw list (the spike, host tools).
+  size_t keptGlyphStore = 0;
   int16_t marginTop = -1;
   int16_t marginRight = -1;
   int16_t marginBottom = -1;
@@ -229,6 +234,10 @@ class Reader {
   uint8_t* layoutScratch_ = nullptr;
   size_t layoutScratchSize_ = 0;
   void initLayoutArena();
+  // The part of the work block for page data, images and the draw list
+  // (all of it unless Options::keptGlyphStore keeps the end for glyphs).
+  size_t workFront() const;
+  void initRenderArena(bool whole);
   bool pageOpen_ = false;
 #if XO_ENGINE
   freeink::book::DrawList drawList_{};  // the open page's text, recorded in its first pass
