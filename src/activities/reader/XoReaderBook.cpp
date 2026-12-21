@@ -244,11 +244,11 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
   // Each large block must fit in one free heap piece (+1 KB), or the open
   // fails with an error: an allocation failure would abort.
   reader_->setAllocCheck([](size_t bytes) {
-    const bool ok = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) >= bytes + 1024;
-    if (!ok) {
-      LOG_ERR("XO", "[MEM] a block of %u B does not fit (largest free piece %u B)", static_cast<unsigned>(bytes),
-              static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
-    }
+    const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    const bool ok = largest >= bytes + 1024;
+    LOG_INF("XO", "[MEM] block %u B: %s (free %u, largest piece %u)", static_cast<unsigned>(bytes),
+            ok ? "fits" : "DOES NOT FIT", static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
+            static_cast<unsigned>(largest));
     return ok;
   });
   logHeap("engine objects");
