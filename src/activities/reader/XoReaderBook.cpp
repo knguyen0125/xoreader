@@ -11,9 +11,12 @@
 #include <freertos/task.h>
 #include <render/PageRenderer.h>
 
+#include <algorithm>
 #include <cstring>
 #include <new>
 #include <utility>
+
+#include "fontIds.h"
 
 namespace {
 
@@ -200,10 +203,10 @@ void logIo(const char* what, const IoStats& before, const xo::CpFamily::Stats& f
   const auto f = d(gIo.font, before.font), b = d(gIo.book, before.book), r = d(gIo.cacheRead, before.cacheRead),
              w = d(gIo.cacheWrite, before.cacheWrite);
   LOG_INF("XO", "[IO] %s: font %u reads %u ms, book %u reads %u ms, cache read %u/%u ms, write %u/%u ms; "
-          "glyph miss %u, kern miss %u, bitmap miss %u, style loads %u",
+          "font reads for tables %u, classes %u, kerning %u, records %u, images %u",
           what, f.first, f.second, b.first, b.second, r.first, r.second, w.first, w.second,
-          fa.glyphMisses - fb.glyphMisses, fa.kernMisses - fb.kernMisses, fa.bitmapMisses - fb.bitmapMisses,
-          fa.styleLoads - fb.styleLoads + fa.layoutLoads - fb.layoutLoads);
+          fa.byKind[0] - fb.byKind[0], fa.byKind[1] - fb.byKind[1], fa.byKind[2] - fb.byKind[2],
+          fa.byKind[3] - fb.byKind[3], fa.byKind[4] - fb.byKind[4]);
 }
 
 void logHeap(const char* what) {
@@ -249,7 +252,10 @@ XoReaderBook* XoReaderBook::get(const std::string& epubPath, const Layout& layou
 
 void XoReaderBook::close() { gBook.reset(); }
 
+XoReaderBook* XoReaderBook::current() { return gBook.get(); }
+
 void XoReaderBook::deleteCache(const std::string& epubPath) {
+  if (gBook) gBook->cacheDeleted_ = true;
   gBook.reset();  // its files are open
   char dirName[64];
   snprintf(dirName, sizeof(dirName), "%s/%08x", kCacheRoot, static_cast<unsigned>(fnv1a(epubPath)));
@@ -257,7 +263,10 @@ void XoReaderBook::deleteCache(const std::string& epubPath) {
   LOG_INF("XO", "[CACHE] deleted %s: %s", dirName, ok ? "ok" : "failed");
 }
 
-XoReaderBook::~XoReaderBook() = default;
+XoReaderBook::~XoReaderBook() {
+  // The next start draws its first page without reading the font files.
+  if (reader_ && !cacheDeleted_) reader_->savePageGlyphs();
+}
 
 bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRenderer& renderer) {
   path_ = epubPath;
@@ -420,6 +429,7 @@ bool XoReaderBook::drawPage(GfxRenderer& renderer, size_t index, uint32_t page) 
   // The X4 panel frame: 800 x 480, 1 bit per pixel; the page is portrait.
   FrameTarget target{fb, 800, 480, 100, FrameFormat::X4Sharp, FrameRotation::Portrait};
   const auto status = reader_->drawOpenPage(target);
+  readLinks();
   const size_t storeUsed = fonts_->pageStoreUsed(), storeCap = fonts_->pageStoreCap();
   reader_->endPage();
   logHeap("after draw");
@@ -427,6 +437,143 @@ bool XoReaderBook::drawPage(GfxRenderer& renderer, size_t index, uint32_t page) 
   LOG_DBG("XO", "[PAGE] ch %u p %u drawn in %u ms, glyph store %u/%u B", static_cast<unsigned>(index),
           static_cast<unsigned>(page + 1), static_cast<unsigned>(millis() - t0), static_cast<unsigned>(storeUsed),
           static_cast<unsigned>(storeCap));
+  return status == freeink::book::BookStatus::Ok;
+}
+
+void XoReaderBook::readLinks() {
+  links_.clear();
+  const freeink::book::Page& page = reader_->openPageData();
+  for (uint16_t i = 0; i < page.linkCount; ++i) {
+    const freeink::book::PageLink& l = page.links[i];
+    const char* file = l.target != nullptr ? l.target : "";
+    const char* id = l.fragment != nullptr ? l.fragment : "";
+    if ((file[0] == 0 && id[0] == 0) || strstr(file, "://") != nullptr || strncmp(file, "mailto:", 7) == 0) continue;
+    if (!links_.empty() && links_.back().file == file && links_.back().id == id) continue;
+    links_.push_back({file, id, l.x, l.y, static_cast<int16_t>(l.width), static_cast<int16_t>(l.height)});
+  }
+}
+
+XoReaderBook::PageWords XoReaderBook::pageWords(GfxRenderer& renderer, size_t index, uint32_t page) {
+  PageWords words;
+  bool opened = false;
+  withFrameBufferScratch(renderer, *reader_, [&] { opened = reader_->beginPage(index, page); });
+  if (!opened) return words;
+  {
+    std::vector<xo::Reader::PageWord> found;
+    reader_->openPageWords(&found);
+    words.words.reserve(found.size());
+    words.text.reserve(found.size() * 6);
+    for (const auto& w : found) {
+      if (words.text.size() > 0xFF00) break;  // textAt has 16 bits; a page has about 1 KB
+      words.words.push_back(
+          {w.x, w.baselineY, w.width, w.sizePx, static_cast<uint16_t>(words.text.size()), w.hyphen});
+      words.text += reader_->openPageWordText(w);
+      words.text += '\0';
+    }
+  }
+  reader_->endPage();
+  LOG_INF("XO", "[PANEL] %u words, %u B of text", static_cast<unsigned>(words.words.size()),
+          static_cast<unsigned>(words.text.size()));
+  logHeap("page words");
+  return words;
+}
+
+void XoReaderBook::placePanel(const Box& mark, int bottom) {
+  constexpr int16_t kMaxHeight = 440;
+  mark_ = mark;
+  place_ = xo::Reader::placePanel(mark.y, static_cast<int16_t>(mark.y + mark.height), 12, static_cast<int16_t>(bottom - 7),
+                                  kMaxHeight);
+}
+
+void XoReaderBook::drawMark(GfxRenderer& renderer, const Box& b) {
+  renderer.fillRectDither(b.x, b.y, b.width, b.height, Color::LightGray, GfxRenderer::DitherMode::PreserveInk);
+  renderer.drawRect(b.x, b.y, b.width, b.height, true);
+}
+
+xo::Reader::PanelBox XoReaderBook::panelBox() const {
+  xo::Reader::PanelBox box;
+  box.width = 480;
+  box.height = place_.maxHeight;
+  box.marginX = std::max<int16_t>(layout_.marginLeft, 20);
+  box.sizePt = layout_.sizePt > 12 ? layout_.sizePt - 2 : layout_.sizePt;
+  return box;
+}
+
+xo::Reader::NoteResult XoReaderBook::openNote(GfxRenderer& renderer, size_t index, const std::string& file,
+                                              const std::string& id) {
+  const uint32_t t0 = millis();
+  const IoStats io0 = gIo;
+  const xo::CpFamily::Stats fs0 = fonts_->stats();
+  std::string error;
+  auto result = xo::Reader::NoteResult::Failed;
+  withFrameBufferScratch(renderer, *reader_,
+                         [&] { result = reader_->openNote(index, file.c_str(), id.c_str(), panelBox(), &error); });
+  LOG_INF("XO", "[PANEL] note %s#%s: %u pages in %u ms %s", file.c_str(), id.c_str(),
+          static_cast<unsigned>(reader_->panelPages()), static_cast<unsigned>(millis() - t0), error.c_str());
+  logHeap("after note layout");
+  logIo("note", io0, fs0, fonts_->stats());
+  return result;
+}
+
+bool XoReaderBook::openText(GfxRenderer& renderer, const std::string& xhtml) {
+  const uint32_t t0 = millis();
+  const IoStats io0 = gIo;
+  const xo::CpFamily::Stats fs0 = fonts_->stats();
+  std::string error;
+  bool ok = false;
+  withFrameBufferScratch(renderer, *reader_, [&] { ok = reader_->openPanelText(xhtml, panelBox(), &error); });
+  LOG_INF("XO", "[PANEL] text %u B: %u pages in %u ms %s", static_cast<unsigned>(xhtml.size()),
+          static_cast<unsigned>(reader_->panelPages()), static_cast<unsigned>(millis() - t0), error.c_str());
+  logHeap("after text layout");
+  logIo("text", io0, fs0, fonts_->stats());
+  return ok;
+}
+
+bool XoReaderBook::drawPanel(GfxRenderer& renderer, size_t index, uint32_t page, uint32_t panelPage) {
+  if (renderer.getFrameBuffer() == nullptr) return false;
+  const uint32_t t0 = millis();
+  // First the panel page alone: new images decode in the lent frame buffer,
+  // and a text of one page tells its height.
+  bool opened = false;
+  withFrameBufferScratch(renderer, *reader_, [&] { opened = reader_->beginPanelPage(panelPage, 0); });
+  if (!opened) return false;
+  place_.height = reader_->panelPages() > 1 ? place_.maxHeight : reader_->panelBottom();
+  reader_->endPage();
+  const int edge = place_.edge(), width = renderer.getScreenWidth(), height = renderer.getScreenHeight();
+
+  const auto target = [&] {
+    return FrameTarget{renderer.getFrameBuffer(), 800, 480, 100, FrameFormat::X4Sharp, FrameRotation::Portrait};
+  };
+  opened = false;
+  withFrameBufferScratch(renderer, *reader_, [&] { opened = reader_->beginPage(index, page); });
+  if (!opened) return false;
+  renderer.clearScreen();
+  // An image is cut at the panel's edge, a text line is not.
+  reader_->hideLinesOutside(static_cast<int16_t>(place_.atTop ? edge : 0),
+                            static_cast<int16_t>(place_.atTop ? height : edge));
+  reader_->drawOpenPage(target());
+  reader_->endPage();
+  drawMark(renderer, mark_);
+
+  renderer.fillRect(0, place_.atTop ? 0 : edge, width, place_.atTop ? edge : height - edge, false);
+  renderer.fillRect(0, edge, width, 2, true);
+  if (reader_->panelPages() > 1) {
+    char text[24];
+    snprintf(text, sizeof(text), " %u/%u ", static_cast<unsigned>(panelPage + 1),
+             static_cast<unsigned>(reader_->panelPages()));
+    const int w = renderer.getTextWidth(SMALL_FONT_ID, text);
+    const int h = renderer.getLineHeight(SMALL_FONT_ID);
+    const int x = width - w - panelBox().marginX;
+    renderer.fillRect(x, edge - h / 2, w, h, false);
+    renderer.drawText(SMALL_FONT_ID, x, edge - h / 2, text);
+  }
+  if (!reader_->beginPanelPage(panelPage, place_.textTop())) return false;
+  const auto status = reader_->drawOpenPage(target());
+  reader_->endPage();
+  LOG_INF("XO", "[PANEL] page %u/%u drawn in %u ms (%s)", static_cast<unsigned>(panelPage + 1),
+          static_cast<unsigned>(reader_->panelPages()), static_cast<unsigned>(millis() - t0),
+          place_.atTop ? "top" : "bottom");
+  logHeap("after panel");
   return status == freeink::book::BookStatus::Ok;
 }
 

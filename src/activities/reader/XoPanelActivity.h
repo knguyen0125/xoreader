@@ -1,0 +1,87 @@
+#pragma once
+
+// XOReader: endnotes and word lookup over the current page. The page stays
+// on the screen; the note or the definition is laid out alone by the engine
+// and shown in a panel. Built only in env:xoreader.
+
+#if XO_ENGINE
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "XoReaderBook.h"
+#include "activities/Activity.h"
+#include "util/Dictionary.h"
+
+// The panel is at the bottom, or at the top when the link or the word is in
+// the bottom half of the page: the link or word stays visible, with its mark.
+//
+// Notes: the page's links are marked; one link opens at once. Previous and
+// Next select a link, Confirm opens it. In the panel, Previous and Next turn
+// its pages, Confirm goes to the note in the book, Back closes it. A link
+// that is no note goes to its place at once.
+// Words: Left and Right select a word, Up and Down a line, Confirm looks the
+// word up.
+// Result: cancelled, or a FootnoteResult with the place to go to.
+class XoPanelActivity final : public Activity {
+ public:
+  enum class Mode : uint8_t { Notes, Words };
+
+  XoPanelActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, Mode mode, size_t chapter, uint32_t page)
+      : Activity("XoPanel", renderer, mappedInput), mode_(mode), chapter_(chapter), page_(page) {}
+
+  void onEnter() override;
+  void loop() override;
+  void render(RenderLock&&) override;
+  bool acceptsRemoteInput() const override { return ready_; }
+
+ private:
+  enum class View : uint8_t { Select, Panel, Message };
+  using Box = XoReaderBook::Box;
+
+  size_t count() const { return mode_ == Mode::Notes ? links_.size() : words_.words.size(); }
+  Box boxOf(size_t index) const;
+  void moveLine(int direction);
+  void confirm();
+  void close();
+  void lookUp();
+  void showMessage(StrId message);
+  bool drawPage();
+  void drawMark();
+  void drawHints();
+  void renderSelect();
+  void renderPanel();
+
+  const Mode mode_;
+  const size_t chapter_;
+  const uint32_t page_;
+  std::vector<XoReaderBook::Link> links_;
+  XoReaderBook::PageWords words_;
+  size_t selected_ = 0;
+
+  View view_ = View::Select;
+  bool ready_ = false;
+  bool openLink_ = false;      // render: lay the selected note out first
+  bool openText_ = false;      // render: lay out definition_ first
+  bool jump_ = false;          // loop: leave, to the selected link's place
+  bool cancel_ = false;        // loop: leave
+  uint32_t panelPage_ = 0;
+  uint32_t panelPages_ = 0;
+  StrId message_ = StrId::STR_DICT_NOT_FOUND;
+  bool messageShown_ = false;
+  unsigned long messageTime_ = 0;
+
+  std::string definition_;     // clean XHTML
+  std::unique_ptr<Dictionary> dictionary_;
+  bool dictionaryOk_ = false;
+
+  // The pixels under the selection mark: a move redraws only two boxes.
+  static constexpr size_t kUnderCapacity = 4096;
+  std::unique_ptr<uint8_t[]> under_;
+  Box underBox_{};
+  bool underValid_ = false;
+};
+
+#endif  // XO_ENGINE

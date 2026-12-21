@@ -1,4 +1,5 @@
 #if XO_ENGINE
+#include "XoPanelActivity.h"
 #include "XoReaderBook.h"
 #endif
 #include "EpubReaderActivity.h"
@@ -398,7 +399,7 @@ void EpubReaderActivity::openReaderMenu() {
 
   startActivityForResult(std::make_unique<EpubReaderMenuActivity>(
                              renderer, mappedInput, epub->getTitle(), position.displayPage(), position.totalPages,
-                             bookProgressPercent, SETTINGS.orientation, !currentPageFootnotes.empty(),
+                             bookProgressPercent, SETTINGS.orientation, pageHasFootnotes(),
                              !cachedBookmarks.empty(), CLIPPINGS.hasClippings(), selectedMenuAction),
                          [this](const ActivityResult& result) {
                            const auto& menu = std::get<MenuResult>(result.data);
@@ -568,6 +569,15 @@ void EpubReaderActivity::idlePrewarmTick() {
 }
 
 void EpubReaderActivity::openDictionaryWordSelect() {
+#if XO_ENGINE
+  if (!section) return;
+  auto panel = makeUniqueNoThrow<XoPanelActivity>(renderer, mappedInput, XoPanelActivity::Mode::Words,
+                                                  static_cast<size_t>(currentSpineIndex),
+                                                  static_cast<uint32_t>(section->currentPage));
+  if (!panel) return;
+  startActivityForResult(std::move(panel), [this](const ActivityResult&) { requestUpdate(); });
+  return;
+#endif
   if (SETTINGS.dictionaryName[0] == '\0') {
     pendingLookupSelection = {};
     showDictionaryMessage = true;
@@ -731,7 +741,28 @@ void EpubReaderActivity::startClipSelection(const int initialX, const int initia
   });
 }
 
+bool EpubReaderActivity::pageHasFootnotes() const {
+#if XO_ENGINE
+  const XoReaderBook* book = XoReaderBook::current();
+  return book != nullptr && !book->pageLinks().empty();
+#else
+  return !currentPageFootnotes.empty();
+#endif
+}
+
 void EpubReaderActivity::openFootnoteSelect(const bool reopenMenuOnCancel) {
+#if XO_ENGINE
+  if (!section || !pageHasFootnotes()) return;
+  auto panel = makeUniqueNoThrow<XoPanelActivity>(renderer, mappedInput, XoPanelActivity::Mode::Notes,
+                                                  static_cast<size_t>(currentSpineIndex),
+                                                  static_cast<uint32_t>(section->currentPage));
+  if (!panel) return;
+  startActivityForResult(std::move(panel), [this](const ActivityResult& result) {
+    if (!result.isCancelled) navigateToHref(std::get<FootnoteResult>(result.data).href, true);
+    requestUpdate();
+  });
+  return;
+#endif
   if (!section || currentPageFootnotes.empty()) return;
   if (currentPageFootnotes.size() == 1) {
     navigateToHref(currentPageFootnotes[0].href, true);
@@ -3330,7 +3361,7 @@ void EpubReaderActivity::applyReaderTextSettings() {
 // two entries that have their own tool (chapters -> Contents, text -> Text).
 void EpubReaderActivity::buildMoreActions() {
   using MA = EpubReaderMenuActivity::MenuAction;
-  EpubReaderMenuActivity::buildMenuItems(moreItems, !currentPageFootnotes.empty(), !cachedBookmarks.empty(),
+  EpubReaderMenuActivity::buildMenuItems(moreItems, pageHasFootnotes(), !cachedBookmarks.empty(),
                                          CLIPPINGS.hasClippings());
   moreItems.erase(std::remove_if(moreItems.begin(), moreItems.end(),
                                  [](const auto& item) {
@@ -3759,6 +3790,11 @@ void EpubReaderActivity::renderBookXo(const int marginTop, const int marginRight
       pendingPageJump.reset();
     } else {
       section->currentPage = nextPageNumber < 0 ? 0 : nextPageNumber;
+      if (!pendingAnchor.empty()) {
+        const int32_t page = book->pageForAnchor(static_cast<size_t>(currentSpineIndex), pendingAnchor);
+        if (page >= 0) section->currentPage = static_cast<int>(page);
+        LOG_INF("XO", "anchor %s: page %d", pendingAnchor.c_str(), static_cast<int>(page));
+      }
     }
     pendingOffsetJump.reset();
     pendingAnchor.clear();

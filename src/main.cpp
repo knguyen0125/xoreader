@@ -1090,6 +1090,47 @@ void loop() {
         const bool accepted = mappedInputManager.injectRemoteClick(button);
         remoteActed |= accepted;
         logSerial.print(accepted ? "KEY_OK\n" : "KEY_ERR\n");
+#if XO_ENGINE
+      } else if (cmd.startsWith("LS ")) {
+        // CMD:LS path: the names and sizes in a folder.
+        const String path = cmd.substring(3);
+        HalFile dir = Storage.open(path.c_str());
+        if (dir && dir.isDirectory()) {
+          for (HalFile f = dir.openNextFile(); f; f = dir.openNextFile()) {
+            char name[96] = {};
+            f.getName(name, sizeof(name));
+            logSerial.printf("LS %s%s %u\n", name, f.isDirectory() ? "/" : "", static_cast<unsigned>(f.fileSize()));
+          }
+        }
+        logSerial.print("LS_END\n");
+      } else if (cmd.startsWith("TESTDICT ")) {
+        // CMD:TESTDICT name [hex]: starts (no hex) or adds to a file of the
+        // test dictionary. Writes only in /dictionaries/xo-test.
+        const int space = cmd.indexOf(' ', 9);
+        const String name = space < 0 ? cmd.substring(9) : cmd.substring(9, space);
+        const String hex = space < 0 ? String() : cmd.substring(space + 1);
+        bool ok = name.indexOf('/') < 0 && name.indexOf("..") < 0 && name.length() > 0 && hex.length() % 2 == 0;
+        if (ok) {
+          Storage.ensureDirectoryExists("/dictionaries");
+          Storage.ensureDirectoryExists("/dictionaries/xo-test");
+          const String path = "/dictionaries/xo-test/" + name;
+          HalFile f = Storage.open(path.c_str(), hex.isEmpty() ? (O_RDWR | O_CREAT | O_TRUNC) : (O_RDWR | O_APPEND));
+          ok = static_cast<bool>(f);
+          for (unsigned i = 0; ok && i + 1 < hex.length(); i += 2) {
+            const char two[3] = {hex[i], hex[i + 1], 0};
+            const uint8_t byte = static_cast<uint8_t>(strtoul(two, nullptr, 16));
+            ok = f.write(&byte, 1) == 1;
+          }
+          if (f) f.close();
+        }
+        logSerial.print(ok ? "TESTDICT_OK\n" : "TESTDICT_ERR\n");
+      } else if (cmd.startsWith("DICT")) {
+        // CMD:DICT [folder]: the dictionary to use until the restart (not saved).
+        String name = cmd.substring(4);
+        name.trim();
+        logSerial.printf("DICT was '%s'\n", SETTINGS.dictionaryName);
+        strlcpy(SETTINGS.dictionaryName, name.c_str(), sizeof(SETTINGS.dictionaryName));
+#endif
       } else if (cmd == "LIGHT" || cmd.startsWith("LIGHT ")) {
         // CMD:LIGHT percent: frontlight brightness, 0 = off. Not saved.
         long percent;
