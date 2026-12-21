@@ -16,6 +16,8 @@
 
 #include <functional>
 #include <memory>
+#include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -67,8 +69,28 @@ struct Options {
 // The user stylesheet text for `options` (empty for the baseline engine).
 std::string userStylesheetText(const Options& options);
 
+// A cache file name ("s0012-abcdef12.fibp" + "b") kept in the struct: a
+// std::string of this length goes to the heap (about 60 B per name with
+// the heap header; 65 chapters in Book N).
+struct CacheFileName {
+  char s[24] = {};
+  CacheFileName() = default;
+  CacheFileName(const char* v) { assign(v); }
+  CacheFileName(const std::string& v) { assign(v.c_str()); }
+  CacheFileName& operator=(const char* v) { assign(v); return *this; }
+  CacheFileName& operator=(const std::string& v) { assign(v.c_str()); return *this; }
+  const char* c_str() const { return s; }
+  bool operator==(const CacheFileName& o) const { return strcmp(s, o.s) == 0; }
+  bool operator!=(const CacheFileName& o) const { return !(*this == o); }
+  bool operator==(const std::string& o) const { return o == s; }
+  bool operator!=(const std::string& o) const { return o != s; }
+
+ private:
+  void assign(const char* v) { snprintf(s, sizeof(s), "%s", v != nullptr ? v : ""); }
+};
+
 struct ChapterInfo {
-  std::string href;
+  const char* href = "";  // in the book block: valid while the book is open
   bool laidOut = false;
   BookStatus status = BookStatus::Ok;
   uint32_t pages = 0;
@@ -76,8 +98,10 @@ struct ChapterInfo {
   double extractMs = 0;  // XOReader: unzip of the chapter and its images to the cache
   size_t layoutHighWater = 0;  // bytes of the layout arena used at peak
   size_t bufferHighWater = 0;  // XOReader: layout buffers in the work block (with layout scratch)
-  std::string cacheName;       // the cache file with the best pages (one of baseName, baseName + "b")
-  std::string baseName;
+  size_t xmlPoolPeak = 0;      // XOReader: XML parser memory in the work block's pool
+  size_t xmlHeapPeak = 0;      // XOReader: XML parser memory on the heap (when the pool was full)
+  CacheFileName cacheName;     // the cache file with the best pages (one of baseName, baseName + "b")
+  CacheFileName baseName;
   // XOReader: stepwise layout. True when only the first `pages` pages exist
   // (a suspended build); buildChapter() lays out the rest.
   bool partial = false;
@@ -173,7 +197,7 @@ class Reader {
   // True when layoutChapter(index) needs no layout: done, or a cache file exists.
   bool chapterReady(size_t index) {
     const ChapterInfo& c = chapters_[index];
-    return c.laidOut || store_->exists(c.baseName.c_str()) || store_->exists((c.baseName + "b").c_str());
+    return c.laidOut || store_->exists(c.baseName.c_str()) || store_->exists((std::string(c.baseName.c_str()) + "b").c_str());
   }
 
   // Calls `visit` for each page of the chapter, from the page cache.
@@ -248,6 +272,12 @@ class Reader {
 #endif
   bool fits(size_t bytes) const { return allocCheck_ == nullptr || allocCheck_(bytes); }
   uint8_t* layoutScratch_ = nullptr;
+  size_t xmlPoolSize_ = 0;
+  // Page index read from the file per lookup (no tables in the index block).
+  bool lazyIndex() const { return layoutScratch_ != nullptr; }
+  // Layout buffers in the work block: 26.5 KB on the X4 (4-byte pointers),
+  // about 29 KB on a 64-bit host.
+  static constexpr size_t kLayoutBufferReserve = (sizeof(void*) == 4 ? 28 : 34) * 1024;
   size_t layoutScratchSize_ = 0;
   void initLayoutArena();
   // The part of the work block for page data, images and the draw list

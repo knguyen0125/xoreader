@@ -70,6 +70,12 @@ void makeDirs(const std::string& dir) {
 int main(int argc, char** argv) {
   bool checkPlanes = false;
   int workKb = 0;  // --work KB: one block for layout and drawing, as on the X4
+  // --crosspoint: the engine set-up of the CrossPoint firmware: book open and
+  // layout in a lent block (the frame buffer there), a work block for
+  // drawing only, a book block sized to the book, a kept glyph store and
+  // the XML parser in the work block. Sizes for 8-byte pointers: lent 64 KB,
+  // work 48 KB (X4: 48 KB and 40 KB).
+  bool crosspoint = false;
   int x4LimitKb = 0;
   uint32_t planePages = 0;
   uint64_t planeDiff = 0;
@@ -91,6 +97,7 @@ int main(int argc, char** argv) {
     else if (arg == "--check-x4-planes") checkPlanes = true;
     else if (arg == "--x4-limit" && a + 1 < argc) x4LimitKb = atoi(argv[++a]);
     else if (arg == "--work" && a + 1 < argc) workKb = atoi(argv[++a]);
+    else if (arg == "--crosspoint") crosspoint = true;
     else if (arg == "--keep-glyphs" && a + 1 < argc) options.keptGlyphStore = static_cast<size_t>(atoi(argv[++a])) * 1024;
     else if (arg == "--left") options.justify = false;
     else if (arg == "--fonts" && a + 1 < argc) options.fontDir = argv[++a];
@@ -113,7 +120,22 @@ int main(int argc, char** argv) {
 
 
   xo::Reader reader;
-  if (workKb > 0) {
+  std::vector<uint8_t> lent;
+  if (crosspoint) {
+    xo::ArenaBudget b = reader.budget();
+    b.book = 0;
+    b.layout = 0;
+    b.render = 48 * 1024;
+    b.sheet = 32 * 1024;
+    b.index = 8 * 1024;
+    reader.setBudget(b);
+    // The lent block stays set: image decodes use it too (CrossPoint lends
+    // its frame buffer around page opens with images).
+    const char* lentKb = getenv("XO_LENT_KB");  // the X4 lends 48 KB
+    lent.assign(static_cast<size_t>(lentKb != nullptr ? atoi(lentKb) : 64) * 1024, 0);
+    reader.setLayoutScratch(lent.data(), lent.size());
+    options.keptGlyphStore = 26 * 1024;
+  } else if (workKb > 0) {
     // As on the X4: one work block for layout and drawing.
     xo::ArenaBudget b = reader.budget();
     b.layout = static_cast<size_t>(workKb) * 1024;
@@ -131,6 +153,7 @@ int main(int argc, char** argv) {
   uint32_t totalPages = 0, okChapters = 0, failedChapters = 0, written = 0;
   double totalMs = 0;
   size_t layoutPeak = 0;
+  size_t xmlPoolPeak = 0, xmlHeapPeak = 0, bufferPeak = 0;
   std::string chaptersJson;
   for (size_t c = 0; c < reader.chapterCount(); ++c) {
     if (getenv("XO_STEP_TEST") != nullptr) {
@@ -146,6 +169,9 @@ int main(int argc, char** argv) {
     totalPages += info.pages;
     totalMs += info.layoutMs;
     if (info.layoutHighWater > layoutPeak) layoutPeak = info.layoutHighWater;
+    if (info.xmlPoolPeak > xmlPoolPeak) xmlPoolPeak = info.xmlPoolPeak;
+    if (info.xmlHeapPeak > xmlHeapPeak) xmlHeapPeak = info.xmlHeapPeak;
+    if (info.bufferHighWater > bufferPeak) bufferPeak = info.bufferHighWater;
     char row[512];
     snprintf(row, sizeof(row),
              "%s\n    {\"index\": %zu, \"href\": \"%s\", \"status\": \"%s\", \"pages\": %u, "
@@ -227,7 +253,12 @@ int main(int argc, char** argv) {
   printf("%s: %zu chapters (%u ok, %u failed), %u pages, layout %.0f ms, %u PNG -> %s\n", baseName(bookPath).c_str(),
          reader.chapterCount(), okChapters, failedChapters, totalPages, totalMs, written, bookDir.c_str());
 #if XO_ENGINE
-  printf("  expat heap peak %zu B\n", freeink::book::XmlSax::heapPeak());
+  if (crosspoint) {
+    printf("  crosspoint: layout peak %zu B (lent), layout buffers %zu B, XML pool %zu B, XML heap %zu B\n", layoutPeak,
+           bufferPeak, xmlPoolPeak, xmlHeapPeak);
+  } else {
+    printf("  expat heap peak %zu B\n", freeink::book::XmlSax::heapPeak());
+  }
   // X4 estimate: what the device needs while it reads this book (the
   // display buffer and the system are not included).
   size_t x4Total = 0;

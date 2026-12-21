@@ -46,6 +46,11 @@ class XmlSax {
   static size_t heapNow();
   static size_t heapPeak();
   static void resetHeapPeak();
+  // XOReader: memory for the parser's allocations (a bump pool; a parser's
+  // blocks are freed when it ends). When the pool is full, the heap is used.
+  // nullptr: heap only. heapNow()/heapPeak() count the heap part only.
+  static void setPool(void* mem, size_t size);
+  static size_t poolPeak();
   // Streams one ZIP entry through the handler. Inflate and parse buffers are
   // taken from `scratch` and released before returning. With
   // `filterHtmlEntities` the bytes pass through EntityFilter first — use for

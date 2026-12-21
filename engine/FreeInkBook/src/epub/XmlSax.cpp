@@ -12,16 +12,66 @@
 namespace freeink {
 namespace book {
 
+#include <cstring>
+
+#include <cstdint>
+
+#include <cstddef>
+
 namespace {
 
 // XOReader: expat allocates from the heap, outside the arenas. Count it, so
 // the X4 budget includes it (xmlHeapPeak()).
 size_t gXmlHeapNow = 0;
 size_t gXmlHeapPeak = 0;
+// Each block has a 2-word header: [0] = size, [1] = kPoolTag for a pool
+// block (else 0). The pool is a bump allocator: a free of the last block
+// gives its memory back, and the pool is empty again when no block lives.
+constexpr size_t kPoolTag = 0x504F4F4Cu;
+uint8_t* gPool = nullptr;
+size_t gPoolSize = 0;
+size_t gPoolUsed = 0;
+size_t gPoolLast = SIZE_MAX;  // offset of the last block's header
+size_t gPoolLive = 0;
+size_t gPoolPeak = 0;
+constexpr size_t kHeader = sizeof(size_t) * 2;
+constexpr size_t kAlign = alignof(max_align_t) > kHeader ? alignof(max_align_t) : kHeader;
+
+size_t* poolAlloc(size_t size) {
+  if (gPool == nullptr) return nullptr;
+  const size_t need = (kHeader + size + kAlign - 1) / kAlign * kAlign;
+  if (gPoolUsed + need > gPoolSize) return nullptr;
+  size_t* p = reinterpret_cast<size_t*>(gPool + gPoolUsed);
+  gPoolLast = gPoolUsed;
+  gPoolUsed += need;
+  if (gPoolUsed > gPoolPeak) gPoolPeak = gPoolUsed;
+  ++gPoolLive;
+  p[0] = size;
+  p[1] = kPoolTag;
+  return p;
+}
+bool inPool(const size_t* p) {
+  return gPool != nullptr && reinterpret_cast<const uint8_t*>(p) >= gPool &&
+         reinterpret_cast<const uint8_t*>(p) < gPool + gPoolSize && p[1] == kPoolTag;
+}
+void poolFree(size_t* p) {
+  const size_t off = static_cast<size_t>(reinterpret_cast<uint8_t*>(p) - gPool);
+  if (off == gPoolLast) {
+    gPoolUsed = off;
+    gPoolLast = SIZE_MAX;
+  }
+  if (--gPoolLive == 0) {
+    gPoolUsed = 0;
+    gPoolLast = SIZE_MAX;
+  }
+}
+
 void* countingMalloc(size_t size) {
-  size_t* p = static_cast<size_t*>(malloc(size + sizeof(size_t) * 2));
+  if (size_t* q = poolAlloc(size)) return q + 2;
+  size_t* p = static_cast<size_t*>(malloc(size + kHeader));
   if (p == nullptr) return nullptr;
   p[0] = size;
+  p[1] = 0;
   gXmlHeapNow += size;
   if (gXmlHeapNow > gXmlHeapPeak) gXmlHeapPeak = gXmlHeapNow;
   return p + 2;
@@ -29,6 +79,10 @@ void* countingMalloc(size_t size) {
 void countingFree(void* ptr) {
   if (ptr == nullptr) return;
   size_t* p = static_cast<size_t*>(ptr) - 2;
+  if (inPool(p)) {
+    poolFree(p);
+    return;
+  }
   gXmlHeapNow -= p[0];
   free(p);
 }
@@ -36,7 +90,22 @@ void* countingRealloc(void* ptr, size_t size) {
   if (ptr == nullptr) return countingMalloc(size);
   size_t* p = static_cast<size_t*>(ptr) - 2;
   const size_t old = p[0];
-  size_t* q = static_cast<size_t*>(realloc(p, size + sizeof(size_t) * 2));
+  if (inPool(p)) {
+    const size_t off = static_cast<size_t>(reinterpret_cast<uint8_t*>(p) - gPool);
+    const size_t need = (kHeader + size + kAlign - 1) / kAlign * kAlign;
+    if (off == gPoolLast && off + need <= gPoolSize) {  // the last block grows in place
+      gPoolUsed = off + need;
+      if (gPoolUsed > gPoolPeak) gPoolPeak = gPoolUsed;
+      p[0] = size;
+      return ptr;
+    }
+    void* q = countingMalloc(size);
+    if (q == nullptr) return nullptr;
+    memcpy(q, ptr, old < size ? old : size);
+    countingFree(ptr);
+    return q;
+  }
+  size_t* q = static_cast<size_t*>(realloc(p, size + kHeader));
   if (q == nullptr) return nullptr;
   q[0] = size;
   gXmlHeapNow = gXmlHeapNow - old + size;
@@ -61,6 +130,16 @@ void XMLCALL characterData(void* userData, const XML_Char* text, int len) {
 
 }  // namespace
 
+void XmlSax::setPool(void* mem, size_t size) {
+  // Only between parsers: blocks still in the old pool would be lost.
+  gPool = static_cast<uint8_t*>(mem);
+  gPoolSize = mem != nullptr ? size : 0;
+  gPoolUsed = 0;
+  gPoolLast = SIZE_MAX;
+  gPoolLive = 0;
+  gPoolPeak = 0;
+}
+size_t XmlSax::poolPeak() { return gPoolPeak; }
 size_t XmlSax::heapNow() { return gXmlHeapNow; }
 size_t XmlSax::heapPeak() { return gXmlHeapPeak; }
 void XmlSax::resetHeapPeak() { gXmlHeapPeak = gXmlHeapNow; }

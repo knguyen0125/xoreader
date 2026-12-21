@@ -391,8 +391,11 @@ BookStatus PageCacheWriter::readPage(uint32_t pageIndex, Arena& scratch, Page* o
 
 // --- reader ------------------------------------------------------------------
 
-BookStatus PageCacheReader::open(CacheStorage& storage, const char* name, uint32_t expectedHash, Arena& arena) {
+BookStatus PageCacheReader::open(CacheStorage& storage, const char* name, uint32_t expectedHash, Arena& arena,
+                                 bool lazy) {
   storage_ = &storage;
+  lazy_ = false;
+  offsets_ = charStarts_ = anchorHashes_ = anchorChars_ = nullptr;
   // Own a copy: readPage() runs long after open(), and a borrowed stack
   // buffer dangling here reads the wrong file (structurally-valid index,
   // garbage blobs → Stale on every page).
@@ -444,6 +447,13 @@ BookStatus PageCacheReader::open(CacheStorage& storage, const char* name, uint32
     return BookStatus::Stale;
   }
 
+  if (lazy) {
+    lazy_ = true;
+    anchorOffset_ = anchorOffset;
+    anchorCount_ = anchorCount;
+    pageCount_ = pageCount;
+    return BookStatus::Ok;
+  }
   offsets_ = arena.allocArray<uint32_t>(pageCount);
   charStarts_ = arena.allocArray<uint32_t>(pageCount);
   if ((offsets_ == nullptr || charStarts_ == nullptr) && pageCount != 0) {
@@ -475,7 +485,36 @@ BookStatus PageCacheReader::open(CacheStorage& storage, const char* name, uint32
   return BookStatus::Ok;
 }
 
+bool PageCacheReader::record(uint32_t i, uint32_t* offset, uint32_t* charStart) const {
+  if (!lazy_) {
+    *offset = offsets_[i];
+    *charStart = charStarts_[i];
+    return true;
+  }
+  uint8_t rec[8];
+  if (!readFully(*storage_, name_, indexOffset_ + i * 8, rec, sizeof(rec))) return false;
+  *offset = getU32(rec);
+  *charStart = getU32(rec + 4);
+  return true;
+}
+
+uint32_t PageCacheReader::charStart(uint32_t pageIndex) const {
+  uint32_t offset = 0, start = 0;
+  return pageIndex < pageCount_ && record(pageIndex, &offset, &start) ? start : 0;
+}
+
 bool PageCacheReader::charForAnchor(uint32_t idHash, uint32_t* charOut) const {
+  if (lazy_) {
+    for (uint32_t a = 0; a < anchorCount_; ++a) {
+      uint8_t rec[8];
+      if (!readFully(*storage_, name_, anchorOffset_ + a * 8, rec, sizeof(rec))) return false;
+      if (getU32(rec) == idHash) {
+        *charOut = getU32(rec + 4);
+        return true;
+      }
+    }
+    return false;
+  }
   for (uint32_t a = 0; a < anchorCount_; ++a) {
     if (anchorHashes_[a] == idHash) {
       *charOut = anchorChars_[a];
@@ -492,7 +531,7 @@ uint32_t PageCacheReader::pageForChar(uint32_t charOffset) const {
   uint32_t hi = pageCount_ - 1;
   while (lo < hi) {
     const uint32_t mid = lo + (hi - lo + 1) / 2;
-    if (charStarts_[mid] <= charOffset) {
+    if (charStart(mid) <= charOffset) {
       lo = mid;
     } else {
       hi = mid - 1;
@@ -503,8 +542,9 @@ uint32_t PageCacheReader::pageForChar(uint32_t charOffset) const {
 
 BookStatus PageCacheReader::readPage(uint32_t pageIndex, Arena& scratch, Page* out) {
   if (pageIndex >= pageCount_) return BookStatus::NotFound;
-  const uint32_t blobOffset = offsets_[pageIndex];
-  const uint32_t blobEnd = pageIndex + 1 < pageCount_ ? offsets_[pageIndex + 1] : indexOffset_;
+  uint32_t blobOffset = 0, blobEnd = indexOffset_, start = 0;
+  if (!record(pageIndex, &blobOffset, &start)) return BookStatus::IoError;
+  if (pageIndex + 1 < pageCount_ && !record(pageIndex + 1, &blobEnd, &start)) return BookStatus::IoError;
   if (blobEnd <= blobOffset || blobEnd - blobOffset > kMaxBlobSize) return BookStatus::Stale;
   const uint32_t blobLen = blobEnd - blobOffset;
 

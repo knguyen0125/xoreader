@@ -133,7 +133,11 @@ class PageCacheReader {
  public:
   // Index data (8 bytes per page) and a copy of `name` are read into `arena`
   // and stay valid until that arena resets.
-  BookStatus open(CacheStorage& storage, const char* name, uint32_t expectedHash, Arena& arena);
+  // XOReader: lazy = true keeps no tables in `arena` (only the name): each
+  // lookup reads its index records from the file. For long chapters in
+  // little memory (CrossPoint on the X4: 4 KB index block).
+  BookStatus open(CacheStorage& storage, const char* name, uint32_t expectedHash, Arena& arena,
+                  bool lazy = false);
 
   // True when the file is a suspended partial build (see
   // PageCacheWriter::suspend): pageCount() is a watermark, not the chapter
@@ -147,9 +151,7 @@ class PageCacheReader {
   uint32_t buildBytesTotal() const { return buildBytesTotal_; }
 
   uint32_t pageCount() const { return pageCount_; }
-  uint32_t charStart(uint32_t pageIndex) const {
-    return pageIndex < pageCount_ ? charStarts_[pageIndex] : 0;
-  }
+  uint32_t charStart(uint32_t pageIndex) const;
 
   // The page containing `charOffset` — the position-restore primitive.
   uint32_t pageForChar(uint32_t charOffset) const;
@@ -178,6 +180,10 @@ class PageCacheReader {
   uint32_t totalChars_ = 0;
   uint32_t pageCount_ = 0;
   uint32_t indexOffset_ = 0;
+  bool lazy_ = false;
+  uint32_t anchorOffset_ = 0;
+  // Index record i (blob offset, char start), from the table or the file.
+  bool record(uint32_t i, uint32_t* offset, uint32_t* charStart) const;
   uint32_t buildBytesConsumed_ = 0;
   uint32_t buildBytesTotal_ = 0;
   bool isPartial_ = false;
