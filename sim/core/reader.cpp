@@ -439,7 +439,15 @@ bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& op
   for (const auto& face : faces_) fontPrint = fnv1a(face->data.data(), 4096, fontPrint ^ face->data.size());
   generation_ = layoutGenerationHash(params_, fontPrint);
 
-  chapters_.clear();
+  // One allocation at the final size: growing the list copies it into a
+  // block 1.5-2 times larger (Book N: 65 chapters, about 230 B each with
+  // their strings on the X4).
+  std::vector<ChapterInfo>().swap(chapters_);
+  if (!fits(book_.spineCount() * sizeof(ChapterInfo))) {
+    *error = "not enough memory for the chapter list (" + std::to_string(book_.spineCount()) + " chapters)";
+    return false;
+  }
+  chapters_.reserve(book_.spineCount());
   for (size_t s = 0; s < book_.spineCount(); ++s) {
     ChapterInfo info;
     info.href = book_.spineItem(s)->href;
