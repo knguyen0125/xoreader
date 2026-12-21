@@ -85,7 +85,7 @@ struct Image {
 };
 
 struct ArenaBudget {
-  size_t book = 256 * 1024;     // container, OPF, TOC: retained while the book is open
+  size_t book = 256 * 1024;     // container, OPF, TOC: retained while the book is open; 0 = sized to the book (needs setLayoutScratch)
   size_t layout = 192 * 1024;   // one chapter layout
   size_t render = 128 * 1024;   // one page read + images; shares the layout block (the larger size wins)
   size_t sheet = 128 * 1024;    // book stylesheet (XOReader rules and compound selectors)

@@ -225,14 +225,33 @@ bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& op
     *error = "the work block does not fit";
     return false;
   }
-  bookBuf_.assign(budget_.book, 0);
+  // budget_.book == 0 with layout scratch: size the book block to the
+  // book. Open it once into the work block (idle while a book opens) to
+  // measure, then again into a block of that size. Most books need 4-10 KB
+  // of the usual 32 KB. The stylesheet then gets its own block of its size.
+  size_t bookSize = budget_.book;
+  initLayoutArena();
+  if (bookSize == 0) {
+    if (layoutScratch_ == nullptr) {
+      bookSize = 32 * 1024;
+    } else {
+      bookArena_.init(layoutBuf_.data(), layoutBuf_.size());
+      const BookStatus probe = book_.open(*src_, bookArena_, layoutArena_);
+      layoutArena_.reset();
+      if (probe != BookStatus::Ok) {
+        *error = std::string("book open: ") + bookStatusName(probe);
+        return false;
+      }
+      bookSize = bookArena_.mark() + 512;  // alignment may differ in the new block
+    }
+  }
+  bookBuf_.assign(bookSize, 0);
   indexBuf_.assign(budget_.index, 0);
   bookArena_.init(bookBuf_.data(), bookBuf_.size());
-  initLayoutArena();
   renderArena_.init(layoutBuf_.data(), layoutBuf_.size());
   indexArena_.init(indexBuf_.data(), indexBuf_.size());
 
-  if (bookBuf_.size() != budget_.book || layoutBuf_.empty() ||
+  if (bookBuf_.size() != bookSize || layoutBuf_.empty() ||
       indexBuf_.size() != budget_.index) {
     *error = "cannot allocate the memory blocks";
     return false;
