@@ -19,14 +19,14 @@ namespace {
 
 void printDecl(const CssDecl& d) {
   printf("{%u, %d, %d, %d, static_cast<TextAlign>(%u), %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, "
-         "{%d, %d, %d, %d}, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d}",
+         "{%d, %d, %d, %d}, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d}",
          d.sizePct, d.sizeRootRelative, d.weightBold, d.styleItalic, static_cast<unsigned>(d.align), d.textIndentSet,
          d.textIndentPct, d.marginLeftPct, d.marginTopPct, d.marginBottomPct, d.paddingLeftPct, d.marginRightPct,
          d.paddingRightPct, d.marginLeftAuto, d.marginRightAuto, d.maxWidthPct, d.marginTopWidthPct,
          d.paddingBottomPct, d.paddingTopPct, d.border[0], d.border[1], d.border[2], d.border[3], d.listStyle,
          d.displayNone, d.displayBlock, d.underline, d.vertAlign, d.smallCaps, d.textTransform, d.oldstyleNums,
          d.positionAbsolute, d.offscreen, d.widthPct, d.visibility, d.letterSpacingPct, d.textIndentWidth,
-         d.marginLeftNegPct, d.lineHeightPct);
+         d.marginLeftNegPct, d.lineHeightPct, d.floatLeft);
 }
 
 }  // namespace

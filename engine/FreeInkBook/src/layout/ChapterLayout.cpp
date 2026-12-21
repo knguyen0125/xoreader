@@ -1295,6 +1295,12 @@ class LayoutEngine : public XmlHandler {
     uint16_t spaceBeforePct;
     uint16_t spaceAfterPct;
     uint16_t lineHeightPct = 0;  // XOReader: CSS line-height of the paragraph; 0 = normal
+    // XOReader: drop cap (::first-letter with float: left).
+    uint16_t dropCapPct = 0;   // its font size in % of the paragraph size; 0 = none
+    uint32_t dropCapCp = 0;    // the letter, taken out of the paragraph text
+    int16_t dropCapW = 0;      // the indent of the lines beside it
+    uint8_t dropCapLines = 0;  // how many lines sit beside it
+    uint16_t dropCapPx = 0;
   };
 
   // --- style stack ----------------------------------------------------------
@@ -1474,6 +1480,14 @@ class LayoutEngine : public XmlHandler {
     (void)local;
     para_.textIndentPct = state.textIndentPct;
     para_.lineHeightPct = state.lineHeightPct;
+    // XOReader: a ::first-letter rule with float: left and a larger size
+    // makes a drop cap.
+    para_.dropCapPct = 0;
+    para_.dropCapCp = 0;
+    {
+      const CssDecl fl = cssCascadeFirstLetter();
+      if (fl.floatLeft == 1 && fl.sizePct > 100) para_.dropCapPct = fl.sizePct;
+    }
     para_.spaceBeforePct = decl.marginTopPct >= 0 ? static_cast<uint16_t>(decl.marginTopPct) : 0;
     if (decl.marginTopWidthPct > 0) {  // XOReader: % of the text width
       const int32_t px = (params_.pageWidth - params_.marginLeft - params_.marginRight) * decl.marginTopWidthPct / 100;
@@ -1498,6 +1512,8 @@ class LayoutEngine : public XmlHandler {
     para_.hangPx = 0;
     para_.textIndentPct = 0;
     para_.lineHeightPct = state.lineHeightPct;
+    para_.dropCapPct = 0;
+    para_.dropCapCp = 0;
     para_.spaceBeforePct = 0;
     para_.spaceAfterPct = 0;
     resetParagraphLinks();
@@ -1843,7 +1859,9 @@ class LayoutEngine : public XmlHandler {
     uint32_t wordStart = 0;
 
     while (i < parLen_ && lineCount_ + 1 < kMaxLinesPerPar) {
-      const int32_t maxWidth = baseMaxWidth - (lineCount_ == 0 && !continued_ ? textIndentPx : 0);
+      const int32_t maxWidth =
+          baseMaxWidth - (para_.dropCapCp != 0 ? (lineCount_ < para_.dropCapLines ? para_.dropCapW : 0)
+                                               : (lineCount_ == 0 && !continued_ ? textIndentPx : 0));
       const uint32_t charStart = i;
       const Span& shapeSpan = spanAt(charStart);
       const uint32_t cp = decodeShaped(parLen_, i, shapeSpan);
@@ -1958,7 +1976,35 @@ class LayoutEngine : public XmlHandler {
     carryBeforePx_ = 0;
     para_.spaceBeforePct = 0;  // used; a following latch must not carry it again
 
+    // XOReader: a drop cap takes the paragraph's first letter out of the
+    // text (the spans after it move back with it).
+    if (para_.dropCapPct != 0 && para_.dropCapCp == 0 && !continued_ && parLen_ > 0 && spanCount_ > 0) {
+      uint32_t at = 0;
+      const uint32_t cp = decodeUtf8(parText_, parLen_, at);
+      if (cp != '\n' && at < parLen_) {
+        para_.dropCapCp = cp;
+        memmove(parText_, parText_ + at, parLen_ - at);
+        memmove(levels_, levels_ + at, parLen_ - at);
+        parLen_ -= at;
+        for (uint16_t k = 1; k < spanCount_; ++k) {
+          spans_[k].start = static_cast<uint16_t>(spans_[k].start > at ? spans_[k].start - at : 0);
+        }
+      }
+    }
+    // XOReader: drop cap metrics: the letter at its CSS size (the font file
+    // closest to it), its width plus a quarter em is the indent of the lines
+    // beside it, and as many lines as its height covers (at least 2).
+    if (para_.dropCapCp != 0) {
+      const uint32_t capPx = static_cast<uint32_t>(sizePx) * para_.dropCapPct / 100;
+      para_.dropCapPx = static_cast<uint16_t>(capPx > 255 ? 255 : capPx);
+      para_.dropCapW = static_cast<int16_t>(params_.font->advance(para_.dropCapCp, para_.dropCapPx, para_.baseFlags) +
+                                            sizePx / 4);
+      const int32_t asc = params_.font->ascent(para_.dropCapPx);
+      int32_t lines = (asc + lineHeight / 2) / lineHeight;
+      para_.dropCapLines = static_cast<uint8_t>(lines < 2 ? 2 : (lines > 6 ? 6 : lines));
+    }
     measureParagraphLines();
+    dropCapBottomY_ = -1;
 
     uint32_t idx = 0;
     while (idx < lineCount_ && !failed_ && !stopParse) {
@@ -1986,10 +2032,15 @@ class LayoutEngine : public XmlHandler {
       }
 
       for (uint32_t l = 0; l < take && !failed_ && !stopParse; ++l) {
+        placeIdx_ = idx + l;
         placeLine(lines_[idx + l], sizePx, lineHeight, idx + l == 0);
       }
       idx += take;
       if (idx < lineCount_ && !stopParse) emitPage();
+    }
+    // XOReader: the next block starts below a drop cap taller than the paragraph.
+    if (dropCapBottomY_ >= 0 && dropCapPage_ == pageCount_ && pageY_ < dropCapBottomY_) {
+      pageY_ = static_cast<int16_t>(dropCapBottomY_);
     }
 
     // XOReader: the bottom margin is carried, so it collapses with the next
@@ -2034,10 +2085,12 @@ class LayoutEngine : public XmlHandler {
     const int32_t baseMaxWidth =
         params_.pageWidth - params_.marginLeft - params_.marginRight - para_.indentPx - para_.rightIndentPx;
     const int32_t textIndentPx =
-        !firstLine || continued_ ? 0
+        para_.dropCapCp != 0     ? (placeIdx_ < para_.dropCapLines ? para_.dropCapW : 0)  // XOReader: beside the cap
+        : !firstLine || continued_ ? 0
         : para_.hangPx > 0       ? -para_.hangPx
                                  : static_cast<int32_t>(sizePx) * para_.textIndentPct / 100;
     const int32_t maxWidth = baseMaxWidth - textIndentPx;
+    if (para_.dropCapCp != 0 && placeIdx_ == 0) placeDropCap(sizePx, lineHeight);
     const int32_t leftover = maxWidth - rec.naturalWidth;
 
     // Korean justifies at its word spaces; Hangul inter-syllable gaps only
@@ -2950,6 +3003,39 @@ class LayoutEngine : public XmlHandler {
     hist[0] = cssPath_[d];
     cssSibCount_[d] = n;
     if (cssChildCount_[d] < 255) ++cssChildCount_[d];
+  }
+
+  // XOReader: the drop cap's run, beside the first lines: its baseline on
+  // the baseline of the last line beside it.
+  void placeDropCap(uint16_t sizePx, int16_t lineHeight) {
+    char* text = static_cast<char*>(pageArena_.alloc(4, 1));
+    if (text == nullptr || runCount_ >= kMaxRunsPerPage) return;
+    const uint32_t len = encodeUtf8(para_.dropCapCp, text);
+    runs_[runCount_++] = {text,
+                          static_cast<uint16_t>(len),
+                          static_cast<int16_t>(params_.marginLeft + para_.indentPx),
+                          static_cast<int16_t>(pageY_ + baselineOffset(sizePx) + (para_.dropCapLines - 1) * lineHeight),
+                          para_.dropCapPx,
+                          static_cast<uint8_t>(para_.baseFlags & ~(kStyleSmallCaps | kStyleAllSmallCaps)),
+                          0};
+    dropCapBottomY_ = pageY_ + para_.dropCapLines * lineHeight;
+    dropCapPage_ = pageCount_;
+  }
+  int32_t dropCapBottomY_ = -1;
+  uint32_t dropCapPage_ = 0;
+  uint32_t placeIdx_ = 0;  // XOReader: index of the line being placed in its paragraph
+
+  CssDecl cssCascadeFirstLetter() {
+    CssContext ctx;
+    ctx.path = cssPath_;
+    ctx.depth = cssDepth_;
+    ctx.siblings = cssSibs_;
+    ctx.siblingCount = cssSibCount_;
+    ctx.hasArgs = hasArgs_;
+    ctx.hasCount = hasArgCount_;
+    const CssStylesheet* sheets[4] = {&uaSheet_, params_.userStylesheet, params_.stylesheet,
+                                      chapterSheet_.ruleCount > 0 ? &chapterSheet_ : nullptr};
+    return cascadeFor(sheets, 4, ctx, nullptr, /*firstLetter=*/true);
   }
 
   CssDecl cssCascade(const CssDecl* inlineDecl) {

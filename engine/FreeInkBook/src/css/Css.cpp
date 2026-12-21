@@ -254,6 +254,10 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
       }
       if (any && i == valueLen) decl->lineHeightPct = clampPct(whole * 100 + frac * 100 / div, 0, 1000);
     }
+  } else if (propIs("float")) {
+    // XOReader: only float: left is used (drop caps).
+    if (valueIs("left")) decl->floatLeft = 1;
+    else if (valueIs("none") || valueIs("right")) decl->floatLeft = 0;
   } else if (propIs("letter-spacing")) {
     // XOReader: extra space after each character, in % of em.
     if (valueIs("normal")) decl->letterSpacingPct = 0;
@@ -513,7 +517,18 @@ bool parseCompound(const char*& p, const char* end, CssCompound* c, uint32_t* sp
       ++p;
       *specificity += 1u << 8;
     } else if (ch == ':') {
-      if (p + 1 < end && p[1] == ':') return false;  // pseudo-elements
+      if (p + 1 < end && p[1] == ':') {
+        // XOReader: ::first-letter (only this pseudo-element; at the end).
+        const char* s = p + 2;
+        const char* q = s;
+        while (q < end && isNameChar(*q)) ++q;
+        if (static_cast<uint32_t>(q - s) != 12 || strncmp(s, "first-letter", 12) != 0) return false;
+        p = q;
+        c->firstChild |= 2;
+        *specificity += 1;
+        any = true;
+        continue;
+      }
       ++p;
       const char* s = p;
       while (p < end && isNameChar(*p)) ++p;
@@ -574,7 +589,7 @@ bool substringMatches(const CssCompound& c, const char* head, uint8_t len) {
 bool compoundMatches(const CssCompound& c, const CssElement& e) {
   if (c.tag != 0 && c.tag != e.tag) return false;
   if (c.id != 0 && c.id != e.id) return false;
-  if (c.firstChild && !e.firstChild) return false;
+  if ((c.firstChild & 1) && !e.firstChild) return false;
   for (uint8_t k = 0; k < 3 && c.classes[k] != 0; ++k) {
     bool found = false;
     for (uint8_t j = 0; j < e.classCount; ++j) {
@@ -747,6 +762,7 @@ void CssDecl::applyOver(const CssDecl& over) {
   if (over.textIndentWidth >= 0) textIndentWidth = over.textIndentWidth;
   if (over.marginLeftNegPct >= 0) marginLeftNegPct = over.marginLeftNegPct;
   if (over.lineHeightPct >= 0) lineHeightPct = over.lineHeightPct;
+  if (over.floatLeft >= 0) floatLeft = over.floatLeft;
   if (over.displayBlock >= 0) displayBlock = over.displayBlock;
   if (over.underline >= 0) underline = over.underline;
   if (over.vertAlign >= 0) vertAlign = over.vertAlign;
@@ -994,7 +1010,8 @@ CssDecl parseInlineStyle(const char* text) {
 }
 
 CssDecl cascadeFor(const CssStylesheet* const* sheets, uint8_t sheetCount, const CssContext& ctx,
-                   const CssDecl* inlineDecl) {
+                   const CssDecl* inlineDecl,
+                   bool firstLetter) {
   struct Match {
     uint8_t level;  // 0-2 normal by origin, 3-5 important (book, user, built-in)
     uint32_t specificity;
@@ -1017,6 +1034,8 @@ CssDecl cascadeFor(const CssStylesheet* const* sheets, uint8_t sheetCount, const
       const CssCompound* comps = sheet->compounds + rule.firstCompound;
       // Cheap reject on the subject's tag before the full match.
       if (comps[0].tag != 0 && comps[0].tag != el.tag) continue;
+      // XOReader: ::first-letter rules apply only to the first-letter cascade.
+      if (((comps[0].firstChild & 2) != 0) != firstLetter) continue;
       if (!matchFrom(comps, rule.compoundCount, 0, ctx, subject, -1)) continue;
       const uint32_t order = static_cast<uint32_t>(s) << 16 | rule.order;
       if (count < kMaxMatches) matches[count++] = {origin, rule.specificity, order, &rule.decl};

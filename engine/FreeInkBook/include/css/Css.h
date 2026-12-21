@@ -81,6 +81,7 @@ struct CssDecl {
   int8_t textIndentWidth = -1;    // XOReader: 1 = textIndentPct is % of the text width (CSS %), 0 = % of em
   int16_t marginLeftNegPct = -1;  // XOReader: -1 unset; a negative margin-left, its size in % of em
   int16_t lineHeightPct = -1;     // XOReader: -1 unset, 0 normal, else % of the font size (inherited)
+  int8_t floatLeft = -1;          // XOReader: -1 unset, 1 float: left, 0 none or right
   // Add new fields HERE, at the end: BuiltInSheet.inc lists the fields by
   // position (tools/gen_builtin_sheet.cpp printDecl). Add the field to
   // printDecl too, then run scripts/gen-builtin-sheet.sh. A field added in
@@ -110,7 +111,7 @@ struct CssCompound {
   uint32_t attrName;     // 0 = no attribute test
   uint32_t attrValue;
   CssAttrOp attrOp;
-  uint8_t firstChild;    // :first-child
+  uint8_t firstChild;    // bit 0: :first-child; bit 1 (XOReader): ::first-letter on the subject
   CssCombinator combinator;
   uint8_t pad;
 };
@@ -232,7 +233,8 @@ uint32_t cssHashLower(const char* s, uint32_t len);
 // Resolves the cascade for the subject element of `ctx` over `sheets`
 // (any order; origins come from each sheet), then the inline declaration.
 CssDecl cascadeFor(const CssStylesheet* const* sheets, uint8_t sheetCount, const CssContext& ctx,
-                   const CssDecl* inlineDecl);
+                   const CssDecl* inlineDecl,
+                   bool firstLetter = false);
 
 // The built-in (user agent) stylesheet text.
 const char* builtInStylesheet();
