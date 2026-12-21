@@ -144,7 +144,29 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout) {
   reader_.reset(new (std::nothrow) xo::Reader());
   if (!files_ || !fonts_ || !reader_) return false;
 
-  // Fonts first: they are small and long-lived.
+  // The work block first, while the heap's large free piece is whole
+  // (XOReader CLAUDE.md pitfall 3); then the fonts. Sizes for CrossPoint,
+  // which leaves about 149 KB free when a book opens (XOReader spike: 200 KB).
+  xo::ArenaBudget budget;
+  budget.book = 24 * 1024;
+  budget.layout = 64 * 1024;
+  budget.render = 0;
+  budget.sheet = 32 * 1024;  // a cap: the sheet goes into the book block when it fits
+  budget.index = 4 * 1024;
+  budget.glyph = 0;
+  reader_->setBudget(budget);
+  // The engine needs the work block in one piece, the book and index blocks,
+  // about 22 KB of fonts and 13 KB for the XML parser during a layout.
+  const size_t need = budget.layout + budget.book + budget.index + 22 * 1024 + 13 * 1024;
+  if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) < budget.layout + 1024 ||
+      heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < need) {
+    LOG_ERR("XO", "not enough memory: need %u B with a %u B block", static_cast<unsigned>(need),
+            static_cast<unsigned>(budget.layout));
+    return false;
+  }
+  if (!reader_->reserveWorkBlock()) return false;
+  logHeap("work block");
+
   int count = 0;
   HalFile dir = Storage.open(kFontDir);
   if (dir && dir.isDirectory()) {
@@ -173,16 +195,6 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout) {
     return false;
   }
 
-  // The spike's budget (XOReader CLAUDE.md, section 5): the 64 KB work block
-  // is allocated first, by openWith.
-  xo::ArenaBudget budget;
-  budget.book = 32 * 1024;
-  budget.layout = 64 * 1024;
-  budget.render = 0;
-  budget.sheet = 32 * 1024;
-  budget.index = 8 * 1024;
-  budget.glyph = 0;
-  reader_->setBudget(budget);
   reader_->useFonts(fonts_.get());
   xo::Options options;
   options.sizePt = layout.sizePt;
