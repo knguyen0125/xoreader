@@ -42,7 +42,9 @@ namespace book {
 //   X4GrayLsb: buffer prefilled 0x00; dark gray sets the bit.
 //   X4GrayMsb: buffer prefilled 0x00; dark or light gray sets the bit.
 // Images are dithered in X4Bw and left out of the gray planes.
-enum class FrameFormat : uint8_t { Mono1Dithered, Mono1Sharp, Gray8, X4Bw, X4GrayLsb, X4GrayMsb };
+// X4Sharp (XOReader): the X4 B/W frame with no anti-aliasing, for one
+// fast refresh per page: ink where glyph coverage is at least 50 %.
+enum class FrameFormat : uint8_t { Mono1Dithered, Mono1Sharp, Gray8, X4Bw, X4GrayLsb, X4GrayMsb, X4Sharp };
 
 // Rotation from page-logical coordinates into the panel-native framebuffer.
 // The transforms match FreeInkUI's DisplayTarget (Portrait = 90° CW), so a

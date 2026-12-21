@@ -3,7 +3,8 @@
 //
 //   xo-sim [--scale N] [--size PT] book.epub
 //
-// Pages show in the X4's 4 gray levels (aa4).
+// Pages show in black and white, as the X4 default; --aa shows the X4's
+// 4 gray levels (aa4).
 //
 // Keys:
 //   Right, Space, PageDown   next page        Left, PageUp   previous page
@@ -85,6 +86,7 @@ int main(int argc, char** argv) {
     else if (arg == "--smoke") smoke = true;
     else if (arg == "--no-hyphenate") options.hyphenate = false;
     else if (arg == "--hyphenate") options.hyphenate = true;
+    else if (arg == "--aa") options.antialias = true;
     else if (arg == "--no-repeat-thead") options.repeatTableHeader = false;
     else if (arg == "--left") options.justify = false;
     else if (arg == "--fonts" && a + 1 < argc) options.fontDir = argv[++a];

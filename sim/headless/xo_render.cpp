@@ -7,6 +7,7 @@
 //     --no-png         report only
 //     --size PT        body size in pt at 150 DPI (default 14 = 29 px)
 //     --hyphenate      turn hyphenation on (default off); --no-hyphenate turns it off
+//     --aa             4 gray levels (default off: black and white, as the X4 default)
 //     --no-repeat-thead  XOReader: do not repeat table header rows on continued pages
 //     --left           left-aligned body text (baseline engine)
 //     --align A        XOReader: book | justify | left; add "!" to force
@@ -84,6 +85,7 @@ int main(int argc, char** argv) {
     else if (arg == "--size" && a + 1 < argc) options.sizePt = static_cast<uint16_t>(strtoul(argv[++a], nullptr, 10));
     else if (arg == "--no-hyphenate") options.hyphenate = false;
     else if (arg == "--hyphenate") options.hyphenate = true;
+    else if (arg == "--aa") options.antialias = true;
     else if (arg == "--no-repeat-thead") options.repeatTableHeader = false;
     else if (arg == "--check-x4-planes") checkPlanes = true;
     else if (arg == "--x4-limit" && a + 1 < argc) x4LimitKb = atoi(argv[++a]);

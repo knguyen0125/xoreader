@@ -666,7 +666,12 @@ bool Reader::renderPage(size_t chapterIndex, uint32_t pageIndex, Image* out) {
   FrameTarget target{fb.data(), static_cast<int16_t>(w), static_cast<int16_t>(h), static_cast<int16_t>(w),
                      FrameFormat::Gray8, FrameRotation::None};
   const BookStatus status = renderPageTo(chapterIndex, pageIndex, target);
-  for (size_t i = 0; i < fb.size(); ++i) out->gray[i] = kLevelGray[level4(fb[i])];
+  if (options_.antialias) {
+    for (size_t i = 0; i < fb.size(); ++i) out->gray[i] = kLevelGray[level4(fb[i])];
+  } else {
+    // As the X4 with AA off (FrameFormat::X4Sharp): ink at >= 50 % coverage.
+    for (size_t i = 0; i < fb.size(); ++i) out->gray[i] = (255 - fb[i]) >> 4 >= 8 ? kLevelGray[3] : kLevelGray[0];
+  }
   return status == BookStatus::Ok;
 }
 #endif

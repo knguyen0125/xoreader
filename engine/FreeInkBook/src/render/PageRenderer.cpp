@@ -80,6 +80,7 @@ inline void setBit(const FrameTarget& t, int32_t x, int32_t y) {
 inline bool x4PlaneRule(FrameFormat f, uint8_t& lo, uint8_t& hi, bool& setBits) {
   switch (f) {
     case FrameFormat::X4Bw: lo = 3; hi = 16; setBits = false; return true;
+    case FrameFormat::X4Sharp: lo = 8; hi = 16; setBits = false; return true;
     case FrameFormat::X4GrayLsb: lo = 6; hi = 10; setBits = true; return true;
     case FrameFormat::X4GrayMsb: lo = 3; hi = 10; setBits = true; return true;
     default: return false;
@@ -164,6 +165,9 @@ inline void inkPixel(const FrameTarget& t, int32_t x, int32_t y, uint8_t coverag
       break;
     case FrameFormat::X4Bw:
       if ((coverage >> 4) >= 3) setBlack(t, x, y);
+      break;
+    case FrameFormat::X4Sharp:
+      if ((coverage >> 4) >= 8) setBlack(t, x, y);
       break;
     case FrameFormat::X4GrayLsb: {
       const uint8_t c4 = coverage >> 4;
