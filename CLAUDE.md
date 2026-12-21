@@ -45,7 +45,7 @@ XOReader is a custom firmware for Xteink-class e-readers that focuses on typogra
 | Chapter layout, first time (Book V) | 0.21 s per page (was 2 s with small 2-way caches); about 1/4 of it font reads |
 | Layout memory | 36.4 KB peak in the lent frame buffer (48 KB) + 26.5 KB of buffers in the work block |
 | Page draw (Vietnamese) | 100-140 ms (was 1-1.4 s); glyph images kept across pages (`Options::keptGlyphStore` 26 KB) |
-| Book N (2026-12-22) | Opens with 33 KB free; lowest while reading 12.5 KB. Chapter jumps, end-of-chapter turns and PREV into the previous chapter work. First layout of an 83-page chapter: 15.3 s. |
+| Book N (2026-12-22) | Opens with 33 KB free; lowest while reading 12.5 KB. Chapter jumps, end-of-chapter turns and PREV into the previous chapter work. First layout of an 83-page chapter: 15.3 s. Clean run (Delete Book Cache first): cold open 32.5 KB free, end-of-chapter turn into a cold chapter (25 pages) 4.8 s, jump to a 92-page chapter 16.6 s, lowest free 11.7 KB, no crash. |
 | Memory set-up | Work block 40 KB (layout buffers, XML parser pool, kept glyph store 26 KB); open, layout and image decode in the lent 48 KB frame buffer; book and stylesheet blocks sized to the book; index block 8 KB (writer only; the reader reads the index lazily); font caches 256 glyph / 1,024 kern slots (4-way, 4 B kern slots), 6 style tables with shared character tables, at most 4 open font files; loop task stack 10 KB, render task stack 12 KB |
 
 Host check of the CrossPoint set-up: `build/xo/bin/xo-render --crosspoint` (lent 64 KB by default, `XO_LENT_KB=48` as on the X4). Text pages must stay pixel-identical to the normal set-up.
