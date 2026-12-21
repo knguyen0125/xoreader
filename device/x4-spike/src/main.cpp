@@ -294,7 +294,11 @@ void showPage(uint32_t pressedAt = 0) {
   prepared = false;
   prepDrawn = false;
   const uint32_t t1 = millis();
-  if (!kAntialias) {
+  // AA off: images still get the gray refresh (text stays black and white),
+  // because B/W images look poor. A page with no image: one pass, one refresh.
+  const bool grayRefresh = kAntialias || reader->openPageHasImages();
+  const xo::Reader::Parts grayParts = kAntialias ? xo::Reader::Parts::All : xo::Reader::Parts::ImagesOnly;
+  if (!grayRefresh) {
     // One pass, one refresh: the frame buffer keeps the page (for the box).
     display.displayBuffer(pagesShown % 10 == 0 ? EInkDisplay::HALF_REFRESH : EInkDisplay::FAST_REFRESH);
     const uint32_t t2 = millis();
@@ -330,17 +334,17 @@ void showPage(uint32_t pressedAt = 0) {
   dropQueuedPresses("before the new page was visible");
   memset(fb, 0x00, 48000);
   target.format = FrameFormat::X4GrayLsb;
-  reader->drawOpenPage(target);
+  reader->drawOpenPage(target, grayParts);
   display.copyGrayscaleLsbBuffers(fb);
   memset(fb, 0x00, 48000);
   target.format = FrameFormat::X4GrayMsb;
-  reader->drawOpenPage(target);
+  reader->drawOpenPage(target, grayParts);
   display.copyGrayscaleMsbBuffers(fb);
   const uint32_t t3 = millis();
   display.displayGrayBuffer();
   const uint32_t t4 = millis();
   memset(fb, 0xFF, 48000);
-  target.format = FrameFormat::X4Bw;
+  target.format = kFirstPass;
   reader->drawOpenPage(target);
   const size_t storeUsed = reader->pageStoreUsed(), storeCap = reader->pageStoreCap();
   const bool listOk = reader->drawListComplete();

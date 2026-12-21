@@ -626,22 +626,40 @@ bool Reader::beginPage(size_t chapterIndex, uint32_t pageIndex) {
   return true;
 }
 
-BookStatus Reader::drawOpenPage(const FrameTarget& target) {
-  if (!pageOpen_) return BookStatus::NotFound;
-#if XO_ENGINE
-  if (drawList_.complete) {
-    PageRenderer::replay(drawList_, target);
-  } else {
-    PageRenderer::renderText(openPage_, fonts_, target, nullptr, params_.fine,
-                             drawList_.items != nullptr ? &drawList_ : nullptr);
-  }
-  PageRenderer::renderRules(openPage_, target);
+bool Reader::openPageHasImages() const {
+  if (!pageOpen_) return false;
   for (uint16_t i = 0; i < openPage_.imageCount; ++i) {
     const PageImage& image = openPage_.images[i];
-    if (image.href != nullptr && strncmp(image.href, "#xo:", 4) != 0) drawImageLevels(image, target);
+    if (image.href != nullptr && strncmp(image.href, "#xo:", 4) != 0) return true;
+  }
+  return false;
+}
+
+BookStatus Reader::drawOpenPage(const FrameTarget& target, Parts parts) {
+  if (!pageOpen_) return BookStatus::NotFound;
+#if XO_ENGINE
+  if (parts != Parts::ImagesOnly) {
+    if (drawList_.complete) {
+      PageRenderer::replay(drawList_, target);
+    } else {
+      PageRenderer::renderText(openPage_, fonts_, target, nullptr, params_.fine,
+                               drawList_.items != nullptr ? &drawList_ : nullptr);
+    }
+    PageRenderer::renderRules(openPage_, target);
+  }
+  if (parts != Parts::TextOnly) {
+    // A B/W pass with AA off is the base of the images' gray refresh: draw
+    // them with the AA base rule (every inked level black).
+    FrameTarget imageTarget = target;
+    if (imageTarget.format == FrameFormat::X4Sharp) imageTarget.format = FrameFormat::X4Bw;
+    for (uint16_t i = 0; i < openPage_.imageCount; ++i) {
+      const PageImage& image = openPage_.images[i];
+      if (image.href != nullptr && strncmp(image.href, "#xo:", 4) != 0) drawImageLevels(image, imageTarget);
+    }
   }
   return BookStatus::Ok;
 #else
+  (void)parts;
   return PageRenderer::render(openPage_, fonts_, *src_, book_.zip(), renderArena_, target);
 #endif
 }
@@ -665,13 +683,20 @@ bool Reader::renderPage(size_t chapterIndex, uint32_t pageIndex, Image* out) {
   std::vector<uint8_t> fb(static_cast<size_t>(w) * h, 255);
   FrameTarget target{fb.data(), static_cast<int16_t>(w), static_cast<int16_t>(h), static_cast<int16_t>(w),
                      FrameFormat::Gray8, FrameRotation::None};
-  const BookStatus status = renderPageTo(chapterIndex, pageIndex, target);
   if (options_.antialias) {
+    const BookStatus status = renderPageTo(chapterIndex, pageIndex, target);
     for (size_t i = 0; i < fb.size(); ++i) out->gray[i] = kLevelGray[level4(fb[i])];
-  } else {
-    // As the X4 with AA off (FrameFormat::X4Sharp): ink at >= 50 % coverage.
-    for (size_t i = 0; i < fb.size(); ++i) out->gray[i] = (255 - fb[i]) >> 4 >= 8 ? kLevelGray[3] : kLevelGray[0];
+    return status == BookStatus::Ok;
   }
+  // As the X4 with AA off: text black and white (FrameFormat::X4Sharp, ink
+  // at >= 50 % coverage), images still in 4 gray levels.
+  if (!beginPage(chapterIndex, pageIndex)) return false;
+  BookStatus status = drawOpenPage(target, Parts::TextOnly);
+  for (size_t i = 0; i < fb.size(); ++i) out->gray[i] = (255 - fb[i]) >> 4 >= 8 ? kLevelGray[3] : kLevelGray[0];
+  FrameTarget images{out->gray.data(), static_cast<int16_t>(w), static_cast<int16_t>(h), static_cast<int16_t>(w),
+                     FrameFormat::Gray8, FrameRotation::None};
+  drawOpenPage(images, Parts::ImagesOnly);
+  endPage();
   return status == BookStatus::Ok;
 }
 #endif

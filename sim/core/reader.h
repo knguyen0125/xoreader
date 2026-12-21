@@ -103,7 +103,12 @@ class Reader {
   // once, draw it into each target, then close it. On a page without images
   // the glyph bitmaps are read once into the free part of the work block.
   bool beginPage(size_t chapterIndex, uint32_t pageIndex);
-  BookStatus drawOpenPage(const freeink::book::FrameTarget& target);
+  // XOReader: which parts of the open page to draw. With AA off, images
+  // still show in 4 gray levels: the page's gray passes draw images only,
+  // and its B/W passes (FrameFormat::X4Sharp) draw them as the AA base.
+  enum class Parts : uint8_t { All, ImagesOnly, TextOnly };
+  BookStatus drawOpenPage(const freeink::book::FrameTarget& target, Parts parts = Parts::All);
+  bool openPageHasImages() const;
   void endPage();
   // XOReader: the open page's glyph store use, and whether its draw list is complete.
 #if XO_ENGINE
