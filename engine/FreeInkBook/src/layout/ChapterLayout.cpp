@@ -841,7 +841,10 @@ class LayoutEngine : public XmlHandler {
     }
   }
 
-  ~LayoutEngine() { free(styleHeap_); }
+  ~LayoutEngine() {
+    free(styleHeap_);
+    free(styleSheetHeap_);
+  }
 
   void setBufferArena(Arena* arena) { bufArena_ = arena; }
 
@@ -904,6 +907,32 @@ class LayoutEngine : public XmlHandler {
     return true;
   }
 
+  // The chapter sheet from the kept <style> texts, in a block of its size.
+  void heapStyleSheet() {
+    styleKept_ += styleLen_;
+    const auto* text = static_cast<const char*>(styleHeap_);
+    CssStylesheetBuilder counter;
+    counter.beginCount(CssOrigin::Book);
+    counter.addText(text, styleKept_);
+    // The same limits as for a sheet in the scratch.
+    const uint16_t rules = std::min<uint16_t>(counter.ruleCount(), 128);
+    const uint16_t compounds = std::min<uint16_t>(counter.compoundCount(), 256);
+    const uint32_t decls = std::min<uint32_t>(counter.declBytes(), 128 * 24);
+    if (rules == 0) return;
+    const size_t need = rules * sizeof(CssRule) + compounds * sizeof(CssCompound) + decls + 96;
+    chapterSheet_ = CssStylesheet{};
+    free(styleSheetHeap_);
+    styleSheetHeap_ = malloc(need);
+    styleArena_.init(styleSheetHeap_, styleSheetHeap_ != nullptr ? need : 0);
+    chapterBuilder_ = CssStylesheetBuilder{};
+    if (chapterBuilder_.begin(styleArena_, CssOrigin::Book, rules, compounds, decls)) {
+      chapterBuilder_.addText(text, styleKept_);
+      chapterSheet_ = chapterBuilder_.finish();
+    }
+    // Give the unused part of the text block back.
+    if (void* smaller = realloc(styleHeap_, styleKept_)) styleHeap_ = smaller;
+  }
+
   // --- XmlHandler ----------------------------------------------------------
 
   void onStartElement(const char* name, const char** atts) override {
@@ -920,15 +949,19 @@ class LayoutEngine : public XmlHandler {
           styleText_ = static_cast<char*>(scratch_.alloc(kStyleTextCap, 1));
           chapterCssOk_ = styleText_ != nullptr && chapterBuilder_.begin(scratch_, CssOrigin::Book, 128, 256);
           if (!chapterCssOk_) {
-            // No room in the scratch: a heap block, freed with the engine.
+            // No room in the scratch: heap blocks, freed with the engine. The
+            // text first; the sheet gets a block of its size at </style>.
             scratch_.release(before);
-            const size_t need = kStyleTextCap + 128 * (sizeof(CssRule) + 24) + 256 * sizeof(CssCompound) + 256;
-            styleHeap_ = malloc(need);
-            styleArena_.init(styleHeap_, styleHeap_ != nullptr ? need : 0);
-            styleText_ = static_cast<char*>(styleArena_.alloc(kStyleTextCap, 1));
             chapterBuilder_ = CssStylesheetBuilder{};
-            chapterCssOk_ = styleText_ != nullptr && chapterBuilder_.begin(styleArena_, CssOrigin::Book, 128, 256);
+            styleOnHeap_ = true;
           }
+        }
+        if (styleOnHeap_) {
+          // The texts of all <style> elements, one after the other.
+          void* grown = realloc(styleHeap_, styleKept_ + kStyleTextCap);
+          if (grown != nullptr) styleHeap_ = grown;
+          styleText_ = grown != nullptr ? static_cast<char*>(styleHeap_) + styleKept_ : nullptr;
+          chapterCssOk_ = grown != nullptr;
         }
       }
       return;
@@ -1025,7 +1058,10 @@ class LayoutEngine : public XmlHandler {
       if (suppress_ > 0) --suppress_;
       if (strcmp(local, "style") == 0 && inStyle_ > 0) {
         --inStyle_;
-        if (chapterCssOk_ && styleLen_ > 0) {
+        if (styleOnHeap_) {
+          if (chapterCssOk_) heapStyleSheet();
+          styleLen_ = 0;
+        } else if (chapterCssOk_ && styleLen_ > 0) {
           chapterBuilder_.addText(styleText_, styleLen_);
           chapterSheet_ = chapterBuilder_.finish();
           styleLen_ = 0;
@@ -2352,7 +2388,12 @@ class LayoutEngine : public XmlHandler {
   uint32_t pageCount_ = 0;
   mutable uint16_t lastSpan_ = 0;  // the last answer of spanAt()
   char* styleText_ = nullptr;
-  void* styleHeap_ = nullptr;  // XOReader: the chapter sheet's block when the scratch is full
+  // XOReader: heap blocks for the chapter's <style> texts and their sheet,
+  // when the scratch is full.
+  bool styleOnHeap_ = false;
+  void* styleHeap_ = nullptr;
+  void* styleSheetHeap_ = nullptr;
+  uint32_t styleKept_ = 0;
   Arena styleArena_;
   uint32_t styleLen_ = 0;
   int inStyle_ = 0;
