@@ -794,6 +794,24 @@ bool Reader::openPage(size_t chapterIndex, uint32_t pageIndex, Page* page, size_
   return reader.readPage(pageIndex, renderArena_, page) == BookStatus::Ok;
 }
 
+#if XO_ENGINE
+int32_t Reader::pageForAnchor(size_t chapterIndex, const char* id) {
+  if (chapterIndex >= chapters_.size() || pageOpen_) return -1;
+  const ChapterInfo& info = chapters_[chapterIndex];
+  if (!info.laidOut) return -1;
+  if (options_.leanMemory) indexArena_.init(indexSmall_, sizeof(indexSmall_));
+  indexArena_.reset();
+  PageCacheReader pages;
+  if (openCacheReader(pages, *store_, cacheName(chapterIndex, info.secondFile).c_str(), generation_, indexArena_,
+                      lazyIndex()) != BookStatus::Ok) {
+    return -1;
+  }
+  uint32_t at = 0;
+  if (!pages.charForAnchor(ZipCatalog::hashPath(id), &at)) return -1;
+  return static_cast<int32_t>(pages.pageForChar(at));
+}
+#endif
+
 bool Reader::forEachPage(size_t chapterIndex, const std::function<bool(const Page&)>& visit) {
   const ChapterInfo& info = layoutChapter(chapterIndex);
   for (uint32_t p = 0; p < info.pages; ++p) {

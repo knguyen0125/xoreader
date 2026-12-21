@@ -222,7 +222,14 @@ class Reader {
   };
   // The note `id` in `file` (a PageLink's target and fragment; file "" is the
   // chapter's own file).
-  bool openNote(size_t chapterIndex, const char* file, const char* id, const PanelBox& box, std::string* error);
+  // NotANote: the link goes to a place to read on from (a heading, a chapter,
+  // the reference in the text that a back link goes to), so jump there.
+  enum class NoteResult : uint8_t { Opened, NotANote, Failed };
+  NoteResult openNote(size_t chapterIndex, const char* file, const char* id, const PanelBox& box, std::string* error);
+  // False: the first note of this file needs its index (one pass over the file).
+  bool noteFileReady(const std::string& path) const;
+  // The page of chapter `chapterIndex` with the element `id`; -1: unknown.
+  int32_t pageForAnchor(size_t chapterIndex, const char* id);
   // Any well-formed XHTML body content (a dictionary definition).
   bool openPanelText(const std::string& xhtml, const PanelBox& box, std::string* error);
   uint32_t panelPages() const { return panelPages_; }
@@ -236,16 +243,17 @@ class Reader {
   struct PageWord {
     int16_t x, baselineY, width;
     uint16_t sizePx;
-    uint16_t run, start, len;  // in the open page
+    uint16_t run, start;       // its first byte, in the open page
+    uint16_t lastRun, end;     // after its last byte (a word can have more styles, thus more runs)
+    bool hyphen;               // cut at the line end: the next word is its second part
   };
   void openPageWords(std::vector<PageWord>* out);
   std::string openPageWordText(const PageWord& word) const;
   static void plainText(uint32_t codepoint, std::string* out);
   const Page& openPageData() const { return openPage_; }
-  // The end of the last text line of the open page that ends above `y`: a
-  // panel with its top edge at y clears the page from there, so it cuts no
-  // line in half.
-  int16_t openPageLineEndAbove(int16_t y) const;
+  // Hides the open page's text lines that end below `y`, whole lines with
+  // their superscripts: a panel with its top edge at y cuts no line in half.
+  void hideLinesBelow(int16_t y);
   // Makes well-formed XHTML for openPanelText from a dictionary definition:
   // known tags stay (mismatched ones are closed), other tags and all
   // attributes go, plain text keeps its line breaks.
@@ -336,9 +344,10 @@ class Reader {
   bool extractEntry(const freeink::book::ZipEntry& entry, freeink::book::ChapterScan* scan = nullptr);
   void extractChapterFiles(const ChapterInfo& info, const freeink::book::ZipEntry& entry);
   struct PanelSource;
-  bool noteIndexName(const freeink::book::ZipEntry& entry, char* out, size_t cap) const;
-  bool ensureNoteIndex(const freeink::book::ZipEntry& entry);
-  bool findNote(const freeink::book::ZipEntry& entry, const char* id, uint32_t* from, uint32_t* to);
+  void noteIndexName(const char* path, char* out, size_t cap) const;
+  bool ensureNoteIndex(const freeink::book::ZipEntry& entry, const char* index);
+  NoteResult findNote(const freeink::book::ZipEntry& entry, const char* index, const char* id, uint32_t* from,
+                      uint32_t* to);
   bool layoutPanel(PanelSource& source, const char* href, bool bookStyle, const PanelBox& box, std::string* error);
   static constexpr uint32_t kPanelGeneration = 0x504E4C31;
   uint32_t panelPages_ = 0;
