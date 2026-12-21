@@ -531,7 +531,11 @@ const ChapterInfo& Reader::buildChapter(size_t index, uint32_t untilPages, const
 }
 
 bool Reader::openPage(size_t chapterIndex, uint32_t pageIndex, Page* page, size_t* mark) {
-  const ChapterInfo& info = layoutChapter(chapterIndex);
+  // A partial chapter serves the pages built so far: no full layout here
+  // (it ran before the refresh and undid the stepwise build).
+  const ChapterInfo& info = chapters_[chapterIndex].laidOut && chapters_[chapterIndex].pages > pageIndex
+                                ? chapters_[chapterIndex]
+                                : buildChapter(chapterIndex, pageIndex + 1, [] { return true; });
   if (pageIndex >= info.pages) return false;
   indexArena_.reset();
   PageCacheReader reader;
