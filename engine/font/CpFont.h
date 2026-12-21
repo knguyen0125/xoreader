@@ -155,10 +155,14 @@ class CpFamily {
 #else
   static constexpr uint32_t kKernCacheSlots = 512;
 #endif
+  // One kerning pair in 4 bytes: the class pair, the value, the style and
+  // the file (pair 0: empty; classes start at 1).
   struct KernSlot {
-    uint32_t key;
-    int8_t value;
-    bool recent;
+    uint32_t pair : 16;
+    int32_t value : 8;
+    uint32_t style : 2;
+    uint32_t file : 5;
+    uint32_t recent : 1;
   };
   std::vector<KernSlot> kernCache_;
   // Kerning classes of codepoints outside the dense range (quotes, dashes,

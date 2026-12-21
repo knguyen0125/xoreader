@@ -425,8 +425,11 @@ int8_t CpFamily::kern(const SizeFile& f, uint8_t style, uint32_t left, uint32_t 
   if (l == 0 || r == 0) return 0;
   const uint32_t key = static_cast<uint32_t>(f.id) << 26 | static_cast<uint32_t>(resolveStyle(f, style)) << 24 |
                        static_cast<uint32_t>(l) << 8 | r;
+  const uint32_t pair = static_cast<uint32_t>(l) << 8 | r, styleId = resolveStyle(f, style), fileId = f.id & 31u;
   bool hit = false;
-  KernSlot& slot = way4Of(kernCache_, mix(key), [&](const KernSlot& s) { return s.key == key; }, &hit);
+  KernSlot& slot = way4Of(kernCache_, mix(key), [&](const KernSlot& s) {
+    return s.pair == pair && s.style == styleId && s.file == fileId;
+  }, &hit);
   if (hit) {
     ++stats_.kernHits;
     return slot.value;
@@ -434,7 +437,9 @@ int8_t CpFamily::kern(const SizeFile& f, uint8_t style, uint32_t left, uint32_t 
   ++stats_.kernMisses;
   int8_t v = 0;
   if (!read(f, s->matrixAt + static_cast<uint32_t>(l - 1) * s->rightClasses + (r - 1), &v, 1)) v = 0;
-  slot.key = key;
+  slot.pair = pair;
+  slot.style = styleId;
+  slot.file = fileId;
   slot.value = v;
   return v;
 }
@@ -794,7 +799,7 @@ class CpFamily::Fine : public freeink::book::FineMetrics {
 
 CpFamily::CpFamily() {
   glyphCache_.assign(kGlyphCacheSlots, GlyphSlot{0xFFFFFFFFu, {}, false, false});
-  kernCache_.assign(kKernCacheSlots, KernSlot{0xFFFFFFFFu, 0, false});
+  kernCache_.assign(kKernCacheSlots, KernSlot{0, 0, 0, 0, 0});
   classCache_.assign(kClassCacheSlots, ClassSlot{0xFFFFFFFFu, 0, 0, false});
   bitmapRing_.assign(kBitmapBytes, 0);
   bitmapIndex_.assign(kBitmapIndexSlots, BitmapSlot{0xFFFFFFFFu, 0, 0});
