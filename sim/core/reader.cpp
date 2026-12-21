@@ -216,10 +216,59 @@ bool Reader::reserveWorkBlock() {
   const size_t want = budget_.layout > budget_.render ? budget_.layout : budget_.render;
   if (layoutBuf_.size() == want) return true;
   std::vector<uint8_t>().swap(layoutBuf_);
+  if (!fits(want)) return false;
   layoutBuf_.reserve(want);  // throws, or aborts without exceptions, when it does not fit
   layoutBuf_.assign(want, 0);
   return layoutBuf_.size() == want;
 }
+
+#if XO_ENGINE
+void Reader::addBookSheets(CssStylesheetBuilder& b, bool count) {
+  for (size_t m = 0; m < book_.manifestCount(); ++m) {
+    const ManifestItem* item = book_.manifestItem(m);
+    if (strcmp(item->mediaType, "text/css") != 0) continue;
+    const ZipEntry* entry = book_.zip().find(item->href);
+    if (entry == nullptr) continue;
+    b.addSheet(*src_, *entry, layoutArena_);
+    layoutArena_.reset();
+    if (!count) ++cssSheets_;
+  }
+}
+
+// Counts the book's stylesheet (sheetCount_) and returns the bytes its
+// block needs, with room for the user stylesheet.
+size_t Reader::countSheet() {
+  // Extract compressed CSS files first: parsing one through the inflater
+  // needs the 43 KB inflate state on top of the parse scratch.
+  for (size_t m = 0; m < book_.manifestCount(); ++m) {
+    const ManifestItem* item = book_.manifestItem(m);
+    if (strcmp(item->mediaType, "text/css") != 0) continue;
+    const ZipEntry* entry = book_.zip().find(item->href);
+    if (entry != nullptr && entry->method == 8 && !isExtracted(*entry)) extractEntry(*entry);
+  }
+  initLayoutArena();
+  CssStylesheetBuilder counter;
+  counter.beginCount();
+  addBookSheets(counter, true);
+  constexpr uint16_t kUserRules = 16, kUserCompounds = 32;
+  SheetCount& c = sheetCount_;
+  c.userBytes = kUserRules * sizeof(CssRule) + kUserCompounds * sizeof(CssCompound) +
+                (kUserRules / 4 + 1) * sizeof(CssDecl) + 96;
+  c.rules = counter.ruleCount();
+  c.compounds = counter.compoundCount();
+  c.importants = counter.importantCount();
+  c.bookBytes = c.rules * sizeof(CssRule) + c.compounds * sizeof(CssCompound) + c.importants * sizeof(CssDecl) + 96;
+  if (c.bookBytes + c.userBytes > budget_.sheet) {  // cap: keep the first rules that fit
+    const double scale =
+        static_cast<double>(budget_.sheet > c.userBytes ? budget_.sheet - c.userBytes : 0) / c.bookBytes;
+    c.rules = static_cast<uint32_t>(c.rules * scale);
+    c.compounds = static_cast<uint32_t>(c.compounds * scale);
+    c.importants = static_cast<uint32_t>(c.importants * scale);
+    c.bookBytes = c.rules * sizeof(CssRule) + c.compounds * sizeof(CssCompound) + c.importants * sizeof(CssDecl) + 96;
+  }
+  return c.bookBytes + c.userBytes;
+}
+#endif
 
 bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& options, std::string* error) {
   options_ = options;
@@ -243,6 +292,7 @@ bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& op
   // measure, then again into a block of that size. Most books need 4-10 KB
   // of the usual 32 KB. The stylesheet then gets its own block of its size.
   size_t bookSize = budget_.book;
+  size_t sheetNeed = 0;
   initLayoutArena();
   if (bookSize == 0) {
     if (layoutScratch_ == nullptr) {
@@ -256,7 +306,27 @@ bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& op
         return false;
       }
       bookSize = bookArena_.mark() + 512;  // alignment may differ in the new block
+#if XO_ENGINE
+      // Count the stylesheet with this copy of the book too, so that the
+      // larger of the two blocks is allocated first (a fragmented heap may
+      // hold only one large free piece).
+      sheetNeed = countSheet();
+#endif
     }
+  }
+  std::vector<uint8_t>().swap(sheetBuf_);
+#if XO_ENGINE
+  if (sheetNeed > bookSize) {
+    if (!fits(sheetNeed)) {
+      *error = "not enough memory for the stylesheet block (" + std::to_string(sheetNeed) + " B)";
+      return false;
+    }
+    sheetBuf_.assign(sheetNeed, 0);
+  }
+#endif
+  if (!fits(bookSize) || !fits(budget_.index)) {
+    *error = "not enough memory for the book block (" + std::to_string(bookSize) + " B)";
+    return false;
   }
   bookBuf_.assign(bookSize, 0);
   indexBuf_.assign(budget_.index, 0);
@@ -278,55 +348,29 @@ bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& op
 
 #if XO_ENGINE
   // Book stylesheet from every CSS item in the manifest, in two passes: the
-  // first counts the rules and compound selectors, the second stores them
-  // in a block of exactly that size (capped by budget_.sheet).
-  const auto addSheets = [&](CssStylesheetBuilder& b, bool count) {
-    for (size_t m = 0; m < book_.manifestCount(); ++m) {
-      const ManifestItem* item = book_.manifestItem(m);
-      if (strcmp(item->mediaType, "text/css") != 0) continue;
-      const ZipEntry* entry = book_.zip().find(item->href);
-      if (entry == nullptr) continue;
-      b.addSheet(*src_, *entry, layoutArena_);
-      layoutArena_.reset();
-      if (!count) ++cssSheets_;
-    }
-  };
-  // Extract compressed CSS files first: parsing one through the inflater
-  // needs the 43 KB inflate state on top of the parse scratch.
-  for (size_t m = 0; m < book_.manifestCount(); ++m) {
-    const ManifestItem* item = book_.manifestItem(m);
-    if (strcmp(item->mediaType, "text/css") != 0) continue;
-    const ZipEntry* entry = book_.zip().find(item->href);
-    if (entry != nullptr && entry->method == 8 && !isExtracted(*entry)) extractEntry(*entry);
-  }
-  CssStylesheetBuilder counter;
-  counter.beginCount();
-  addSheets(counter, true);
-  constexpr uint16_t kUserRules = 16, kUserCompounds = 32;
-  const size_t userBytes = kUserRules * sizeof(CssRule) + kUserCompounds * sizeof(CssCompound) +
-                           (kUserRules / 4 + 1) * sizeof(CssDecl) + 96;
-  uint32_t rules = counter.ruleCount();
-  uint32_t compounds = counter.compoundCount();
-  uint32_t importants = counter.importantCount();
-  size_t bookBytes = rules * sizeof(CssRule) + compounds * sizeof(CssCompound) + importants * sizeof(CssDecl) + 96;
-  if (bookBytes + userBytes > budget_.sheet) {  // cap: keep the first rules that fit
-    const double scale = static_cast<double>(budget_.sheet > userBytes ? budget_.sheet - userBytes : 0) / bookBytes;
-    rules = static_cast<uint32_t>(rules * scale);
-    compounds = static_cast<uint32_t>(compounds * scale);
-    importants = static_cast<uint32_t>(importants * scale);
-    bookBytes = rules * sizeof(CssRule) + compounds * sizeof(CssCompound) + importants * sizeof(CssDecl) + 96;
-  }
+  // first counts the rules and compound selectors (countSheet), the second
+  // stores them in a block of exactly that size (capped by budget_.sheet).
+  if (sheetNeed == 0) countSheet();
+  const uint32_t rules = sheetCount_.rules, compounds = sheetCount_.compounds, importants = sheetCount_.importants;
+  const size_t bookBytes = sheetCount_.bookBytes, userBytes = sheetCount_.userBytes;
   // The sheet goes into the free part of the book block when it fits (one
   // block less to place in a fragmented heap); else into its own block.
   {
     const size_t need = bookBytes + userBytes;
-    void* inBook = bookArena_.alloc(need, alignof(max_align_t));
+    void* inBook = sheetBuf_.size() >= need ? nullptr : bookArena_.alloc(need, alignof(max_align_t));
     if (inBook != nullptr) {
-      sheetBuf_.clear();
+      std::vector<uint8_t>().swap(sheetBuf_);
       sheetInBook_ = need;
       sheetArena_.init(inBook, need);
     } else {
-      sheetBuf_.assign(need, 0);
+      if (sheetBuf_.size() < need) {
+        std::vector<uint8_t>().swap(sheetBuf_);
+        if (!fits(need)) {
+          *error = "not enough memory for the stylesheet block (" + std::to_string(need) + " B)";
+          return false;
+        }
+        sheetBuf_.assign(need, 0);
+      }
       sheetInBook_ = 0;
       sheetArena_.init(sheetBuf_.data(), sheetBuf_.size());
     }
@@ -334,7 +378,7 @@ bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& op
   CssStylesheetBuilder builder;
   builder.begin(sheetArena_, CssOrigin::Book, static_cast<uint16_t>(rules > 0 ? rules : 1),
                 static_cast<uint16_t>(compounds > 0 ? compounds : 1), static_cast<uint16_t>(importants));
-  addSheets(builder, false);
+  addBookSheets(builder, false);
   sheet_ = builder.finish();
 #else
   // Baseline engine: one pass into a fixed block.
@@ -378,6 +422,7 @@ bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& op
   userCss_ = userStylesheetText(options_);
   if (!userCss_.empty()) {
     CssStylesheetBuilder userBuilder;
+    constexpr uint16_t kUserRules = 16, kUserCompounds = 32;  // as in countSheet
     if (userBuilder.begin(sheetArena_, CssOrigin::User, kUserRules, kUserCompounds)) {
       userBuilder.addText(userCss_.data(), static_cast<uint32_t>(userCss_.size()));
       userSheet_ = userBuilder.finish();

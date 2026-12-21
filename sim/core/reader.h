@@ -122,6 +122,11 @@ class Reader {
   // shows the "Indexing" popup). The work block then serves page drawing
   // only, so it can be smaller. nullptr returns to the work block. Call only
   // with no page open (endPage first).
+  // XOReader: asked before each large block (work, book, index, stylesheet)
+  // is allocated; false makes openWith fail with an error instead of an
+  // allocation failure (which aborts a firmware built without exceptions).
+  // A host firmware checks its largest free heap piece here.
+  void setAllocCheck(bool (*fits)(size_t bytes)) { allocCheck_ = fits; }
   void setLayoutScratch(uint8_t* mem, size_t size) {
     layoutScratch_ = mem;
     layoutScratchSize_ = mem != nullptr ? size : 0;
@@ -231,6 +236,17 @@ class Reader {
   size_t sheetInBook_ = 0;  // bytes of the book block that hold the stylesheet
   Page openPage_{};
   size_t openMark_ = 0;
+  bool (*allocCheck_)(size_t) = nullptr;
+#if XO_ENGINE
+  struct SheetCount {
+    uint32_t rules = 0, compounds = 0, importants = 0;
+    size_t bookBytes = 0, userBytes = 0;
+  };
+  SheetCount sheetCount_;
+  void addBookSheets(freeink::book::CssStylesheetBuilder& b, bool count);
+  size_t countSheet();
+#endif
+  bool fits(size_t bytes) const { return allocCheck_ == nullptr || allocCheck_(bytes); }
   uint8_t* layoutScratch_ = nullptr;
   size_t layoutScratchSize_ = 0;
   void initLayoutArena();
