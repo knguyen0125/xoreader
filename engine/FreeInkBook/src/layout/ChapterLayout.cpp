@@ -2282,6 +2282,7 @@ class LayoutEngine : public XmlHandler {
 
   struct TableState {
     int16_t marginBottomPx;  // XOReader: the table's CSS bottom margin, carried after it
+    int16_t lastRowH;        // XOReader: the height of the last row laid out on one page (0: none yet)
     uint8_t cols;   // 0 = not laid out as columns (cells stack)
     uint8_t cell;
     bool fixed;     // the first row fixed the column widths
@@ -2404,8 +2405,12 @@ class LayoutEngine : public XmlHandler {
       const int32_t lineH = params_.font->lineHeight(sizePxForPct(currentSizePct()));
       const TableInfo* info = tableInfo_[tableDepth_ - 1];
       const int32_t rowLines = info != nullptr && info->rows > 0 ? (info->estLines + info->rows - 1) / info->rows : 1;
-      const int32_t rowH = lineH * (rowLines > 0 ? rowLines : 1) * params_.lineSpacingPct / 100 +
-                           sizePxForPct(currentSizePct()) / 2;
+      int32_t rowH = lineH * (rowLines > 0 ? rowLines : 1) * params_.lineSpacingPct / 100 +
+                     sizePxForPct(currentSizePct()) / 2;
+      // XOReader: after the first row, the last row's real height is a better
+      // guess (the pre-scan estimate gives each cell an equal share of the
+      // width, so it overestimates: continued pages ended one row early).
+      if (t->lastRowH > 0) rowH = t->lastRowH;
       if (pageY_ + rowH > params_.pageHeight - params_.marginBottom && (runCount_ > 0 || imageCount_ > 0)) {
         emitPage();
       }
@@ -2663,6 +2668,7 @@ class LayoutEngine : public XmlHandler {
       const int32_t bottom = t->rowMaxY + t->rowGap;
       if (t->rowBottomLine > 0) addRuleBox(left, bottom, t->avail, t->rowBottomLine);
       pageY_ = static_cast<int16_t>(bottom + t->rowBottomLine);
+      if (pageCount_ == t->rowTopPage) t->lastRowH = static_cast<int16_t>(pageY_ - t->rowTopY);
       t->lastRowBottomY = pageY_;
       carryBeforePx_ = 0;
     }
