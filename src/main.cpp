@@ -1103,6 +1103,9 @@ void loop() {
           }
         }
         logSerial.print("LS_END\n");
+      } else if (cmd == "TESTDICT") {
+        // CMD:TESTDICT: removes the test dictionary.
+        logSerial.print(Storage.removeDir("/dictionaries/xo-test") ? "TESTDICT_OK\n" : "TESTDICT_ERR\n");
       } else if (cmd.startsWith("TESTDICT ")) {
         // CMD:TESTDICT name [hex]: starts (no hex) or adds to a file of the
         // test dictionary. Writes only in /dictionaries/xo-test.

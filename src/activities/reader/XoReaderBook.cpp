@@ -137,6 +137,8 @@ class SdCacheStorage : public CacheStorage {
     if (readName_ != name || !readFile_) {
       readFile_ = Storage.open(path(name).c_str(), O_RDONLY);
       readName_ = name;
+      LOG_DBG("XO", "[MEM] reading %s: free %u", name,
+              static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
       if (!readFile_) return -1;
     }
     if (!readFile_.seekSet(offset)) return -1;
@@ -149,7 +151,11 @@ class SdCacheStorage : public CacheStorage {
       tmpName_ = tmp;
       Storage.remove(path(tmp).c_str());
       writeFile_ = Storage.open(path(tmp).c_str(), O_RDWR | O_CREAT | O_TRUNC);
-      if (writeFile_) return true;
+      if (writeFile_) {
+        LOG_INF("XO", "[MEM] start of writing %s: free %u", name,
+                static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
+        return true;
+      }
     }
     return false;
   }
