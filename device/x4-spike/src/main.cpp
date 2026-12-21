@@ -594,11 +594,13 @@ void setup() {
     ensureLaidOut(c, "benchmark");
     for (uint32_t p = 0; p < reader->chapter(c).pages && stops.size() < 8; ++p) stops.push_back({c, p});
   }
-  // Chapters 5-7 (lists, tables, small caps: the largest glyph sets).
+  // Chapters 5-7 (lists, tables, small caps) and IX-X (Vietnamese, other
+  // scripts): the largest glyph sets.
   for (size_t c = 0; c < reader->chapterCount(); ++c) {
     const std::string& h = reader->chapter(c).href;
     if (h.find("chapter-5.") != std::string::npos || h.find("chapter-6.") != std::string::npos ||
-        h.find("chapter-7.") != std::string::npos) {
+        h.find("chapter-7.") != std::string::npos || h.find("chapter-9.") != std::string::npos ||
+        h.find("chapter-10.") != std::string::npos) {
       ensureLaidOut(c, "benchmark");
       for (uint32_t p = 0; p < reader->chapter(c).pages; ++p) stops.push_back({c, p});
     }
