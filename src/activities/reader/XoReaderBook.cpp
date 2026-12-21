@@ -189,9 +189,10 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
   xo::ArenaBudget budget;
   // Open and layout run in CrossPoint's lent frame buffer (48 KB; layout
   // peaks at 37-42 KB on the X4). The work block (40 KB) is for page
-  // drawing only: the glyph store and image decode. Book block 32 KB: the
-  // feature book's data and stylesheet need about 30 KB.
-  budget.book = 32 * 1024;
+  // drawing only: the glyph store and image decode. Book block: sized to
+  // the book (budget.book = 0; most books need 4-10 KB, the feature book
+  // about 12 KB plus an 18 KB stylesheet block).
+  budget.book = 0;
   budget.layout = 0;
   budget.render = 40 * 1024;
   budget.sheet = 32 * 1024;  // a cap: the sheet goes into the book block when it fits
@@ -225,10 +226,10 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
     return false;
   }
   logHeap("fonts");
-  // Still needed: the book and index blocks, and about 13 KB for the XML
-  // parser during a layout (outside the blocks).
+  // Still needed: the book block (at least about 4 KB), the index block,
+  // and about 13 KB for the XML parser during a layout (outside the blocks).
   {
-    const size_t need = budget.book + budget.index + 13 * 1024;
+    const size_t need = 4 * 1024 + budget.index + 13 * 1024;
     const size_t freeNow = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     if (freeNow < need + 2 * 1024) {
       LOG_ERR("XO", "not enough memory: %u B free, need %u B", static_cast<unsigned>(freeNow),
