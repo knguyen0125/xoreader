@@ -4,7 +4,7 @@ This file tells a new agent (or person) what XOReader is, what is done, how to b
 
 **Rule: keep this file current.** When a change adds a feature, a measurement, a pitfall or an open task, update the matching section in the same commit. Update the "Last updated" line.
 
-Last updated: 2026-12-22, 04:45 (endnotes, dictionary, few font reads).
+Last updated: 2026-12-22, 05:15 (endnotes, dictionary, few font reads, memory table).
 
 ## 1. What XOReader is
 
@@ -47,12 +47,23 @@ XOReader is a custom firmware for Xteink-class e-readers that focuses on typogra
 | Book data (OPF, TOC, ZIP list) and stylesheet, 10-25 KB | - | yes, sized to the book |
 | Font tables: kerning, classes, advances, records, about 35 KB | - (the page file holds the kerning, the glyph store the records) | yes (`CpFamily::beginLayout`/`endLayout`) |
 
-| Measured on the X4 (2026-12-22, Book V, 467-page endnote chapter, cold) | Before the night | Now |
+| Measured on the X4 (2026-12-22, Book V, 467-page endnote chapter, empty cache) | Before the night | Now |
 |---|---|---|
-| Free memory with a page shown | 30.6 KB | **114 KB** |
-| Lowest free memory during that layout | 11.6 KB | 43.5 KB (before the packed stylesheets) |
-| Layout | 82.5 s | **27.5 s** (0.06 s per page) |
-| SD writes / font reads | 105,913 / 15,667 | 1,107 / 6,479 |
+| Layout | 82.5 s | **20.8 s** |
+| Font reads | 15,667 (8.5 s) | **1,059** (1.5 s) |
+| Cache writes | 105,913 (5.8 s) | 628 (1.1 s) |
+| Free memory at the end of that layout | 11.6 KB (the minimum) | 62.9 KB |
+
+| Free memory on the X4 while... | Bytes |
+|---|---|
+| a page shows | 114,000 |
+| a link is selected | 108,800 |
+| a note panel shows | 103,400 |
+| words are selected | 108,800 (Book N) |
+| a definition panel shows | 105,100 |
+| a chapter layout runs (lowest moment, short) | 43,300; once 34,200 with six font styles |
+
+Page draw: median about 60 ms, 30-55 ms for text pages with warm glyphs. An image page takes 2.5 s the first time.
 
 Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the normal and in the CrossPoint set-up (`xo-render --crosspoint`) and compares every page and the 1-bit frame; `test.sh` runs it on 11 books. `XO_LENT=48000` uses the X4's lent size (for unzip and image decode; layout needs more on a 64-bit host). `scripts/profile-layout.sh BOOK.epub` profiles a layout.
 
@@ -80,9 +91,20 @@ Drive the X4 from the Mac: `scripts/x4-drive.py` flashes, records and sends line
 
 ### Device state now
 
-The X4 runs the CrossPoint POC (`xoreader-firmware`, `pio run -e xoreader`, commit `c49ca9e9`). To go back to the spike, flash `device/x4-spike/.pio/build/x4/firmware.bin`; to CrossPoint 2.1.0, `out/x4-backup/crosspoint-2.1.0-x3-x4.bin`.
+The X4 runs the CrossPoint POC (`xoreader-firmware`, `pio run -e xoreader`, commit `c5cd07ff`). To go back to the spike, flash `device/x4-spike/.pio/build/x4/firmware.bin`; to CrossPoint 2.1.0, `out/x4-backup/crosspoint-2.1.0-x3-x4.bin`.
 
 ### To-do (in priority order)
+
+New after the night of 2026-12-22:
+
+- **The lowest free memory during a layout** has a short dip of 11-20 KB below the known blocks (43 KB, once 34 KB). Find the block.
+- **"Book data" costs 200-350 ms before each new chapter** (OPF, TOC, ZIP list and stylesheet are read again). Idea: keep the parsed stylesheet in a cache file.
+- **Test Up and Down in the word selection by hand.** The serial test keys have only Next and Previous.
+- **The menu shows "Create Clipping", which does nothing with the engine yet.**
+- **Font file format:** records and images of common letters next to each other would cut the remaining reads of cold pages.
+
+Older items:
+
 
 1. **Slow first layout of the imprint chapter (5.2 s for 3 pages, cold).** Other cold chapters take 0.3–3 s. Find out why (likely font tables loaded cold during the first layout after boot).
 2. **Cold drawing of non-Latin pages.** The first draw of a chapter IX–X page takes 0.75–1.5 s (glyphs read from the SD card). Prepared turns hide it; a press during preparation or a kept press does not.
