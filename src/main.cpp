@@ -73,6 +73,11 @@
 // Vector-font boards only: without TTF the stock loop stack has always sufficed,
 // and non-PSRAM boards need the 16KB back in DRAM.
 SET_LOOP_TASK_STACK_SIZE(24 * 1024)
+#elif XO_ENGINE
+// XOReader POC: FreeInkUI sets 16 KB by default; the engine runs on the
+// render task, and 6 KB more heap goes to the font caches. The stock loop
+// stack (8 KB) has always sufficed without TTF; [MEM] logs the stack left.
+SET_LOOP_TASK_STACK_SIZE(10 * 1024)
 #endif
 
 GfxRenderer renderer(display);

@@ -130,11 +130,13 @@ class SdCacheStorage : public CacheStorage {
 std::unique_ptr<XoReaderBook> gBook;
 
 void logHeap(const char* what) {
-  LOG_INF("XO", "[MEM] %s: free %u, min %u, largest %u, stack left %u", what,
+  TaskHandle_t loop = xTaskGetHandle("loopTask");
+  LOG_INF("XO", "[MEM] %s: free %u, min %u, largest %u, stack left %u, loop stack left %u", what,
           static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
           static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)),
           static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)),
-          static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
+          static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)),
+          static_cast<unsigned>(loop != nullptr ? uxTaskGetStackHighWaterMark(loop) : 0));
 }
 
 }  // namespace
