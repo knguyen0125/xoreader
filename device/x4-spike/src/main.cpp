@@ -47,6 +47,7 @@ class SdBookSource : public freeink::book::BookSource {
  public:
   bool open(const char* path) {
     file_ = SdMan.open(path, O_RDONLY);
+    if (file_) file_.contiguousRange(nullptr, nullptr);  // fast seeks when stored in one piece
     return static_cast<bool>(file_);
   }
   int32_t readAt(uint64_t offset, void* dst, uint32_t len) override {
@@ -61,7 +62,14 @@ class SdBookSource : public freeink::book::BookSource {
 
 class SdFontFile : public xo::FontFileSource {
  public:
-  explicit SdFontFile(FsFile file) : file_(std::move(file)) {}
+  explicit SdFontFile(FsFile file) : file_(std::move(file)) {
+    // On FAT32, a backward seek follows the cluster chain from the start of
+    // the file (about 1,000 clusters in a 34 MB CJK font). When the file is
+    // stored in one piece, contiguousRange() marks it, and SdFat then seeks
+    // with one calculation.
+    contiguous_ = file_.contiguousRange(nullptr, nullptr);
+  }
+  bool contiguous() const { return contiguous_; }
   int32_t readAt(uint32_t offset, void* dst, uint32_t len) override {
     if (!file_.seekSet(offset)) return -1;
     return file_.read(static_cast<uint8_t*>(dst), len);
@@ -70,6 +78,7 @@ class SdFontFile : public xo::FontFileSource {
 
  private:
   FsFile file_;
+  bool contiguous_ = false;
 };
 
 // Page cache files in one folder. One file is written at a time.
@@ -514,19 +523,68 @@ std::string findBook() {
   return std::string();
 }
 
+// Rewrites `path` into one contiguous piece (SdFat preAllocate), so seeks
+// are one calculation, not a walk along the cluster chain. Font files copied
+// into the gaps of deleted files end up fragmented (the 34 MB CJK body
+// sizes were). Runs once per file. Returns true when the file is now whole.
+bool makeContiguous(const std::string& path) {
+  FsFile in = SdMan.open(path.c_str(), O_RDONLY);
+  if (!in) return false;
+  if (in.contiguousRange(nullptr, nullptr)) return true;
+  const uint64_t size = in.fileSize();
+  const std::string tmp = path + ".tmp";
+  SdMan.remove(tmp.c_str());
+  FsFile out = SdMan.open(tmp.c_str(), O_RDWR | O_CREAT | O_TRUNC);
+  if (!out || !out.preAllocate(size)) {
+    Serial.printf("[FONT] %s: no contiguous space of %u bytes\n", path.c_str(), static_cast<unsigned>(size));
+    out.close();
+    SdMan.remove(tmp.c_str());
+    return false;
+  }
+  const uint32_t t0 = millis();
+  constexpr size_t kChunk = 16 * 1024;
+  std::unique_ptr<uint8_t[]> buf(new (std::nothrow) uint8_t[kChunk]);
+  bool ok = buf != nullptr;
+  uint64_t done = 0;
+  while (ok && done < size) {
+    const int n = in.read(buf.get(), kChunk);
+    ok = n > 0 && out.write(buf.get(), static_cast<size_t>(n)) == static_cast<size_t>(n);
+    done += n > 0 ? static_cast<uint64_t>(n) : 0;
+  }
+  ok = ok && done == size && out.sync();
+  in.close();
+  out.close();
+  if (ok) ok = SdMan.remove(path.c_str()) && SdMan.rename(tmp.c_str(), path.c_str());
+  if (!ok) SdMan.remove(tmp.c_str());
+  Serial.printf("[FONT] %s rewritten in one piece: %s, %u KB in %u ms\n", path.c_str(), ok ? "ok" : "FAILED",
+                static_cast<unsigned>(size / 1024), static_cast<unsigned>(millis() - t0));
+  return ok;
+}
+
 bool loadFonts() {
   int count = 0;
+  int contiguousCount = 0;
   for (const String& name : SdMan.listFiles("/xo/fonts", 64)) {
     if (!name.endsWith(".cpfont")) continue;
+    makeContiguous(std::string("/xo/fonts/") + name.c_str());
     FsFile f = SdMan.open((std::string("/xo/fonts/") + name.c_str()).c_str(), O_RDONLY);
-    if (f && fonts.addFile(name.c_str(), std::make_unique<SdFontFile>(std::move(f)))) ++count;
+    if (f) {
+      auto file = std::make_unique<SdFontFile>(std::move(f));
+      const bool contiguous = file->contiguous();
+      if (fonts.addFile(name.c_str(), std::move(file))) {
+        ++count;
+        if (contiguous) ++contiguousCount;
+        else Serial.printf("[FONT] %s is fragmented on the card: slow seeks\n", name.c_str());
+      }
+    }
   }
   std::string error;
   if (!fonts.finish(&error)) {
     Serial.printf("[ERR] fonts: %s\n", error.c_str());
     return false;
   }
-  Serial.printf("[FONT] %d files: %s\n", count, fonts.describe().c_str());
+  Serial.printf("[FONT] %d files (%d stored in one piece: fast seeks): %s\n", count, contiguousCount,
+                fonts.describe().c_str());
   return true;
 }
 
