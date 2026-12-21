@@ -107,6 +107,10 @@ class Reader {
   bool openWith(freeink::book::BookSource& source, freeink::book::CacheStorage& cache, const Options& options,
                 std::string* error);
   void setBudget(const ArenaBudget& budget) { budget_ = budget; }
+  // XOReader: allocates the work block now (after setBudget), so a host can
+  // take it before anything else splits the heap's one large free piece
+  // (CLAUDE.md pitfall 3). openWith() then keeps it. False when it does not fit.
+  bool reserveWorkBlock();
 #if XO_ENGINE
   // Use a font family that the caller loaded (the device reads it from SD).
   void useFonts(CpFamily* family) { externalFonts_ = family; }

@@ -191,6 +191,15 @@ bool Reader::open(const std::string& epubPath, const Options& options, std::stri
 }
 #endif
 
+bool Reader::reserveWorkBlock() {
+  const size_t want = budget_.layout > budget_.render ? budget_.layout : budget_.render;
+  if (layoutBuf_.size() == want) return true;
+  std::vector<uint8_t>().swap(layoutBuf_);
+  layoutBuf_.reserve(want);  // throws, or aborts without exceptions, when it does not fit
+  layoutBuf_.assign(want, 0);
+  return layoutBuf_.size() == want;
+}
+
 bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& options, std::string* error) {
   options_ = options;
   src_ = &source;
@@ -204,7 +213,10 @@ bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& op
   // the largest block, so it is allocated first: on the X4 the heap has one
   // large free piece, and a smaller block taken from it first can leave too
   // little contiguous memory.
-  layoutBuf_.assign(budget_.layout > budget_.render ? budget_.layout : budget_.render, 0);
+  if (!reserveWorkBlock()) {
+    *error = "the work block does not fit";
+    return false;
+  }
   bookBuf_.assign(budget_.book, 0);
   indexBuf_.assign(budget_.index, 0);
   bookArena_.init(bookBuf_.data(), bookBuf_.size());

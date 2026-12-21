@@ -109,7 +109,14 @@ class CpFamily {
   uint32_t fingerprint_ = 2166136261u;
 
   // Glyph record cache: two-way set-associative; key = file, style, codepoint.
+  // XO_SMALL_FONT_CACHE: a host firmware with less free heap (CrossPoint
+  // keeps about 149 KB free when a book opens; the spike 200 KB) trades
+  // some file reads for about 16 KB.
+#ifdef XO_SMALL_FONT_CACHE
+  static constexpr uint32_t kGlyphCacheSlots = 384;
+#else
   static constexpr uint32_t kGlyphCacheSlots = 768;
+#endif
   struct GlyphSlot {
     uint32_t key;  // file << 26 | style << 24 | codepoint (21 bits)
     uint8_t record[16];
@@ -119,7 +126,11 @@ class CpFamily {
   std::vector<GlyphSlot> glyphCache_;
 
   // Kerning cache: two-way set-associative; key = file, style, class pair.
+#ifdef XO_SMALL_FONT_CACHE
+  static constexpr uint32_t kKernCacheSlots = 256;
+#else
   static constexpr uint32_t kKernCacheSlots = 512;
+#endif
   struct KernSlot {
     uint32_t key;
     int8_t value;
@@ -138,7 +149,11 @@ class CpFamily {
   std::vector<ClassSlot> classCache_;
 
   // Bitmap cache: a ring of packed 2-bit bitmaps with a direct-mapped index.
+#ifdef XO_SMALL_FONT_CACHE
+  static constexpr uint32_t kBitmapBytes = 3 * 1024;
+#else
   static constexpr uint32_t kBitmapBytes = 6 * 1024;
+#endif
   static constexpr uint32_t kBitmapIndexSlots = 128;
   struct BitmapSlot {
     uint32_t key;    // file, style, data offset
@@ -175,7 +190,11 @@ class CpFamily {
 
   // Style tables in RAM: at most kMaxLoadedStyles at a time; the least
   // recently used one is unloaded (it reloads from the file on demand).
+#ifdef XO_SMALL_FONT_CACHE
+  static constexpr uint32_t kMaxLoadedStyles = 4;
+#else
   static constexpr uint32_t kMaxLoadedStyles = 6;
+#endif
   uint32_t useClock_ = 0;
 };
 
