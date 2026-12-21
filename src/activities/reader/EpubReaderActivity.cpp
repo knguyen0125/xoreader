@@ -1,3 +1,6 @@
+#if XO_ENGINE
+#include "XoReaderBook.h"
+#endif
 #include "EpubReaderActivity.h"
 
 #include <BlePageTurner.h>
@@ -240,6 +243,9 @@ ClipSelectionActivity::Selection lookupReturnSelectionFor(const ClippingResult& 
 }  // namespace
 
 EpubReaderActivity::~EpubReaderActivity() {
+#if XO_ENGINE
+  XoReaderBook::close();  // its blocks (about 110 KB) go back to the home screen
+#endif
   ImageBlock::setExtractor(nullptr, nullptr);
   // ActivityManager destroys activities with its RenderLock already held;
   // taking another here self-deadlocks (renderingMutex is non-recursive).
@@ -1814,6 +1820,10 @@ void EpubReaderActivity::renderBook() {
   buildViewportHeight = viewportHeight;
 
   const ReaderRenderSpec renderSpec = SETTINGS.readerRenderSpec(viewportWidth, viewportHeight);
+#if XO_ENGINE
+  renderBookXo(orientedMarginTop, orientedMarginRight, orientedMarginBottom, orientedMarginLeft);
+  return;
+#endif
 
   if (!section) {
     idlePrewarmOffset = 0;
@@ -3700,3 +3710,75 @@ CrossPointPosition EpubReaderActivity::getCurrentPosition() const {
   }
   return localPos;
 }
+
+#if XO_ENGINE
+void EpubReaderActivity::renderBookXo(const int marginTop, const int marginRight, const int marginBottom,
+                                      const int marginLeft) {
+  XoReaderBook::Layout layout;
+  layout.sizePt = SETTINGS.fontPointSize > 0 ? SETTINGS.fontPointSize : 14;
+  layout.marginTop = static_cast<int16_t>(marginTop);
+  layout.marginRight = static_cast<int16_t>(marginRight);
+  layout.marginBottom = static_cast<int16_t>(marginBottom);
+  layout.marginLeft = static_cast<int16_t>(marginLeft);
+  layout.hyphenate = SETTINGS.hyphenationEnabled != 0;
+  switch (SETTINGS.paragraphAlignment) {
+    case CrossPointSettings::JUSTIFIED: layout.align = "justify"; break;
+    case CrossPointSettings::LEFT_ALIGN: layout.align = "left"; break;
+    default: layout.align = "book"; break;
+  }
+  // Line height: the book's CSS (POC; the reader setting comes later).
+  layout.lineHeight = "book";
+
+  XoReaderBook* book = XoReaderBook::get(epub->getPath(), layout);
+  if (book == nullptr) {
+    renderer.clearScreen();
+    GUI.drawPopup(renderer, tr(STR_INDEX_FAILED));
+    automaticPageTurnActive = false;
+    return;
+  }
+  if (!section) {
+    if (!book->chapterReady(static_cast<size_t>(currentSpineIndex))) {
+      GUI.drawPopup(renderer, tr(STR_INDEXING));
+      pagesUntilFullRefresh = 1;
+    }
+    const uint32_t pages = book->layoutChapter(static_cast<size_t>(currentSpineIndex));
+    section = std::unique_ptr<Section>(new Section(epub, currentSpineIndex, renderer));
+    section->pageCount = static_cast<uint16_t>(pages > 65535 ? 65535 : pages);
+    if (pendingPageJump.has_value()) {
+      section->currentPage = *pendingPageJump;  // UINT16_MAX: the chapter's last page
+      pendingPageJump.reset();
+    } else {
+      section->currentPage = nextPageNumber < 0 ? 0 : nextPageNumber;
+    }
+    pendingOffsetJump.reset();
+    pendingAnchor.clear();
+  }
+  if (section->pageCount == 0) {
+    // An empty chapter (for example only an image the engine skips): show a
+    // blank page; a press moves on.
+    renderer.clearScreen();
+    renderStatusBar();
+    ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
+    return;
+  }
+  if (section->currentPage >= section->pageCount) section->currentPage = section->pageCount - 1;
+  if (section->currentPage < 0) section->currentPage = 0;
+
+  renderer.clearScreen();
+  if (!book->drawPage(renderer, static_cast<size_t>(currentSpineIndex), static_cast<uint32_t>(section->currentPage))) {
+    LOG_ERR("ERS", "XOReader could not draw ch %d p %d", currentSpineIndex, section->currentPage);
+  }
+  renderStatusBar();
+  ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
+  lastRenderCompleteMs = millis();
+  markPageRendered();
+
+  if (currentSpineIndex != lastSavedSpineIndex || section->currentPage != lastSavedPage) {
+    if (saveProgress(currentSpineIndex, section->currentPage, section->pageCount)) {
+      lastSavedSpineIndex = currentSpineIndex;
+      lastSavedPage = section->currentPage;
+      lastSavedPageCount = section->pageCount;
+    }
+  }
+}
+#endif

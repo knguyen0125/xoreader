@@ -238,6 +238,11 @@ class EpubReaderActivity final : public ReaderActivity {
 
   void renderContents(std::unique_ptr<Page> page, int orientedMarginTop, int orientedMarginRight,
                       int orientedMarginBottom, int orientedMarginLeft);
+#if XO_ENGINE
+  // XOReader POC: lays out and draws the current page with the XOReader
+  // engine instead of Section/Page (renderBook's tail).
+  void renderBookXo(int marginTop, int marginRight, int marginBottom, int marginLeft);
+#endif
   bool drawClippingHighlights(const Page& page, int fontId, int orientedMarginTop, int orientedMarginLeft) const;
   void renderStatusBar() const;
   void applyOrientation(uint8_t orientation);

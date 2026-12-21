@@ -1,0 +1,232 @@
+#include "XoReaderBook.h"
+
+#if XO_ENGINE
+
+#include <GfxRenderer.h>
+#include <HalStorage.h>
+#include <Logging.h>
+#include <esp_heap_caps.h>
+#include <render/PageRenderer.h>
+
+#include <cstring>
+#include <new>
+
+namespace {
+
+using freeink::book::BookSource;
+using freeink::book::CacheStorage;
+using freeink::book::FrameFormat;
+using freeink::book::FrameRotation;
+using freeink::book::FrameTarget;
+
+// The engine's fonts: the .cpfont family copied to the SD card by
+// scripts/stage-x4-sd.sh in the XOReader repo.
+constexpr const char* kFontDir = "/xo/fonts";
+constexpr const char* kCacheRoot = "/.crosspoint/xo";
+
+uint32_t fnv1a(const std::string& s) {
+  uint32_t h = 2166136261u;
+  for (const char c : s) h = (h ^ static_cast<uint8_t>(c)) * 16777619u;
+  return h;
+}
+
+class SdBookSource : public BookSource {
+ public:
+  bool open(const std::string& path) { return Storage.openFileForRead("XO", path, file_); }
+  int32_t readAt(uint64_t offset, void* dst, uint32_t len) override {
+    if (!file_.seekSet(static_cast<size_t>(offset))) return -1;
+    return file_.read(dst, len);
+  }
+  uint64_t size() const override { return const_cast<HalFile&>(file_).fileSize(); }
+
+ private:
+  HalFile file_;
+};
+
+class SdFontFile : public xo::FontFileSource {
+ public:
+  explicit SdFontFile(HalFile file) : file_(std::move(file)) {}
+  int32_t readAt(uint32_t offset, void* dst, uint32_t len) override {
+    if (!file_.seekSet(offset)) return -1;
+    return file_.read(dst, len);
+  }
+  uint32_t size() const override { return static_cast<uint32_t>(const_cast<HalFile&>(file_).fileSize()); }
+
+ private:
+  HalFile file_;
+};
+
+// Page cache files of one book in one folder; one file is written at a time.
+class SdCacheStorage : public CacheStorage {
+ public:
+  bool init(const std::string& dir) {
+    dir_ = dir;
+    return Storage.ensureDirectoryExists(dir.c_str());
+  }
+  bool exists(const char* name) override { return Storage.exists(path(name).c_str()); }
+  bool remove(const char* name) override { return Storage.remove(path(name).c_str()); }
+  int64_t fileSize(const char* name) override {
+    HalFile f = Storage.open(path(name).c_str(), O_RDONLY);
+    return f ? static_cast<int64_t>(f.fileSize()) : -1;
+  }
+  int32_t readAt(const char* name, uint32_t offset, void* dst, uint32_t len) override {
+    if (readName_ != name || !readFile_) {
+      readFile_ = Storage.open(path(name).c_str(), O_RDONLY);
+      readName_ = name;
+      if (!readFile_) return -1;
+    }
+    if (!readFile_.seekSet(offset)) return -1;
+    return readFile_.read(dst, len);
+  }
+  bool beginWrite(const char* name) override {
+    readFile_.close();
+    readName_.clear();
+    writeFile_ = Storage.open(path(name).c_str(), O_RDWR | O_CREAT | O_TRUNC);
+    return static_cast<bool>(writeFile_);
+  }
+  bool write(const void* data, uint32_t len) override { return writeFile_.write(data, len) == len; }
+  bool endWrite() override {
+    writeFile_.flush();
+    return writeFile_.close();
+  }
+  int32_t readBackAt(uint32_t offset, void* dst, uint32_t len) override {
+    if (!writeFile_) return -1;
+    const size_t end = writeFile_.position();
+    if (!writeFile_.seekSet(offset)) return -1;
+    const int32_t n = writeFile_.read(dst, len);
+    writeFile_.seekSet(end);
+    return n;
+  }
+
+ private:
+  std::string path(const char* name) const { return dir_ + "/" + name; }
+  std::string dir_;
+  std::string readName_;
+  HalFile readFile_;
+  HalFile writeFile_;
+};
+
+std::unique_ptr<XoReaderBook> gBook;
+
+void logHeap(const char* what) {
+  LOG_INF("XO", "[MEM] %s: free %u, min %u, largest %u", what,
+          static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
+          static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)),
+          static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
+}
+
+}  // namespace
+
+struct XoReaderBook::Files {
+  SdBookSource book;
+  SdCacheStorage cache;
+};
+
+XoReaderBook* XoReaderBook::get(const std::string& epubPath, const Layout& layout) {
+  if (gBook && gBook->path_ == epubPath && gBook->layout_ == layout) return gBook.get();
+  gBook.reset();  // free the old book first: its blocks are large
+  std::unique_ptr<XoReaderBook> book(new (std::nothrow) XoReaderBook());
+  if (!book || !book->open(epubPath, layout)) return nullptr;
+  gBook = std::move(book);
+  return gBook.get();
+}
+
+void XoReaderBook::close() { gBook.reset(); }
+
+XoReaderBook::~XoReaderBook() = default;
+
+bool XoReaderBook::open(const std::string& epubPath, const Layout& layout) {
+  path_ = epubPath;
+  layout_ = layout;
+  logHeap("before open");
+  files_.reset(new (std::nothrow) Files());
+  fonts_.reset(new (std::nothrow) xo::CpFamily());
+  reader_.reset(new (std::nothrow) xo::Reader());
+  if (!files_ || !fonts_ || !reader_) return false;
+
+  // Fonts first: they are small and long-lived.
+  int count = 0;
+  HalFile dir = Storage.open(kFontDir);
+  if (dir && dir.isDirectory()) {
+    for (HalFile f = dir.openNextFile(); f; f = dir.openNextFile()) {
+      char name[96] = {};
+      f.getName(name, sizeof(name));
+      const size_t n = strlen(name);
+      if (n < 8 || strcmp(name + n - 7, ".cpfont") != 0) continue;
+      if (fonts_->addFile(name, std::unique_ptr<xo::FontFileSource>(new SdFontFile(std::move(f))))) ++count;
+    }
+  }
+  std::string error;
+  if (count == 0 || !fonts_->finish(&error)) {
+    LOG_ERR("XO", "no .cpfont family in %s (%s)", kFontDir, error.c_str());
+    return false;
+  }
+  if (!files_->book.open(epubPath)) {
+    LOG_ERR("XO", "cannot open %s", epubPath.c_str());
+    return false;
+  }
+  char dirName[64];
+  snprintf(dirName, sizeof(dirName), "%s/%08x", kCacheRoot, static_cast<unsigned>(fnv1a(epubPath)));
+  Storage.ensureDirectoryExists(kCacheRoot);
+  if (!files_->cache.init(dirName)) {
+    LOG_ERR("XO", "cannot create %s", dirName);
+    return false;
+  }
+
+  // The spike's budget (XOReader CLAUDE.md, section 5): the 64 KB work block
+  // is allocated first, by openWith.
+  xo::ArenaBudget budget;
+  budget.book = 32 * 1024;
+  budget.layout = 64 * 1024;
+  budget.render = 0;
+  budget.sheet = 32 * 1024;
+  budget.index = 8 * 1024;
+  budget.glyph = 0;
+  reader_->setBudget(budget);
+  reader_->useFonts(fonts_.get());
+  xo::Options options;
+  options.sizePt = layout.sizePt;
+  options.antialias = false;
+  options.hyphenate = layout.hyphenate;
+  options.align = layout.align;
+  options.lineHeight = layout.lineHeight;
+  options.marginTop = layout.marginTop;
+  options.marginRight = layout.marginRight;
+  options.marginBottom = layout.marginBottom;
+  options.marginLeft = layout.marginLeft;
+  // CrossPoint builds without exceptions: a failed allocation in the engine
+  // aborts. XOReaderBook::get frees the previous book first to avoid that.
+  const bool opened = reader_->openWith(files_->book, files_->cache, options, &error);
+  logHeap("after open");
+  if (!opened) {
+    LOG_ERR("XO", "open failed: %s", error.c_str());
+    return false;
+  }
+  LOG_INF("XO", "opened %s: %u chapters, %d font files", epubPath.c_str(),
+          static_cast<unsigned>(reader_->chapterCount()), count);
+  return true;
+}
+
+uint32_t XoReaderBook::layoutChapter(size_t index) {
+  const uint32_t t0 = millis();
+  const xo::ChapterInfo& info = reader_->layoutChapter(index);
+  LOG_INF("XO", "[LAYOUT] ch %u: %u pages in %u ms", static_cast<unsigned>(index), static_cast<unsigned>(info.pages),
+          static_cast<unsigned>(millis() - t0));
+  return info.pages;
+}
+
+bool XoReaderBook::drawPage(GfxRenderer& renderer, size_t index, uint32_t page) {
+  uint8_t* fb = renderer.getFrameBuffer();
+  if (fb == nullptr) return false;
+  // The X4 panel frame: 800 x 480, 1 bit per pixel; the page is portrait.
+  FrameTarget target{fb, 800, 480, 100, FrameFormat::X4Sharp, FrameRotation::Portrait};
+  const uint32_t t0 = millis();
+  if (!reader_->beginPage(index, page)) return false;
+  const auto status = reader_->drawOpenPage(target);
+  reader_->endPage();
+  LOG_DBG("XO", "[PAGE] ch %u p %u drawn in %u ms", static_cast<unsigned>(index), static_cast<unsigned>(page + 1),
+          static_cast<unsigned>(millis() - t0));
+  return status == freeink::book::BookStatus::Ok;
+}
+
+#endif  // XO_ENGINE
