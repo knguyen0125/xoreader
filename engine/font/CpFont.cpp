@@ -124,6 +124,12 @@ struct CpFamily::Style {
   }
   std::vector<uint8_t> leftDense;
   std::vector<uint8_t> rightDense;
+  // Advances (1/16 px) of the dense codepoints, filled on first use, so
+  // layout needs no glyph record for Latin and Vietnamese text.
+  // kNoAdvance: not looked up yet; kMissing: no glyph.
+  static constexpr int16_t kNoAdvance = INT16_MIN;
+  static constexpr int16_t kMissing = INT16_MIN + 1;
+  std::vector<int16_t> advances;
   int32_t glyphIndex(uint32_t cp) const;
 
 
@@ -251,6 +257,7 @@ CpFamily::Style* CpFamily::styleTables(const SizeFile& f, uint8_t style) {
   if (loaded >= kMaxLoadedStyles && oldest != nullptr) {
     oldest->loaded = false;
     releaseTables(*oldest);
+    std::vector<int16_t>().swap(oldest->advances);
     std::vector<uint8_t>().swap(oldest->leftDense);
     std::vector<uint8_t>().swap(oldest->rightDense);
   }
@@ -347,6 +354,26 @@ CpFamily::Style* CpFamily::styleTables(const SizeFile& f, uint8_t style) {
     s.ligatureCount = 0;
   }
   return &s;
+}
+
+bool CpFamily::advance16(const SizeFile& f, uint8_t style, uint32_t cp, int16_t* out) {
+  Style* s = styleTables(f, resolveStyle(f, style));
+  const int32_t at = Style::denseIndex(cp);
+  if (s != nullptr && at >= 0) {
+    if (s->advances.empty()) s->advances.assign(Style::kDense + Style::kVietN, Style::kNoAdvance);
+    int16_t& a = s->advances[static_cast<size_t>(at)];
+    if (a == Style::kNoAdvance) {
+      const uint8_t* g = glyphRecord(f, style, cp);
+      a = g != nullptr ? static_cast<int16_t>(rd16(g + 2)) : Style::kMissing;
+    }
+    if (a == Style::kMissing) return false;
+    *out = a;
+    return true;
+  }
+  const uint8_t* g = glyphRecord(f, style, cp);
+  if (g == nullptr) return false;
+  *out = static_cast<int16_t>(rd16(g + 2));
+  return true;
 }
 
 const uint8_t* CpFamily::glyphRecord(const SizeFile& f, uint8_t style, uint32_t cp) {
@@ -687,12 +714,15 @@ class CpFamily::Face : public freeink::font::RasterFont {
 
   bool hasGlyph(uint32_t codepoint) const override {
     const SizeFile* f = family_->pick(28);
-    return f != nullptr && family_->glyphRecord(*f, style_, codepoint) != nullptr;
+    if (f == nullptr) return false;
+    // The character table answers this; no glyph record is read.
+    const Style* s = family_->styleTables(*f, style_);
+    return s != nullptr && s->glyphIndex(codepoint) >= 0;
   }
   int16_t advance(uint32_t codepoint, uint16_t sizePx, uint8_t) override {
     const SizeFile* f = family_->pick(sizePx);
-    const uint8_t* g = f != nullptr ? family_->glyphRecord(*f, style_, codepoint) : nullptr;
-    return g != nullptr ? static_cast<int16_t>((rd16(g + 2) + 8) >> 4) : 0;
+    int16_t a = 0;
+    return f != nullptr && family_->advance16(*f, style_, codepoint, &a) ? static_cast<int16_t>((a + 8) >> 4) : 0;
   }
   int16_t lineHeight(uint16_t sizePx) override {
     const SizeFile* f = family_->pick(sizePx);
@@ -750,8 +780,8 @@ class CpFamily::Fine : public freeink::book::FineMetrics {
   explicit Fine(CpFamily* family) : family_(family) {}
   int32_t advance16(uint32_t codepoint, uint16_t sizePx, uint8_t styleFlags) override {
     const SizeFile* f = family_->pick(sizePx);
-    const uint8_t* g = f != nullptr ? family_->glyphRecord(*f, styleFlags & 3, codepoint) : nullptr;
-    return g != nullptr ? rd16(g + 2) : 0;  // 12.4 fixed point = 1/16 px
+    int16_t a = 0;
+    return f != nullptr && family_->advance16(*f, styleFlags & 3, codepoint, &a) ? a : 0;  // 1/16 px
   }
   int32_t kerning16(uint32_t left, uint32_t right, uint16_t sizePx, uint8_t styleFlags) override {
     const SizeFile* f = family_->pick(sizePx);
@@ -910,7 +940,7 @@ size_t CpFamily::memoryBytes() const {
              bitmapIndex_.size() * sizeof(BitmapSlot) + bitmapScratch_.capacity();
   for (const auto& f : files_) {
     n += sizeof(SizeFile);
-    for (const auto& s : f->styles) n += s.leftDense.capacity() + s.rightDense.capacity();
+    for (const auto& s : f->styles) n += s.leftDense.capacity() + s.rightDense.capacity() + s.advances.capacity() * 2;
   }
   for (const auto& t : shared_) n += sizeof(SharedTables) + t->intervals.capacity() + t->ligatures.capacity();
   return n;

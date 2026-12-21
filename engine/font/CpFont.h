@@ -101,6 +101,8 @@ class CpFamily {
 
   // Used by the faces.
   const uint8_t* glyphRecord(const SizeFile& f, uint8_t style, uint32_t cp);
+  // The advance in 1/16 px; false when the font has no glyph for cp.
+  bool advance16(const SizeFile& f, uint8_t style, uint32_t cp, int16_t* out);
   int8_t kern(const SizeFile& f, uint8_t style, uint32_t left, uint32_t right);
   const uint8_t* bitmap(const SizeFile& f, uint8_t style, const uint8_t* record);
   const uint8_t* pageGlyph(const SizeFile& f, uint8_t style, const uint8_t* record);
