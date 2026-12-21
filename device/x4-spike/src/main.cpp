@@ -261,6 +261,10 @@ void showWaitBox(const char* text, bool fbHoldsPage) {
 bool step(int dir);
 void dropQueuedPresses(const char* why);
 
+// The direction of the last turn: prepareNext() prepares the page in this
+// direction, so a run of back turns is as fast as forward turns.
+int prepDir = +1;
+
 // The page opened ahead of time while the device waited (prepareNext()).
 bool prepared = false;
 size_t prepChapter = 0;
@@ -397,17 +401,17 @@ void prepareNext() {
   // the cache (reading its index takes about 50 ms). Otherwise a press lays
   // it out behind the "Preparing chapter" box, so a press never waits on a
   // silent layout.
-  const size_t into = stepInto(+1);
+  const size_t into = stepInto(prepDir);
   if (into != SIZE_MAX && !reader->chapter(into).laidOut) {
     if (!reader->chapterReady(into)) {
       Serial.printf("[PREP] ch %u not laid out: it is laid out on the press\n", static_cast<unsigned>(into));
       return;
     }
-    ensureStepLaidOut(+1, chapter, page, "next chapter, cached");
+    ensureStepLaidOut(prepDir, chapter, page, prepDir > 0 ? "next chapter, cached" : "previous chapter, cached");
   }
   size_t c = 0;
   uint32_t p = 0;
-  if (!peek(+1, &c, &p)) return;
+  if (!peek(prepDir, &c, &p)) return;
   const uint32_t t0 = millis();
   Serial.printf("[PREP] start ch %u p %u\n", static_cast<unsigned>(c), static_cast<unsigned>(p + 1));
   if (reader->beginPage(c, p)) {
@@ -728,6 +732,7 @@ void loop() {
   if (dir != 0 && !moved_ok) Serial.println("[INPUT] no page in that direction");
   if (moved_ok) {
     Serial.printf("[INPUT] turn to ch %u p %u\n", static_cast<unsigned>(chapter), static_cast<unsigned>(page + 1));
+    prepDir = dir;
     showPage(pressedAt);
     uint8_t queued = 0;
     if (input.popPress(queued)) {
