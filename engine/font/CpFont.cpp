@@ -46,6 +46,31 @@ Slot& wayOf(std::vector<Slot>& cache, uint32_t hash, Match match, bool* hit, boo
   return victim;
 }
 
+// The same with 4 ways and "not recently used" replacement: a hit marks
+// its way; the victim is the first unmarked way, and when all four are
+// marked, the marks are cleared first. Fewer conflict misses than 2 ways
+// at the same size (Vietnamese text uses about 650 glyph keys).
+template <typename Slot, typename Match>
+Slot& way4Of(std::vector<Slot>& cache, uint32_t hash, Match match, bool* hit) {
+  Slot* set = &cache[(hash % (cache.size() / 4)) * 4];
+  for (int w = 0; w < 4; ++w) {
+    if (match(set[w])) {
+      *hit = true;
+      set[w].recent = true;
+      return set[w];
+    }
+  }
+  *hit = false;
+  for (int w = 0; w < 4; ++w) {
+    if (!set[w].recent) {
+      set[w].recent = true;
+      return set[w];
+    }
+  }
+  for (int w = 1; w < 4; ++w) set[w].recent = false;
+  return set[0];
+}
+
 uint16_t rd16(const uint8_t* p) { return static_cast<uint16_t>(p[0] | p[1] << 8); }
 int16_t rds16(const uint8_t* p) { return static_cast<int16_t>(rd16(p)); }
 uint32_t rd32(const uint8_t* p) { return p[0] | p[1] << 8 | p[2] << 16 | static_cast<uint32_t>(p[3]) << 24; }
@@ -85,8 +110,17 @@ struct CpFamily::Style {
   // In RAM once loaded.
   std::vector<uint8_t> intervals;  // 12 B: start, end, first glyph index
   // Kerning classes: a dense table for codepoints below kDense (Latin and
-  // Vietnamese base letters); others are looked up in the file.
+  // Vietnamese base letters) and for the Vietnamese toned letters
+  // (U+1EA0-U+1EFF, at kDense + cp - kViet0); others are looked up in the
+  // file (a binary search, about 8 reads).
   static constexpr uint32_t kDense = 0x250;
+  static constexpr uint32_t kViet0 = 0x1EA0;
+  static constexpr uint32_t kVietN = 0x60;
+  static int32_t denseIndex(uint32_t cp) {
+    if (cp < kDense) return static_cast<int32_t>(cp);
+    if (cp - kViet0 < kVietN) return static_cast<int32_t>(kDense + cp - kViet0);
+    return -1;
+  }
   std::vector<uint8_t> leftDense;
   std::vector<uint8_t> rightDense;
   std::vector<uint8_t> ligatures;  // 8 B: (cp1 << 16 | cp2), ligature cp
@@ -175,9 +209,10 @@ CpFamily::Style* CpFamily::styleTables(const SizeFile& f, uint8_t style) {
   bool ok = read(f, s.intervalsAt, s.intervals.data(), static_cast<uint32_t>(s.intervals.size())) &&
             (s.ligatures.empty() ||
              read(f, s.ligaturesAt, s.ligatures.data(), static_cast<uint32_t>(s.ligatures.size())));
-  // Dense class tables: read each class table in chunks, keep the low codepoints.
-  s.leftDense.assign(Style::kDense, 0);
-  s.rightDense.assign(Style::kDense, 0);
+  // Dense class tables: read each class table in chunks, keep the low
+  // codepoints and the Vietnamese toned letters.
+  s.leftDense.assign(Style::kDense + Style::kVietN, 0);
+  s.rightDense.assign(Style::kDense + Style::kVietN, 0);
   uint8_t chunk[3 * 64];
   for (int side = 0; side < 2 && ok; ++side) {
     const uint32_t at = side == 0 ? s.kernLeftAt : s.kernRightAt;
@@ -189,11 +224,12 @@ CpFamily::Style* CpFamily::styleTables(const SizeFile& f, uint8_t style) {
       bool past = false;
       for (uint32_t k = 0; k < n && ok; ++k) {
         const uint16_t cp = rd16(chunk + k * 3);
-        if (cp >= Style::kDense) {
+        if (cp >= Style::kViet0 + Style::kVietN) {
           past = true;
           break;
         }
-        dense[cp] = chunk[k * 3 + 2];
+        const int32_t at = Style::denseIndex(cp);
+        if (at >= 0) dense[static_cast<size_t>(at)] = chunk[k * 3 + 2];
       }
       if (past) break;  // the table is sorted
     }
@@ -211,7 +247,7 @@ const uint8_t* CpFamily::glyphRecord(const SizeFile& f, uint8_t style, uint32_t 
   const uint8_t id = resolveStyle(f, style);
   const uint32_t key = static_cast<uint32_t>(f.id) << 26 | static_cast<uint32_t>(id) << 24 | (cp & 0xFFFFFF);
   bool hit = false;
-  GlyphSlot& slot = wayOf(glyphCache_, mix(key ^ (key & 0x1FFFFF) * 0x9E3779B1u), [&](const GlyphSlot& s) { return s.key == key; }, &hit);
+  GlyphSlot& slot = way4Of(glyphCache_, mix(key ^ (key & 0x1FFFFF) * 0x9E3779B1u), [&](const GlyphSlot& s) { return s.key == key; }, &hit);
   if (hit) {
     ++stats_.glyphHits;
     return slot.present ? slot.record : nullptr;
@@ -257,7 +293,7 @@ int8_t CpFamily::kern(const SizeFile& f, uint8_t style, uint32_t left, uint32_t 
   const uint32_t key = static_cast<uint32_t>(f.id) << 26 | static_cast<uint32_t>(resolveStyle(f, style)) << 24 |
                        static_cast<uint32_t>(l) << 8 | r;
   bool hit = false;
-  KernSlot& slot = wayOf(kernCache_, mix(key), [&](const KernSlot& s) { return s.key == key; }, &hit);
+  KernSlot& slot = way4Of(kernCache_, mix(key), [&](const KernSlot& s) { return s.key == key; }, &hit);
   if (hit) {
     ++stats_.kernHits;
     return slot.value;
@@ -273,7 +309,8 @@ int8_t CpFamily::kern(const SizeFile& f, uint8_t style, uint32_t left, uint32_t 
 // The kerning class of a codepoint: the dense table for low codepoints, a
 // binary search in the file for the others (3-byte entries, sorted).
 uint8_t CpFamily::kernClass(const SizeFile& f, const Style& s, bool left, uint32_t cp) {
-  if (cp < Style::kDense) return (left ? s.leftDense : s.rightDense)[cp];
+  const int32_t dense = Style::denseIndex(cp);
+  if (dense >= 0) return (left ? s.leftDense : s.rightDense)[static_cast<size_t>(dense)];
   if (cp > 0xFFFF) return 0;
   const uint32_t key = static_cast<uint32_t>(f.id) << 26 | static_cast<uint32_t>(&s - f.styles) << 24 |
                        (left ? 1u : 0u) << 23;
