@@ -75,9 +75,12 @@ class SdBookSource : public BookSource {
   HalFile file_;
 };
 
+// A font file opened on demand: the family keeps only the files it reads
+// open (release() frees the handle, about 0.6 KB).
 class SdFontFile : public xo::FontFileSource {
  public:
-  explicit SdFontFile(HalFile file) : file_(std::move(file)) {
+  SdFontFile(HalFile file, std::string path) : file_(std::move(file)), path_(std::move(path)) {
+    size_ = static_cast<uint32_t>(file_.fileSize());
     // Fast seeks when stored in one piece (XOReader pitfall 20: the 34 MB
     // CJK font files make every read walk the cluster chain otherwise).
     contiguous_ = file_.markContiguous();
@@ -85,13 +88,24 @@ class SdFontFile : public xo::FontFileSource {
   bool contiguous() const { return contiguous_; }
   int32_t readAt(uint32_t offset, void* dst, uint32_t len) override {
     IoTimer t(gIo.font);
+    if (!file_) {
+      file_ = Storage.open(path_.c_str(), O_RDONLY);
+      if (!file_) return -1;
+      file_.markContiguous();
+    }
     if (!file_.seekSet(offset)) return -1;
     return file_.read(dst, len);
   }
-  uint32_t size() const override { return static_cast<uint32_t>(const_cast<HalFile&>(file_).fileSize()); }
+  uint32_t size() const override { return size_; }
+  void release() override {
+    if (file_) file_.close();
+    file_ = HalFile();  // frees the handle's memory too
+  }
 
  private:
   HalFile file_;
+  std::string path_;
+  uint32_t size_ = 0;
   bool contiguous_ = false;
 };
 
@@ -267,7 +281,7 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
       f.getName(name, sizeof(name));
       const size_t n = strlen(name);
       if (n < 8 || strcmp(name + n - 7, ".cpfont") != 0) continue;
-      auto* source = new SdFontFile(std::move(f));
+      auto* source = new SdFontFile(std::move(f), std::string(kFontDir) + "/" + name);
       if (!source->contiguous()) LOG_ERR("XO", "[FONT] %s is fragmented: reads are slow", name);
       if (fonts_->addFile(name, std::unique_ptr<xo::FontFileSource>(source))) ++count;
     }
@@ -277,6 +291,8 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
     LOG_ERR("XO", "no .cpfont family in %s (%s)", kFontDir, error.c_str());
     return false;
   }
+  fonts_->releaseFiles();  // each opens again on its first read
+  logHeap("font files closed");
   logHeap("fonts");
   // Still needed: the book block (at least about 4 KB), the index block,
   // and about 13 KB for the XML parser during a layout (outside the blocks).
