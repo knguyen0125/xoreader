@@ -143,6 +143,14 @@ void logFonts() {
                 s.bitmapHits, s.bitmapMisses, s.reads);
 }
 
+// Anti-aliasing (4 gray levels). Off: one black-and-white pass and one
+// fast refresh per page (about 0.6 s). On: the B/W pass, two gray planes,
+// a gray refresh and a restore pass (about 0.84 s). A firmware setting for
+// now: change it and reflash.
+constexpr bool kAntialias = false;
+// The first (or only) pass of a page.
+constexpr FrameFormat kFirstPass = kAntialias ? FrameFormat::X4Bw : FrameFormat::X4Sharp;
+
 void message(const char* text) {
   Serial.printf("[MSG] %s\n", text);
 }
@@ -223,7 +231,7 @@ void showWaitBox(const char* text, bool fbHoldsPage) {
   const uint32_t t0 = millis();
   uint8_t* fb = display.getFrameBuffer();
   if (!fbHoldsPage) {
-    FrameTarget target{fb, 800, 480, 100, FrameFormat::X4Bw, FrameRotation::Portrait};
+    FrameTarget target{fb, 800, 480, 100, kFirstPass, FrameRotation::Portrait};
     memset(fb, 0xFF, 48000);
     if (reader->beginPage(chapter, page)) {
       reader->drawOpenPage(target);
@@ -264,7 +272,7 @@ BookStatus prepStatus = BookStatus::Ok;
 
 void showPage(uint32_t pressedAt = 0) {
   uint8_t* fb = display.getFrameBuffer();
-  FrameTarget target{fb, 800, 480, 100, FrameFormat::X4Bw, FrameRotation::Portrait};
+  FrameTarget target{fb, 800, 480, 100, kFirstPass, FrameRotation::Portrait};
   const uint32_t t0 = millis();
   const bool wasPrepared = prepared && prepChapter == chapter && prepPage == page;
   BookStatus st = BookStatus::Ok;
@@ -286,6 +294,30 @@ void showPage(uint32_t pressedAt = 0) {
   prepared = false;
   prepDrawn = false;
   const uint32_t t1 = millis();
+  if (!kAntialias) {
+    // One pass, one refresh: the frame buffer keeps the page (for the box).
+    display.displayBuffer(pagesShown % 10 == 0 ? EInkDisplay::HALF_REFRESH : EInkDisplay::FAST_REFRESH);
+    const uint32_t t2 = millis();
+    dropQueuedPresses("before the new page was visible");
+    const size_t storeUsed = reader->pageStoreUsed(), storeCap = reader->pageStoreCap();
+    reader->endPage();
+    ++pagesShown;
+    Serial.printf("[PAGE] ch %u p %u/%u status %s: render bw %u ms, bw refresh %u ms, total %u ms (AA off); "
+                  "glyph store %u/%u B\n",
+                  static_cast<unsigned>(chapter), static_cast<unsigned>(page + 1),
+                  static_cast<unsigned>(reader->chapter(chapter).pages), freeink::book::bookStatusName(st),
+                  static_cast<unsigned>(t1 - t0), static_cast<unsigned>(t2 - t1), static_cast<unsigned>(t2 - t0),
+                  static_cast<unsigned>(storeUsed), static_cast<unsigned>(storeCap));
+    if (pressedAt != 0) {
+      Serial.printf("[TURN] %s page: press to refresh start %u ms, press to page done %u ms (open+draw %u, "
+                    "bw refresh %u)\n",
+                    wasPrepared ? "prepared" : "cold", static_cast<unsigned>(t1 - pressedAt),
+                    static_cast<unsigned>(t2 - pressedAt), static_cast<unsigned>(t1 - t0),
+                    static_cast<unsigned>(t2 - t1));
+    }
+    logHeap("after page");
+    return;
+  }
   if (pagesShown % 10 == 0) {
     display.displayBuffer(EInkDisplay::HALF_REFRESH);
     display.preconditionGrayscale();
@@ -381,7 +413,7 @@ void prepareNext() {
     // Draw its B/W pass now: the frame buffer is free while the device waits
     // (the panel keeps the shown page in its own RAM).
     uint8_t* fb = display.getFrameBuffer();
-    FrameTarget target{fb, 800, 480, 100, FrameFormat::X4Bw, FrameRotation::Portrait};
+    FrameTarget target{fb, 800, 480, 100, kFirstPass, FrameRotation::Portrait};
     memset(fb, 0xFF, 48000);
     prepStatus = reader->drawOpenPage(target);
     prepDrawn = true;
@@ -541,6 +573,7 @@ void setup() {
   reader->useFonts(&fonts);
   xo::Options options;
   options.sizePt = 14;
+  options.antialias = kAntialias;
   std::string error;
   const uint32_t t0 = millis();
   bool opened = false;
