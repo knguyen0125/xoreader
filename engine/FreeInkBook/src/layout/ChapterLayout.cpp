@@ -9,6 +9,7 @@
 // attributes. Memory remains O(paragraph + page).
 
 #include "layout/ChapterLayout.h"
+#include "text/MissingGlyph.h"
 
 #include <new>
 
@@ -1548,6 +1549,9 @@ class LayoutEngine : public XmlHandler {
     FineMetrics* fine = params_.fine;
     int32_t adv = fine != nullptr ? fine->advance16(cp, sizePx, flags)
                                   : params_.font->advance(cp, sizePx, flags) * 16;
+    if (adv == 0 && missingGlyph::showsBox(cp) && !params_.font->covers(cp)) {
+      adv = missingGlyph::advance16(sizePx);  // XOReader: drawn as a box
+    }
     if (prevCp != 0) {
       adv += fine != nullptr ? fine->kerning16(prevCp, cp, sizePx, flags)
                              : params_.font->kerning(prevCp, cp, sizePx, flags) * 16;

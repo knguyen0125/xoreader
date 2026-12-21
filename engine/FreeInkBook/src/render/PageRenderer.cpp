@@ -1,6 +1,7 @@
 // FreeInkBook — Page → 1bpp framebuffer compositor.
 
 #include "render/PageRenderer.h"
+#include "text/MissingGlyph.h"
 
 #include <string.h>
 
@@ -322,6 +323,25 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
             }
           }
         }
+      }
+      if (glyph == nullptr && missingGlyph::showsBox(cp)) {
+        // XOReader: no font covers cp: a hollow box (as layout measured it).
+        const int32_t w = missingGlyph::advance16(run.sizePx) >> 4;
+        const int32_t h = run.sizePx * 70 / 100;
+        const int32_t x0 = penX + 1, x1 = penX + w - 2, y0 = run.baselineY - h, y1 = run.baselineY - 1;
+        if (x1 > x0 && y1 > y0) {
+          const int32_t boxes[4][4] = {{x0, y0, x1 - x0 + 1, 1}, {x0, y1, x1 - x0 + 1, 1},
+                                       {x0, y0, 1, y1 - y0 + 1}, {x1, y0, 1, y1 - y0 + 1}};
+          for (const auto& b : boxes) {
+            add(nullptr, b[0], b[1], b[2], b[3], 1);
+            for (int32_t y = b[1]; y < b[1] + b[3]; ++y) {
+              for (int32_t x = b[0]; x < b[0] + b[2]; ++x) inkPixel(target, x, y, 255);
+            }
+          }
+        }
+        pen16 += missingGlyph::advance16(run.sizePx);
+        prev = 0;
+        continue;
       }
       pen16 += fine != nullptr ? fine->advance16(cp, run.sizePx, run.styleFlags)
                                : fonts.advance(cp, run.sizePx, run.styleFlags) * 16;
