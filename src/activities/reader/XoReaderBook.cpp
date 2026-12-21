@@ -155,13 +155,9 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout) {
   budget.index = 4 * 1024;
   budget.glyph = 0;
   reader_->setBudget(budget);
-  // The engine needs the work block in one piece, the book and index blocks,
-  // about 22 KB of fonts and 13 KB for the XML parser during a layout.
-  const size_t need = budget.layout + budget.book + budget.index + 22 * 1024 + 13 * 1024;
-  if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) < budget.layout + 1024 ||
-      heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < need) {
-    LOG_ERR("XO", "not enough memory: need %u B with a %u B block", static_cast<unsigned>(need),
-            static_cast<unsigned>(budget.layout));
+  logHeap("engine objects");
+  if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) < budget.layout + 1024) {
+    LOG_ERR("XO", "not enough memory: no free piece of %u B", static_cast<unsigned>(budget.layout));
     return false;
   }
   if (!reader_->reserveWorkBlock()) return false;
@@ -182,6 +178,18 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout) {
   if (count == 0 || !fonts_->finish(&error)) {
     LOG_ERR("XO", "no .cpfont family in %s (%s)", kFontDir, error.c_str());
     return false;
+  }
+  logHeap("fonts");
+  // Still needed: the book and index blocks, and about 13 KB for the XML
+  // parser during a layout (outside the blocks).
+  {
+    const size_t need = budget.book + budget.index + 13 * 1024;
+    const size_t freeNow = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    if (freeNow < need + 4 * 1024) {
+      LOG_ERR("XO", "not enough memory: %u B free, need %u B", static_cast<unsigned>(freeNow),
+              static_cast<unsigned>(need));
+      return false;
+    }
   }
   if (!files_->book.open(epubPath)) {
     LOG_ERR("XO", "cannot open %s", epubPath.c_str());
