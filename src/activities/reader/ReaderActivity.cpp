@@ -1,3 +1,6 @@
+#if XO_ENGINE
+#include "XoReaderBook.h"
+#endif
 #include "ReaderActivity.h"
 
 #include <FontCacheManager.h>
@@ -111,6 +114,13 @@ void ReaderActivity::onExit() {
     fontCache->releaseSdFontCaches();
   }
 
+#if XO_ENGINE
+  // Free the XOReader engine (about 110 KB) now, before the next activity
+  // allocates: objects placed in the gaps between the engine's blocks split
+  // the heap's large free piece (114 KB -> 45 KB), and the next book did
+  // not fit.
+  XoReaderBook::close();
+#endif
   LOG_INF("MEM", "reader exit: free=%u max_block=%u", (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
 
   // Flush BEFORE the ReaderExit event: the session's final progress must be

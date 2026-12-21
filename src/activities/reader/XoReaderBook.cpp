@@ -241,6 +241,16 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
   budget.index = 4 * 1024;
   budget.glyph = 0;
   reader_->setBudget(budget);
+  // Each large block must fit in one free heap piece (+1 KB), or the open
+  // fails with an error: an allocation failure would abort.
+  reader_->setAllocCheck([](size_t bytes) {
+    const bool ok = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) >= bytes + 1024;
+    if (!ok) {
+      LOG_ERR("XO", "[MEM] a block of %u B does not fit (largest free piece %u B)", static_cast<unsigned>(bytes),
+              static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
+    }
+    return ok;
+  });
   logHeap("engine objects");
   if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) < budget.render + 1024) {
     LOG_ERR("XO", "not enough memory: no free piece of %u B", static_cast<unsigned>(budget.render));
