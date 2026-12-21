@@ -111,6 +111,15 @@ class Reader {
   // take it before anything else splits the heap's one large free piece
   // (CLAUDE.md pitfall 3). openWith() then keeps it. False when it does not fit.
   bool reserveWorkBlock();
+  // XOReader: memory for book open, extraction and chapter layout in place
+  // of the work block (CrossPoint lends its 48 KB frame buffer while it
+  // shows the "Indexing" popup). The work block then serves page drawing
+  // only, so it can be smaller. nullptr returns to the work block. Call only
+  // with no page open (endPage first).
+  void setLayoutScratch(uint8_t* mem, size_t size) {
+    layoutScratch_ = mem;
+    layoutScratchSize_ = mem != nullptr ? size : 0;
+  }
 #if XO_ENGINE
   // Use a font family that the caller loaded (the device reads it from SD).
   void useFonts(CpFamily* family) { externalFonts_ = family; }
@@ -216,6 +225,9 @@ class Reader {
   size_t sheetInBook_ = 0;  // bytes of the book block that hold the stylesheet
   Page openPage_{};
   size_t openMark_ = 0;
+  uint8_t* layoutScratch_ = nullptr;
+  size_t layoutScratchSize_ = 0;
+  void initLayoutArena();
   bool pageOpen_ = false;
 #if XO_ENGINE
   freeink::book::DrawList drawList_{};  // the open page's text, recorded in its first pass

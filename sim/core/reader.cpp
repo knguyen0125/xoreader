@@ -122,7 +122,7 @@ BookSource* Reader::redirectEntry(const ZipEntry& entry, void* user) {
 bool Reader::extractEntry(const ZipEntry& entry) {
   char name[48];
   extractName(entry, name, sizeof(name));
-  layoutArena_.init(layoutBuf_.data(), layoutBuf_.size());
+  initLayoutArena();
   extracting_ = true;
   freeink::book::ZipEntryReader in;
   bool ok = in.open(*src_, entry, layoutArena_) == BookStatus::Ok && store_->beginWrite(name);
@@ -159,7 +159,7 @@ void Reader::extractChapterFiles(const ChapterInfo& info, const ZipEntry& entry)
   constexpr uint8_t kDeflate = 8;
   if (entry.method == kDeflate && !isExtracted(entry)) extractEntry(entry);
   std::vector<uint32_t> hashes;
-  layoutArena_.init(layoutBuf_.data(), layoutBuf_.size());
+  initLayoutArena();
   ChapterLayout::collectImages(
       *src_, entry, info.href.c_str(), layoutArena_,
       [](uint32_t hash, void* user) { static_cast<std::vector<uint32_t>*>(user)->push_back(hash); }, &hashes);
@@ -191,6 +191,14 @@ bool Reader::open(const std::string& epubPath, const Options& options, std::stri
 }
 #endif
 
+void Reader::initLayoutArena() {
+  if (layoutScratch_ != nullptr) {
+    layoutArena_.init(layoutScratch_, layoutScratchSize_);
+  } else {
+    layoutArena_.init(layoutBuf_.data(), layoutBuf_.size());
+  }
+}
+
 bool Reader::reserveWorkBlock() {
   const size_t want = budget_.layout > budget_.render ? budget_.layout : budget_.render;
   if (layoutBuf_.size() == want) return true;
@@ -220,7 +228,7 @@ bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& op
   bookBuf_.assign(budget_.book, 0);
   indexBuf_.assign(budget_.index, 0);
   bookArena_.init(bookBuf_.data(), bookBuf_.size());
-  layoutArena_.init(layoutBuf_.data(), layoutBuf_.size());
+  initLayoutArena();
   renderArena_.init(layoutBuf_.data(), layoutBuf_.size());
   indexArena_.init(indexBuf_.data(), indexBuf_.size());
 
@@ -502,7 +510,7 @@ const ChapterInfo& Reader::buildChapter(size_t index, uint32_t untilPages, const
   // readable until the new file is better.
   const std::string target = info.laidOut && info.cacheName == info.baseName ? info.baseName + "b" : info.baseName;
   indexArena_.reset();
-  layoutArena_.init(layoutBuf_.data(), layoutBuf_.size());  // also resets the high-water mark
+  initLayoutArena();  // also resets the high-water mark
   PageCacheWriter writer;
   if (!writer.begin(*store_, target.c_str(), generation_, indexArena_)) {
     info.status = BookStatus::IoError;
