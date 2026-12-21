@@ -1455,8 +1455,14 @@ class LayoutEngine : public XmlHandler {
     if (h < 1) h = 1;
 
     const bool hasContent = runCount_ > 0 || imageCount_ > 0 || pageY_ > params_.marginTop;
-    if ((pageY_ + h > params_.pageHeight - params_.marginBottom || imageCount_ >= kMaxImagesPerPage) &&
+    // XOReader: the containing block's top margin (figure: margin 1em auto),
+    // collapsed with a carried one; dropped at a page top.
+    const int32_t pendingBefore = pendingSpaceBeforePx();
+    int32_t before = pendingBefore > carryBeforePx_ ? pendingBefore : carryBeforePx_;
+    if (!hasContent) before = 0;
+    if ((pageY_ + before + h > params_.pageHeight - params_.marginBottom || imageCount_ >= kMaxImagesPerPage) &&
         hasContent) {
+      before = 0;
       emitPage();
       if (stopParse) {
         scratch_.release(marked);
@@ -1470,6 +1476,9 @@ class LayoutEngine : public XmlHandler {
       failed_ = hrefCopy == nullptr;
       return;
     }
+    advanceY(static_cast<int16_t>(before));
+    carryBeforePx_ = 0;
+    para_.spaceBeforePct = 0;  // used
     PageImage& img = images_[imageCount_++];
     img.href = hrefCopy;
     img.width = static_cast<uint16_t>(w);
@@ -2240,6 +2249,7 @@ class LayoutEngine : public XmlHandler {
   // --- XOReader: table columns ----------------------------------------------
 
   struct TableState {
+    int16_t marginBottomPx;  // XOReader: the table's CSS bottom margin, carried after it
     uint8_t cols;   // 0 = not laid out as columns (cells stack)
     uint8_t cell;
     bool fixed;     // the first row fixed the column widths
@@ -2315,6 +2325,16 @@ class LayoutEngine : public XmlHandler {
       t.avail = static_cast<int16_t>(params_.pageWidth - params_.marginLeft - params_.marginRight - t.baseLeft -
                                      t.baseRight);
       t.pageTopY = static_cast<int16_t>(params_.marginTop);
+      // XOReader: the table's CSS margins (margin: 1em auto in SE). The top
+      // margin collapses with a carried one and is dropped at a page top.
+      {
+        const int32_t em = sizePxForPct(currentSizePct());
+        const int32_t top = decl.marginTopPct >= 0 ? em * decl.marginTopPct / 100 : 0;
+        const int32_t before = top > carryBeforePx_ ? top : carryBeforePx_;
+        if (pageY_ > params_.marginTop) advanceY(static_cast<int16_t>(before));
+        carryBeforePx_ = 0;
+        t.marginBottomPx = static_cast<int16_t>(decl.marginBottomPct >= 0 ? em * decl.marginBottomPct / 100 : 0);
+      }
       // Keep a table whole: when its estimated height does not fit in the
       // space left but fits on an empty page, start it on the next page.
       {
@@ -2586,6 +2606,7 @@ class LayoutEngine : public XmlHandler {
         }
         drawEdges(*t, pageY_);
         t->vActive = false;
+        if (t->marginBottomPx > carryBeforePx_) carryBeforePx_ = t->marginBottomPx;
       }
       if (tableDepth_ > 0) --tableDepth_;
       return;
