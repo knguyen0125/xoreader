@@ -58,6 +58,10 @@ struct LayoutParams {
 
 // One horizontal run of same-styled text. `text` points into layout scratch
 // and is valid only while the owning PageSink::onPage() call runs.
+// XOReader: a run's styleFlags bit for `visibility: hidden` text: it keeps
+// its space, but the renderer draws nothing.
+constexpr uint8_t kStyleInvisible = 1u << 7;
+
 struct PageTextRun {
   const char* text;
   uint16_t len;        // bytes of UTF-8

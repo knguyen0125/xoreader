@@ -1210,6 +1210,8 @@ class LayoutEngine : public XmlHandler {
     if (decl.styleItalic == 0) next.flags &= static_cast<uint8_t>(~StyleItalic);
     if (decl.underline == 1) next.flags |= StyleUnderline;
     if (decl.underline == 0) next.flags &= static_cast<uint8_t>(~StyleUnderline);
+    if (decl.visibility == 1) next.flags |= kStyleInvisible;
+    if (decl.visibility == 0) next.flags &= static_cast<uint8_t>(~kStyleInvisible);
     if (decl.vertAlign >= 0) {
       next.flags &= static_cast<uint8_t>(~(StyleSuperscript | StyleSubscript));
       if (decl.vertAlign == 1) next.flags |= StyleSuperscript;
@@ -1538,7 +1540,9 @@ class LayoutEngine : public XmlHandler {
   // fractional values; without, whole pixels times 16.
   int32_t advance16For(uint32_t cp, uint32_t prevCp, const Span& span,
                        uint8_t extraFlags = 0) const {
-    if (cp == '\n' || cp == 0xAD) return 0;  // soft hyphen: invisible until a break uses it
+    // Soft hyphen: invisible until a break uses it. XOReader: zero-width
+    // space, word joiner and BOM take no width either.
+    if (cp == '\n' || cp == 0xAD || cp == 0x200B || cp == 0x2060 || cp == 0xFEFF) return 0;
     const uint16_t sizePx = spanSizePx(span);
     const uint8_t flags = static_cast<uint8_t>(span.flags | extraFlags);
     FineMetrics* fine = params_.fine;
@@ -2045,7 +2049,7 @@ class LayoutEngine : public XmlHandler {
     uint32_t ci = sg.start;
     while (ci < sg.end) {
       uint32_t cp2 = decodeShaped(sg.end, ci, *sg.span);
-      if (cp2 == 0xAD) continue;
+      if (cp2 == 0xAD || cp2 == 0x200B || cp2 == 0x2060 || cp2 == 0xFEFF) continue;  // no glyph
       if (sg.level & 1) cp2 = bidiMirror(cp2);
       outLen += encodeUtf8(cp2, copy + outLen);
     }

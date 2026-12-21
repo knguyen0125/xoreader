@@ -67,6 +67,7 @@ struct CssDecl {
   int8_t listStyle = -1;          // XOReader: -1 unset, 0 none, 1 disc, 2 circle, 3 square, 4 decimal,
                                   // 5 lower-roman, 6 upper-roman, 7 lower-alpha, 8 upper-alpha
   int8_t displayNone = -1;        // -1 unset, 1 = display:none, 0 = shown
+  int8_t visibility = -1;         // XOReader: -1 unset, 0 visible, 1 hidden or collapse (keeps its space)
   int8_t displayBlock = -1;       // -1 unset, 1 = block, 0 = inline
   int8_t underline = -1;
   int8_t vertAlign = -1;          // -1 unset, 0 baseline, 1 super, 2 sub

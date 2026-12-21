@@ -289,6 +289,7 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
   };
   for (uint16_t r = 0; r < page.runCount; ++r) {
     const PageTextRun& run = page.runs[r];
+    if (run.styleFlags & kStyleInvisible) continue;  // XOReader: visibility: hidden keeps only its space
     int32_t pen16 = run.x * 16;  // XOReader: pen position in 1/16 px
     uint32_t i = 0;
     uint32_t prev = 0;

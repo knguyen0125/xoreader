@@ -214,6 +214,10 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
     // XOReader: old-style figures (SE sets them on body).
     if (containsWord(value, valueLen, "oldstyle-nums")) decl->oldstyleNums = 1;
     else if (containsWord(value, valueLen, "lining-nums") || valueIs("normal")) decl->oldstyleNums = 0;
+  } else if (propIs("visibility")) {
+    // XOReader: hidden text keeps its space and is not drawn.
+    if (valueIs("hidden") || valueIs("collapse")) decl->visibility = 1;
+    else if (valueIs("visible")) decl->visibility = 0;
   } else if (propIs("text-transform")) {
     // XOReader. SE's compatible build writes all-small-caps as
     // small-caps + text-transform: lowercase.
@@ -605,6 +609,7 @@ void CssDecl::applyOver(const CssDecl& over) {
   }
   if (over.listStyle >= 0) listStyle = over.listStyle;
   if (over.displayNone >= 0) displayNone = over.displayNone;
+  if (over.visibility >= 0) visibility = over.visibility;
   if (over.displayBlock >= 0) displayBlock = over.displayBlock;
   if (over.underline >= 0) underline = over.underline;
   if (over.vertAlign >= 0) vertAlign = over.vertAlign;
