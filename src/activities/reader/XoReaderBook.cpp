@@ -6,6 +6,8 @@
 #include <HalStorage.h>
 #include <Logging.h>
 #include <esp_heap_caps.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 #include <render/PageRenderer.h>
 
 #include <cstring>
@@ -109,10 +111,11 @@ class SdCacheStorage : public CacheStorage {
 std::unique_ptr<XoReaderBook> gBook;
 
 void logHeap(const char* what) {
-  LOG_INF("XO", "[MEM] %s: free %u, min %u, largest %u", what,
+  LOG_INF("XO", "[MEM] %s: free %u, min %u, largest %u, stack left %u", what,
           static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
           static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)),
-          static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
+          static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)),
+          static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
 }
 
 }  // namespace
@@ -185,7 +188,7 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout) {
   {
     const size_t need = budget.book + budget.index + 13 * 1024;
     const size_t freeNow = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    if (freeNow < need + 4 * 1024) {
+    if (freeNow < need + 2 * 1024) {
       LOG_ERR("XO", "not enough memory: %u B free, need %u B", static_cast<unsigned>(freeNow),
               static_cast<unsigned>(need));
       return false;
@@ -232,6 +235,7 @@ uint32_t XoReaderBook::layoutChapter(size_t index) {
   const xo::ChapterInfo& info = reader_->layoutChapter(index);
   LOG_INF("XO", "[LAYOUT] ch %u: %u pages in %u ms", static_cast<unsigned>(index), static_cast<unsigned>(info.pages),
           static_cast<unsigned>(millis() - t0));
+  logHeap("after layout");
   return info.pages;
 }
 
@@ -244,6 +248,7 @@ bool XoReaderBook::drawPage(GfxRenderer& renderer, size_t index, uint32_t page) 
   if (!reader_->beginPage(index, page)) return false;
   const auto status = reader_->drawOpenPage(target);
   reader_->endPage();
+  logHeap("after draw");
   LOG_DBG("XO", "[PAGE] ch %u p %u drawn in %u ms", static_cast<unsigned>(index), static_cast<unsigned>(page + 1),
           static_cast<unsigned>(millis() - t0));
   return status == freeink::book::BookStatus::Ok;
