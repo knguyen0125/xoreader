@@ -13,6 +13,7 @@
 
 #include <cstring>
 #include <new>
+#include <utility>
 
 namespace {
 
@@ -26,6 +27,29 @@ using freeink::book::FrameTarget;
 // scripts/stage-x4-sd.sh in the XOReader repo.
 constexpr const char* kFontDir = "/xo/fonts";
 constexpr const char* kCacheRoot = "/.crosspoint/xo";
+
+// Time and count of SD access by kind, for the [LAYOUT] and [PAGE] logs.
+struct IoStat {
+  uint32_t count = 0;
+  uint32_t us = 0;
+};
+struct IoStats {
+  IoStat font, book, cacheRead, cacheWrite;
+};
+IoStats gIo;
+
+class IoTimer {
+ public:
+  explicit IoTimer(IoStat& s) : s_(s), t0_(micros()) {}
+  ~IoTimer() {
+    ++s_.count;
+    s_.us += micros() - t0_;
+  }
+
+ private:
+  IoStat& s_;
+  uint32_t t0_;
+};
 
 uint32_t fnv1a(const std::string& s) {
   uint32_t h = 2166136261u;
@@ -41,6 +65,7 @@ class SdBookSource : public BookSource {
     return true;
   }
   int32_t readAt(uint64_t offset, void* dst, uint32_t len) override {
+    IoTimer t(gIo.book);
     if (!file_.seekSet(static_cast<size_t>(offset))) return -1;
     return file_.read(dst, len);
   }
@@ -59,6 +84,7 @@ class SdFontFile : public xo::FontFileSource {
   }
   bool contiguous() const { return contiguous_; }
   int32_t readAt(uint32_t offset, void* dst, uint32_t len) override {
+    IoTimer t(gIo.font);
     if (!file_.seekSet(offset)) return -1;
     return file_.read(dst, len);
   }
@@ -86,6 +112,7 @@ class SdCacheStorage : public CacheStorage {
     return f ? static_cast<int64_t>(f.fileSize()) : -1;
   }
   int32_t readAt(const char* name, uint32_t offset, void* dst, uint32_t len) override {
+    IoTimer t(gIo.cacheRead);
     if (readName_ != name || !readFile_) {
       readFile_ = Storage.open(path(name).c_str(), O_RDONLY);
       readName_ = name;
@@ -99,7 +126,10 @@ class SdCacheStorage : public CacheStorage {
     writeFile_ = Storage.open(path(name).c_str(), O_RDWR | O_CREAT | O_TRUNC);
     return static_cast<bool>(writeFile_);
   }
-  bool write(const void* data, uint32_t len) override { return writeFile_ && writeFile_.write(data, len) == len; }
+  bool write(const void* data, uint32_t len) override {
+    IoTimer t(gIo.cacheWrite);
+    return writeFile_ && writeFile_.write(data, len) == len;
+  }
   bool endWrite() override {
     if (!writeFile_) return false;
     writeFile_.flush();
@@ -128,6 +158,18 @@ class SdCacheStorage : public CacheStorage {
 };
 
 std::unique_ptr<XoReaderBook> gBook;
+
+// One log line: SD access since `before`, and font cache misses since `fb`.
+void logIo(const char* what, const IoStats& before, const xo::CpFamily::Stats& fb, const xo::CpFamily::Stats& fa) {
+  const auto d = [](const IoStat& a, const IoStat& b) { return std::make_pair(a.count - b.count, (a.us - b.us) / 1000); };
+  const auto f = d(gIo.font, before.font), b = d(gIo.book, before.book), r = d(gIo.cacheRead, before.cacheRead),
+             w = d(gIo.cacheWrite, before.cacheWrite);
+  LOG_INF("XO", "[IO] %s: font %u reads %u ms, book %u reads %u ms, cache read %u/%u ms, write %u/%u ms; "
+          "glyph miss %u, kern miss %u, bitmap miss %u, style loads %u",
+          what, f.first, f.second, b.first, b.second, r.first, r.second, w.first, w.second,
+          fa.glyphMisses - fb.glyphMisses, fa.kernMisses - fb.kernMisses, fa.bitmapMisses - fb.bitmapMisses,
+          fa.styleLoads - fb.styleLoads);
+}
 
 void logHeap(const char* what) {
   TaskHandle_t loop = xTaskGetHandle("loopTask");
@@ -277,6 +319,8 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
 
 uint32_t XoReaderBook::layoutChapter(size_t index, GfxRenderer& renderer) {
   const uint32_t t0 = millis();
+  const IoStats io0 = gIo;
+  const xo::CpFamily::Stats fs0 = fonts_->stats();
   const xo::ChapterInfo* infoPtr = nullptr;
   withFrameBufferScratch(renderer, *reader_, [&] { infoPtr = &reader_->layoutChapter(index); });
   const xo::ChapterInfo& info = *infoPtr;
@@ -284,6 +328,7 @@ uint32_t XoReaderBook::layoutChapter(size_t index, GfxRenderer& renderer) {
           static_cast<unsigned>(info.pages), static_cast<unsigned>(millis() - t0),
           static_cast<unsigned>(info.layoutHighWater), static_cast<int>(info.status));
   logHeap("after layout");
+  logIo("layout", io0, fs0, fonts_->stats());
   return info.pages;
 }
 
@@ -293,10 +338,13 @@ bool XoReaderBook::drawPage(GfxRenderer& renderer, size_t index, uint32_t page) 
   // The X4 panel frame: 800 x 480, 1 bit per pixel; the page is portrait.
   FrameTarget target{fb, 800, 480, 100, FrameFormat::X4Sharp, FrameRotation::Portrait};
   const uint32_t t0 = millis();
+  const IoStats io0 = gIo;
+  const xo::CpFamily::Stats fs0 = fonts_->stats();
   if (!reader_->beginPage(index, page)) return false;
   const auto status = reader_->drawOpenPage(target);
   reader_->endPage();
   logHeap("after draw");
+  logIo("draw", io0, fs0, fonts_->stats());
   LOG_DBG("XO", "[PAGE] ch %u p %u drawn in %u ms", static_cast<unsigned>(index), static_cast<unsigned>(page + 1),
           static_cast<unsigned>(millis() - t0));
   return status == freeink::book::BookStatus::Ok;
