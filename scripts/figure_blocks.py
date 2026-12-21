@@ -165,10 +165,20 @@ def main():
                 out.append((cp, cp))
         return sorted(out)
 
+    def kernable(cp):
+        # Kerning only where it matters for this family: Latin, Greek,
+        # Cyrillic, Vietnamese, punctuation, ligatures and the private-use
+        # blocks (small caps). CJK, kana, Hangul, Hebrew and emoji pairs
+        # would push the class count past 255 (uint8), and the converter
+        # then drops ALL kerning of the style (the CJK build had none).
+        return (cp < 0x0530 or 0x1E00 <= cp <= 0x1FFF or 0x2000 <= cp <= 0x206F or
+                0xFB00 <= cp <= 0xFB06 or 0xE000 <= cp <= 0xF8FF)
+
     def extract_kerning_fonttools(font_path, codepoints, ppem):
         # No kerning for figure glyphs: it would use kerning classes that small caps need.
         kern = prev_kerning(font_path, codepoints, ppem)
-        return {k: v for k, v in kern.items() if not is_extra(k[0]) and not is_extra(k[1])}
+        return {k: v for k, v in kern.items()
+                if not is_extra(k[0]) and not is_extra(k[1]) and kernable(k[0]) and kernable(k[1])}
 
     def generate_cpfont_multistyle(style_fonts, size, intervals, output_path, *a, **kw):
         total = prev_generate(style_fonts, size, intervals, output_path, *a, **kw)
