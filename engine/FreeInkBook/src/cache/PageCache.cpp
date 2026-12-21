@@ -65,7 +65,7 @@ static BookStatus decodePageBlob(const uint8_t* blob, uint32_t blobLen, uint32_t
 // breaking rules, spacing math) — stale caches would otherwise render with
 // mismatched widths after a firmware update.
 // XOReader: 1000+ marks the XOReader engine; bump on every layout behavior change.
-constexpr uint32_t kLayoutRevision = 1026;  // 1001: XOReader CSS cascade, insets, rules, margin carry; 1002: 1/16 px advances; 1003: text-transform, superscript raise; 1004: sup and sub at .75em; 1005: old-style and fraction figures; 1006: right insets, centered blocks, chapter-start top margin; 1007: % top margins; 1008: list markers, table columns; 1009: automatic column widths; 1010: measured column widths; 1011: small-cap widths; 1012: list indent on ol and ul; 1013: table borders; 1014: whole tables, repeated headers; 1015: whole rows; 1016: important declarations stored apart; 1017: built-in sheet from tables; 1018, 1019: none (rebuild caches for cold-layout tests); 1020: visibility, zero-width characters; 1021: missing-glyph boxes; 1022: table and image margins; 1023: image width, max-width, top margin; 1024: collapsed bottom margins; 1025: row fit from the last row; 1026: built-in sheet field order fixed
+constexpr uint32_t kLayoutRevision = 1027;  // 1001: XOReader CSS cascade, insets, rules, margin carry; 1002: 1/16 px advances; 1003: text-transform, superscript raise; 1004: sup and sub at .75em; 1005: old-style and fraction figures; 1006: right insets, centered blocks, chapter-start top margin; 1007: % top margins; 1008: list markers, table columns; 1009: automatic column widths; 1010: measured column widths; 1011: small-cap widths; 1012: list indent on ol and ul; 1013: table borders; 1014: whole tables, repeated headers; 1015: whole rows; 1016: important declarations stored apart; 1017: built-in sheet from tables; 1018, 1019: none (rebuild caches for cold-layout tests); 1020: visibility, zero-width characters; 1021: missing-glyph boxes; 1022: table and image margins; 1023: image width, max-width, top margin; 1024: collapsed bottom margins; 1025: row fit from the last row; 1026: built-in sheet field order fixed; 1027: letter-spacing, % text-indent, negative margin-left
                                           // (previously always 0, unlike TtfFont's own check)
                                           // (9: uniform per-paragraph line grid (CrossPoint parity),
                                           //  8: inline CSS sizes/margins + line box sizing,
@@ -199,7 +199,7 @@ bool PageCacheWriter::onPage(const Page& page) {
     putU16(rec + 2, static_cast<uint16_t>(run.baselineY));
     putU16(rec + 4, run.sizePx);
     rec[6] = run.styleFlags;
-    rec[7] = 0;
+    rec[7] = run.letterSpacingQ;  // XOReader (was a spare zero byte)
     putU16(rec + 8, run.len);
     if (!writeRaw(rec, sizeof(rec))) return false;
     if (!writeRaw(run.text, run.len)) return false;
@@ -538,6 +538,7 @@ static BookStatus decodePageBlob(const uint8_t* blob, uint32_t blobLen, uint32_t
     run.baselineY = static_cast<int16_t>(getU16(blob + pos + 2));
     run.sizePx = getU16(blob + pos + 4);
     run.styleFlags = blob[pos + 6];
+    run.letterSpacingQ = blob[pos + 7];
     run.len = getU16(blob + pos + 8);
     pos += 10;
     if (pos + run.len > blobLen) return BookStatus::Stale;

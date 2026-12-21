@@ -22,7 +22,8 @@ p.xo-neg-margin{
 	margin-left: -2em;
 }
 
-p.xo-half-indent{
+/* As specific as "p.xo-expect + p" (no indent after a label), so it wins. */
+p.xo-expect + p.xo-half-indent{
 	text-indent: 50%;
 }
 

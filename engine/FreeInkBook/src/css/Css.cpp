@@ -233,11 +233,18 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
     if (lengthToPct(value, valueLen, &pct)) {
       decl->textIndentPct = clampPct(pct, -1000, 1000);
       decl->textIndentSet = true;
+      // XOReader: a % indent is a share of the text width, as in CSS.
+      decl->textIndentWidth = valueLen > 1 && value[valueLen - 1] == '%' ? 1 : 0;
     }
+  } else if (propIs("letter-spacing")) {
+    // XOReader: extra space after each character, in % of em.
+    if (valueIs("normal")) decl->letterSpacingPct = 0;
+    else if (lengthToPct(value, valueLen, &pct)) decl->letterSpacingPct = clampPct(pct, 0, 100);
   } else if (propIs("margin-left")) {
     if (valueIs("auto")) decl->marginLeftAuto = 1;
     else if (lengthToPct(value, valueLen, &pct)) {
       decl->marginLeftPct = clampPct(pct, 0, 1000);
+      decl->marginLeftNegPct = pct < 0 ? clampPct(-pct, 0, 1000) : 0;  // XOReader
       decl->marginLeftAuto = 0;
     }
   } else if (propIs("margin-right")) {
@@ -308,6 +315,7 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
       if (hasTop) decl->marginTopPct = clampPct(top, 0, 1000);
       if (hasBottom) decl->marginBottomPct = clampPct(bottom, 0, 1000);
       if (hasLeft) decl->marginLeftPct = clampPct(left, 0, 1000);
+      if (hasLeft) decl->marginLeftNegPct = left < 0 ? clampPct(-left, 0, 1000) : 0;  // XOReader
       if (hasRight) decl->marginRightPct = clampPct(right, 0, 1000);
       // XOReader: auto side margins (centered blocks).
       if (hasLeft || isAuto(leftIdx)) decl->marginLeftAuto = isAuto(leftIdx) ? 1 : 0;
@@ -610,6 +618,9 @@ void CssDecl::applyOver(const CssDecl& over) {
   if (over.listStyle >= 0) listStyle = over.listStyle;
   if (over.displayNone >= 0) displayNone = over.displayNone;
   if (over.visibility >= 0) visibility = over.visibility;
+  if (over.letterSpacingPct >= 0) letterSpacingPct = over.letterSpacingPct;
+  if (over.textIndentWidth >= 0) textIndentWidth = over.textIndentWidth;
+  if (over.marginLeftNegPct >= 0) marginLeftNegPct = over.marginLeftNegPct;
   if (over.displayBlock >= 0) displayBlock = over.displayBlock;
   if (over.underline >= 0) underline = over.underline;
   if (over.vertAlign >= 0) vertAlign = over.vertAlign;

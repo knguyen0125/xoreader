@@ -69,6 +69,7 @@ struct PageTextRun {
   int16_t baselineY;
   uint16_t sizePx;     // resolved size — headings differ from body
   uint8_t styleFlags;  // StyleFlags bits
+  uint8_t letterSpacingQ = 0;  // XOReader: extra space after each character, in 1/4 px
 };
 
 // One placed image. `href` is the container path of the image entry,

@@ -77,6 +77,9 @@ struct CssDecl {
   int8_t offscreen = -1;          // 1 = left/top far negative
   int8_t widthPct = -1;           // -1 unset; width in % of the container
   int8_t visibility = -1;         // XOReader: -1 unset, 0 visible, 1 hidden or collapse (keeps its space)
+  int16_t letterSpacingPct = -1;  // XOReader: -1 unset; % of em (normal = 0), inherited
+  int8_t textIndentWidth = -1;    // XOReader: 1 = textIndentPct is % of the text width (CSS %), 0 = % of em
+  int16_t marginLeftNegPct = -1;  // XOReader: -1 unset; a negative margin-left, its size in % of em
   // Add new fields HERE, at the end: BuiltInSheet.inc lists the fields by
   // position (tools/gen_builtin_sheet.cpp printDecl). Add the field to
   // printDecl too, then run scripts/gen-builtin-sheet.sh. A field added in

@@ -862,6 +862,7 @@ class LayoutEngine : public XmlHandler {
     root.textIndentPct = 0;
     root.displayNone = false;
     root.insetPx = 0;
+    root.letterSpacingPct = 0;
     root.rightInsetPx = 0;
     root.transform = 0;
     root.oldstyle = false;
@@ -1157,6 +1158,7 @@ class LayoutEngine : public XmlHandler {
     uint16_t sizePct;
     uint16_t marginBeforeRootPct;
     uint8_t link;  // 0 = none, else 1-based index into parLinks_
+    uint8_t letterSpacingPct = 0;  // XOReader: % of em after each character
   };
 
   struct LineRec {
@@ -1180,6 +1182,7 @@ class LayoutEngine : public XmlHandler {
     uint8_t transform;  // XOReader: text-transform, 0 none, 1 uppercase, 2 lowercase
     bool oldstyle;      // XOReader: font-variant-numeric: oldstyle-nums
     uint8_t listStyle;  // XOReader: list-style-type (CssDecl::listStyle values)
+    uint8_t letterSpacingPct;  // XOReader: letter-spacing in % of em (inherited)
   };
 
   struct ParaStyle {
@@ -1220,6 +1223,7 @@ class LayoutEngine : public XmlHandler {
     }
     if (decl.align != TextAlign::Inherit) next.align = decl.align;
     if (decl.textIndentSet) next.textIndentPct = decl.textIndentPct;
+    if (decl.letterSpacingPct >= 0) next.letterSpacingPct = static_cast<uint8_t>(decl.letterSpacingPct);
     if (decl.displayNone == 1) next.displayNone = true;
     if (decl.smallCaps > 0) next.flags |= kStyleSmallCaps;
     if (decl.smallCaps == 2) next.flags |= kStyleAllSmallCaps;
@@ -1231,9 +1235,13 @@ class LayoutEngine : public XmlHandler {
     if (block) {
       const int32_t inset = static_cast<int32_t>(sizePxForPct(next.sizePct)) *
                             ((decl.marginLeftPct > 0 ? decl.marginLeftPct : 0) +
-                             (decl.paddingLeftPct > 0 ? decl.paddingLeftPct : 0)) /
+                             (decl.paddingLeftPct > 0 ? decl.paddingLeftPct : 0) -
+                             (decl.marginLeftNegPct > 0 ? decl.marginLeftNegPct : 0)) /
                             100;
-      const int32_t total = parent.insetPx + inset;
+      int32_t total = parent.insetPx + inset;
+      // XOReader: a negative margin may start left of the text, but not
+      // past the page edge.
+      if (total < -params_.marginLeft) total = -params_.marginLeft;
       next.insetPx = static_cast<int16_t>(total > params_.pageWidth / 2 ? params_.pageWidth / 2 : total);
       // XOReader: right inset, and centered blocks (a % width or max-width
       // with auto side margins, as SE's dedication and epigraph pages).
@@ -1255,6 +1263,15 @@ class LayoutEngine : public XmlHandler {
       next.insetPx = static_cast<int16_t>(left);
       next.rightInsetPx = static_cast<int16_t>(right);
     }
+    // XOReader: a % text-indent is a share of the text width: store it in
+    // % of the element's em, as the rest of the engine expects.
+    if (decl.textIndentSet && decl.textIndentWidth == 1) {
+      const int32_t width = params_.pageWidth - params_.marginLeft - params_.marginRight - next.insetPx -
+                            next.rightInsetPx;
+      const int32_t em = sizePxForPct(next.sizePct);
+      const int32_t emPct = em > 0 ? width * decl.textIndentPct / em : 0;
+      next.textIndentPct = static_cast<int16_t>(emPct > 1000 ? 1000 : (emPct < -1000 ? -1000 : emPct));
+    }
     if (stackTop_ + 1 < kMaxElemDepth) {
       stack_[++stackTop_] = next;
     } else {
@@ -1269,6 +1286,15 @@ class LayoutEngine : public XmlHandler {
     }
     if (stackTop_ > 0) --stackTop_;
   }
+
+  // XOReader: letter-spacing of a span in 1/16 px, quantized to 1/4 px as
+  // the page cache stores it (PageTextRun::letterSpacingQ), so layout and
+  // drawing agree.
+  int32_t letterSpacingQ(const Span& span) const {
+    const int32_t q = static_cast<int32_t>(spanSizePx(span)) * 4 * span.letterSpacingPct / 100;
+    return q > 255 ? 255 : q;
+  }
+  int32_t letterSpacing16(const Span& span) const { return letterSpacingQ(span) * 4; }
 
   uint8_t currentFlags() const { return stack_[stackTop_].flags; }
   uint16_t currentSizePct() const { return stack_[stackTop_].sizePct; }
@@ -1285,13 +1311,15 @@ class LayoutEngine : public XmlHandler {
     const uint16_t sizePct = currentSizePct();
     const uint16_t marginBeforeRootPct = currentPendingMarginRootPct();
     Span& last = spans_[spanCount_ - 1];
+    const uint8_t spacing = stack_[stackTop_].letterSpacingPct;
     if (last.flags == flags && last.sizePct == sizePct && last.link == currentLink_ &&
-        marginBeforeRootPct == 0) {
+        last.letterSpacingPct == spacing && marginBeforeRootPct == 0) {
       return;
     }
     if (last.start == parLen_) {
       last.flags = flags;
       last.sizePct = sizePct;
+      last.letterSpacingPct = spacing;
       last.link = currentLink_;
       last.marginBeforeRootPct = static_cast<uint16_t>(
           last.marginBeforeRootPct + marginBeforeRootPct > 65535u
@@ -1300,7 +1328,7 @@ class LayoutEngine : public XmlHandler {
       pendingMarginRootPct_ = 0;
     } else if (spanCount_ < kMaxSpans) {
       spans_[spanCount_++] = {static_cast<uint16_t>(parLen_), flags, sizePct,
-                              marginBeforeRootPct, currentLink_};
+                              marginBeforeRootPct, currentLink_, spacing};
       pendingMarginRootPct_ = 0;
     }
   }
@@ -1318,7 +1346,7 @@ class LayoutEngine : public XmlHandler {
     }
     if (spanCount_ == 0) {
       spans_[spanCount_++] = {0, currentFlags(), currentSizePct(),
-                              currentPendingMarginRootPct(), currentLink_};
+                              currentPendingMarginRootPct(), currentLink_, stack_[stackTop_].letterSpacingPct};
       pendingMarginRootPct_ = 0;
     }
     parText_[parLen_++] = c;
@@ -1587,6 +1615,7 @@ class LayoutEngine : public XmlHandler {
     if (adv == 0 && missingGlyph::showsBox(cp) && !params_.font->covers(cp)) {
       adv = missingGlyph::advance16(sizePx);  // XOReader: drawn as a box
     }
+    adv += letterSpacing16(span);  // XOReader: letter-spacing, as the renderer adds it
     if (prevCp != 0) {
       adv += fine != nullptr ? fine->kerning16(prevCp, cp, sizePx, flags)
                              : params_.font->kerning(prevCp, cp, sizePx, flags) * 16;
@@ -2116,7 +2145,8 @@ class LayoutEngine : public XmlHandler {
                           static_cast<int16_t>(x),
                           runBaseline,
                           spanSizePx(*sg.span),
-                          runFlags};
+                          runFlags,
+                          static_cast<uint8_t>(letterSpacingQ(*sg.span))};
     if (sg.span->link != 0 && linkCount_ < kMaxLinksPerPage) {
       const uint8_t li = static_cast<uint8_t>(sg.span->link - 1);
       const uint16_t sz = spanSizePx(*sg.span);

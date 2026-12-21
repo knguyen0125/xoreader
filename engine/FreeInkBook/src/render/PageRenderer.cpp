@@ -339,12 +339,13 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
             }
           }
         }
-        pen16 += missingGlyph::advance16(run.sizePx);
+        pen16 += missingGlyph::advance16(run.sizePx) + run.letterSpacingQ * 4;
         prev = 0;
         continue;
       }
       pen16 += fine != nullptr ? fine->advance16(cp, run.sizePx, run.styleFlags)
                                : fonts.advance(cp, run.sizePx, run.styleFlags) * 16;
+      pen16 += run.letterSpacingQ * 4;  // XOReader: letter-spacing
       prev = cp;
     }
     if (run.styleFlags & StyleUnderline) {
