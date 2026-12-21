@@ -206,17 +206,16 @@ class CpFamily {
   std::unique_ptr<KernRow[]> kernRows_;
   uint32_t nextKernRow_ = 0;
   // Kerning classes of codepoints outside the dense range (quotes, dashes,
-  // small caps): two-way; key = file, style, side, codepoint.
-#ifdef XO_SMALL_FONT_CACHE
-  static constexpr uint32_t kClassCacheSlots = 128;
-#else
-  static constexpr uint32_t kClassCacheSlots = 256;
-#endif
+  // small caps), 4 bytes each: the codepoint, the class, and the side,
+  // style and file (codepoint 0: empty).
+  static constexpr uint32_t kClassCacheSlots = 512;
   struct ClassSlot {
-    uint32_t key;
-    uint32_t cp;
-    uint8_t cls;
-    bool recent;
+    uint32_t cp : 16;
+    uint32_t cls : 8;
+    uint32_t file : 4;  // the low bits: tag, not proof (see kernClass)
+    uint32_t style : 2;
+    uint32_t left : 1;
+    uint32_t recent : 1;
   };
   std::vector<ClassSlot> classCache_;
 

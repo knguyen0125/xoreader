@@ -18,35 +18,8 @@ namespace {
 // Glyph records read together on a glyph-cache miss (16 B each).
 constexpr uint32_t kRecordBlock = 16;
 
-template <typename Slot, typename Match>
-Slot& wayOf(std::vector<Slot>& cache, uint32_t hash, Match match, bool* hit, bool touch = true) {
-  const size_t set = (hash % (cache.size() / 2)) * 2;
-  Slot& a = cache[set];
-  Slot& b = cache[set + 1];
-  if (!touch) {  // look only: the matching way, else the less recently used one
-    *hit = match(a) || match(b);
-    return match(a) ? a : match(b) ? b : (a.recent ? b : a);
-  }
-  if (match(a)) {
-    *hit = true;
-    a.recent = true;
-    b.recent = false;
-    return a;
-  }
-  if (match(b)) {
-    *hit = true;
-    b.recent = true;
-    a.recent = false;
-    return b;
-  }
-  *hit = false;
-  Slot& victim = a.recent ? b : a;
-  (a.recent ? a : b).recent = false;
-  victim.recent = true;
-  return victim;
-}
-
-// The same with 4 ways and "not recently used" replacement: a hit marks
+// A slot of a 4-way set-associative cache with "not recently used"
+// replacement: a hit marks
 // its way; the victim is the first unmarked way, and when all four are
 // marked, the marks are cleared first. Fewer conflict misses than 2 ways
 // at the same size (Vietnamese text uses about 650 glyph keys).
@@ -562,16 +535,21 @@ uint8_t CpFamily::kernClass(const SizeFile& f, const Style& s, bool left, uint32
   const int32_t dense = LayoutTables::denseIndex(cp);
   if (dense >= 0) return (left ? s.layout->left : s.layout->right)[dense];
   if (cp > 0xFFFF) return 0;
-  if (classCache_.empty()) classCache_.assign(kClassCacheSlots, ClassSlot{0xFFFFFFFFu, 0, 0, false});
-  const uint32_t key = static_cast<uint32_t>(f.id) << 26 | static_cast<uint32_t>(&s - f.styles) << 24 |
-                       (left ? 1u : 0u) << 23;
+  if (classCache_.empty()) classCache_.assign(kClassCacheSlots, ClassSlot{0, 0, 0, 0, 0, 0});
+  const uint32_t file = f.id, style = static_cast<uint32_t>(&s - f.styles), side = left ? 1 : 0;
+  const uint32_t key = file << 26 | style << 24 | side << 23 | cp;
   bool hit = false;
-  ClassSlot& slot = wayOf(classCache_, mix(key ^ cp * 0x9E3779B1u), [&](const ClassSlot& c) {
-    return c.key == key && c.cp == cp;
+  // The slot has 4 bits for the file; a family with more than 16 sizes would
+  // need the full id, so those files do not use the cache.
+  ClassSlot none{};
+  ClassSlot& slot = file > 15 ? none : way4Of(classCache_, mix(key * 0x9E3779B1u), [&](const ClassSlot& c) {
+    return c.cp == cp && c.file == file && c.style == style && c.left == side;
   }, &hit);
-  if (hit) return slot.cls;
-  slot.key = key;
+  if (hit) return static_cast<uint8_t>(slot.cls);
   slot.cp = cp;
+  slot.file = file & 15u;
+  slot.style = style;
+  slot.left = side;
   slot.cls = 0;
   const uint32_t at = left ? s.kernLeftAt() : s.kernRightAt();
   uint32_t lo = 0, hi = left ? s.kernLeftCount : s.kernRightCount;
@@ -586,7 +564,10 @@ uint8_t CpFamily::kernClass(const SizeFile& f, const Style& s, bool left, uint32
   }
   if (hi > lo && !read(f, at + lo * 3, e, (hi - lo) * 3)) return 0;
   for (uint32_t k = 0; k < hi - lo; ++k) {
-    if (rd16(e + k * 3) == cp) return slot.cls = e[k * 3 + 2];
+    if (rd16(e + k * 3) == cp) {
+      slot.cls = e[k * 3 + 2];
+      return e[k * 3 + 2];
+    }
   }
   return 0;
 }

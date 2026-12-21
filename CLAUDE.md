@@ -4,7 +4,7 @@ This file tells a new agent (or person) what XOReader is, what is done, how to b
 
 **Rule: keep this file current.** When a change adds a feature, a measurement, a pitfall or an open task, update the matching section in the same commit. Update the "Last updated" line.
 
-Last updated: 2026-12-22 (CrossPoint POC: font memory plan, Book N and long chapters).
+Last updated: 2026-12-22, 06:00 (lean memory mode, faster layout; endnotes and dictionary in work).
 
 ## 1. What XOReader is
 
@@ -38,24 +38,23 @@ XOReader is a custom firmware for Xteink-class e-readers that focuses on typogra
 
 `~/Projects/xoreader-firmware` (local clone of CrossPoint, branch `xoreader-engine`, `pio run -e xoreader`). The engine is linked by PlatformIO symlinks. `src/activities/reader/XoReaderBook.{h,cpp}` opens the book with the engine; `EpubReaderActivity::renderBookXo` lays out and draws pages. On the X4 it reads the feature book: page turns, chapter changes, CrossPoint's status bar and menu. Not done yet: dictionary, clippings, footnotes, KOReader sync, AA, landscape, reader margin and line-height settings.
 
-| Item (X4, feature book, CJK family) | Value |
-|---|---|
-| Free heap when a book opens in CrossPoint | 145-151 KB (spike: 200 KB) |
-| After open (Book V) | 36.6 KB free; lowest while reading 20.5 KB |
-| Chapter layout, first time (Book V) | 0.21 s per page (was 2 s with small 2-way caches); about 1/4 of it font reads |
-| Layout memory | 36.4 KB peak in the lent frame buffer (48 KB) + 26.5 KB of buffers in the work block |
-| Page draw (Vietnamese) | 100-140 ms (was 1-1.4 s); glyph images kept across pages (`Options::keptGlyphStore` 26 KB) |
-| Book N (2026-12-22) | Opens with 33 KB free; lowest while reading 12.5 KB. Chapter jumps, end-of-chapter turns and PREV into the previous chapter work. First layout of an 83-page chapter: 15.3 s. Clean run (Delete Book Cache first): cold open 32.5 KB free, end-of-chapter turn into a cold chapter (25 pages) 4.8 s, jump to a 92-page chapter 16.6 s, lowest free 11.7 KB, no crash. |
-| Memory set-up | Work block 40 KB (layout buffers, XML parser pool, kept glyph store 26 KB); open, layout and image decode in the lent 48 KB frame buffer; book and stylesheet blocks sized to the book; index block 8 KB (writer only; the reader reads the index lazily); font caches 256 glyph / 1,024 kern slots (4-way, 4 B kern slots), 6 style tables with shared character tables, at most 4 open font files; loop task stack 10 KB, render task stack 12 KB |
+**Memory design (lean mode, `Options::leanMemory`).** What each phase holds:
 
-Host check of the CrossPoint set-up: `build/xo/bin/xo-render --crosspoint` (lent 64 KB by default, `XO_LENT_KB=48` as on the X4). Text pages must stay pixel-identical to the normal set-up.
+| Memory | While a page shows | During a layout |
+|---|---|---|
+| Work block, 24 KB | page data (at most about 5 KB) + glyph store (14 KB of records and packed images, kept from page to page) | page index 8 KB + XML parser |
+| CrossPoint's 48,000 B frame buffer, lent | - (it shows the page) | layout engine 14.5 KB + its buffers 26.5 KB; also book open, unzip and image decode |
+| Book data (OPF, TOC, ZIP list) and stylesheet, 10-25 KB | - | yes, sized to the book |
+| Font tables: kerning, classes, advances, records, about 35 KB | - (the page file holds the kerning, the glyph store the records) | yes (`CpFamily::beginLayout`/`endLayout`) |
 
-**Open work (memory goal: 40 KB free at the lowest point, for endnotes and the dictionary; now 12.5 KB on Book N):**
-1. Font style tables load again during page draws after `trimMemory` (about 14 KB). Measure what else draws allocate (after draw: about 18 KB free).
-2. Large JPEG images (cover, Book N maps, 240-265 KB files) need about 54 KB to decode and do not show. A decoder that scales down while it decodes is the fix.
-3. A long chapter's first layout shows the box for 0.18 s per page (83 pages: 15 s). About 70 % is layout compute.
-4. About 25 KB of CrossPoint's own heap use (before a book opens) is not explained yet.
-5. The test of Book V after Book N (with Delete Book Cache first) is not done.
+| Measured on the X4 (2026-12-22, Book V, 467-page endnote chapter, cold) | Before the night | Now |
+|---|---|---|
+| Free memory with a page shown | 30.6 KB | **114 KB** |
+| Lowest free memory during that layout | 11.6 KB | 43.5 KB (before the packed stylesheets) |
+| Layout | 82.5 s | **27.5 s** (0.06 s per page) |
+| SD writes / font reads | 105,913 / 15,667 | 1,107 / 6,479 |
+
+Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the normal and in the CrossPoint set-up (`xo-render --crosspoint`) and compares every page and the 1-bit frame; `test.sh` runs it on 11 books. `XO_LENT=48000` uses the X4's lent size (for unzip and image decode; layout needs more on a 64-bit host). `scripts/profile-layout.sh BOOK.epub` profiles a layout.
 
 Testing on the X4: start each run with reader menu -> Delete Book Cache (it deletes CrossPoint's and the engine's cache), so results are not from warm caches. The sleep timer is off on the user's X4 (Settings -> Display).
 
@@ -149,7 +148,7 @@ Log tags: `[MEM]` heap, `[LAYOUT]` each chapter layout with its reason (`boot`, 
 9. **Bump `kLayoutRevision` (`engine/FreeInkBook/src/cache/PageCache.cpp`) after a layout change.** Old caches are otherwise reused. On the X4 this is also the way to force a cold layout.
 10. **Keep the baseline build working.** XOReader-only code in `sim/` needs `#if XO_ENGINE` guards. The draw list once broke the baseline build without a warning.
 11. **CSS parsed through the inflater needs about 43 KB more scratch.** Extract CSS before parsing. Without this, a large compressed CSS file lost rules at a 64 KB block (`corpus-10`: 2,576 pages instead of 2,310).
-12. **The built-in stylesheet is generated, and `CssDecl` fields are positional.** After a change to the built-in CSS, run `scripts/gen-builtin-sheet.sh`. A new `CssDecl` field goes at the END of the struct and into `printDecl` in `tools/gen_builtin_sheet.cpp`, then regenerate. `--check` does not catch a missing field: a field added in the middle once shifted every later value (superscripts became underlines) while the probe still passed 28/28. `./test.sh` now catches this.
+12. **The built-in stylesheet is generated.** After a change to the built-in CSS or to `CssDecl`, run `scripts/gen-builtin-sheet.sh`. Stylesheets store declarations packed by byte position in `CssDecl` (`packCssDecl`), the generated one too.
 13. **Reader mode on the display does not change the 585 ms refresh.** CrossPoint's logged 470 ms most likely does not include the SPI transfer.
 14. **Feedback must come fast, or the user presses twice.** A second press before the new page shows is dropped (rule below). With slow feedback, the user thinks the first press was lost. Show something within about 0.6 s.
 15. **Input rules (the user's choice):** a press before the new page is visible is dropped. One press during the gray pass is kept and turns the page next. A burst gives one turn.
@@ -167,7 +166,10 @@ Log tags: `[MEM]` heap, `[LAYOUT]` each chapter layout with its reason (`boot`, 
 27. **Allocate the engine's blocks, then free them at reader exit (`ReaderActivity::onExit`), not in a destructor.** The home screen put its objects in the gaps between the blocks and the largest free piece fell from 114 KB to 45 KB; the next book did not open.
 28. **A failed allocation aborts CrossPoint (no exceptions).** Every large engine block goes through `Reader::setAllocCheck`; a book that does not fit shows an error ("invalid book").
 29. **Two agent sessions must not flash or build at the same time.** A forked agent once built in the same `.pio` folder, and a link failed.
-30. **Fonts:** `.cpfont` files come from `scripts/build-cpfonts.sh` (needs the crosspoint-reader font pipeline). Ligatures and figure blocks come from `scripts/figure_blocks.py`. The fonts use autohinting and `--darken-aa`, so about 84 % of ink pixels are black.
+30. **After a block is made smaller, make its arena smaller too.** The book block was shrunk with `realloc` but its arena kept the old size: the stylesheet was written into freed memory, and the X4's heap was corrupt ("largest piece 16 MB" in the log). AddressSanitizer does not see this case, because its `realloc` always moves the block.
+31. **Reference lists must not depend on the locale.** `tests/golden/pages.sha256` is sorted with `LC_ALL=C`; another sort order once showed 316 changed pages that were equal.
+32. **Cache files are written under a temporary name and renamed when complete.** On FAT, a file that a power loss cuts off while it is rewritten in place can stay broken for good (CrossPoint issue #2275).
+33. **Fonts:** `.cpfont` files come from `scripts/build-cpfonts.sh` (needs the crosspoint-reader font pipeline). Ligatures and figure blocks come from `scripts/figure_blocks.py`. The fonts use autohinting and `--darken-aa`, so about 84 % of ink pixels are black.
 
 ## 7. Working agreements with the user
 
