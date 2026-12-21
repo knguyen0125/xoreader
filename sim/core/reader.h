@@ -288,7 +288,7 @@ class Reader {
   bool extracting_ = false;
   void extractName(const freeink::book::ZipEntry& entry, char* out, size_t cap) const;
   bool isExtracted(const freeink::book::ZipEntry& entry);
-  bool extractEntry(const freeink::book::ZipEntry& entry);
+  bool extractEntry(const freeink::book::ZipEntry& entry, freeink::book::ChapterScan* scan = nullptr);
   void extractChapterFiles(const ChapterInfo& info, const freeink::book::ZipEntry& entry);
   static freeink::book::BookSource* redirectEntry(const freeink::book::ZipEntry& entry, void* user);
 #endif

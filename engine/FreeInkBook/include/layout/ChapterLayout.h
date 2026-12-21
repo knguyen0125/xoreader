@@ -29,6 +29,21 @@
 namespace freeink {
 namespace book {
 
+// XOReader: what a chapter contains, found in one pass over its bytes, so
+// that layout skips the pre-passes a chapter does not need. A wrong "yes"
+// only costs a pre-pass.
+struct ChapterScan {
+  static constexpr uint8_t kKnown = 0x80;   // the whole chapter was scanned
+  static constexpr uint8_t kImages = 0x01;  // <img, <image, <svg:image
+  static constexpr uint8_t kTables = 0x02;  // <table
+  uint8_t flags = 0;
+  void feed(const char* data, uint32_t len);
+
+ private:
+  char c1_ = 0, c2_ = 0;   // the last two bytes
+  uint8_t matched_ = 0;    // of "<table"
+};
+
 struct LayoutParams {
   int16_t pageWidth = 800;
   int16_t pageHeight = 480;
@@ -53,6 +68,7 @@ struct LayoutParams {
   const CssStylesheet* stylesheet = nullptr;     // book CSS (optional)
   const CssStylesheet* userStylesheet = nullptr; // reader settings as CSS (optional, XOReader)
   bool repeatTableHeader = true;                 // XOReader: repeat <thead> rows on continued pages
+  uint8_t chapterFlags = 0;                      // XOReader: ChapterScan::flags of this chapter; 0: layout scans it
   const Hyphenator* hyphenator = nullptr;        // soft hyphenation (optional)
 };
 
@@ -145,6 +161,7 @@ class ChapterLayout {
   // When null, everything comes from `scratch` (the classic behavior).
   // XOReader: calls `fn` once for each image the chapter refers to (the
   // hash of its resolved container path, as ZipCatalog::findByHash takes).
+  static uint8_t scanChapter(BookSource& chapterSource, const ZipEntry& entry, Arena& scratch);
   static BookStatus collectImages(BookSource& chapterSource, const ZipEntry& entry,
                                   const char* chapterHref, Arena& scratch,
                                   void (*fn)(uint32_t hrefHash, void* user), void* user);

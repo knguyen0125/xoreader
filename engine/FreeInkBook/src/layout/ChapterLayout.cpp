@@ -555,78 +555,6 @@ bool isSuppressedElement(const char* local) {
          strcmp(local, "script") == 0 || strcmp(local, "title") == 0;
 }
 
-// Cheap detector: does the raw chapter markup mention an image element at
-// all? Streams the entry once (inflate only, no XML parse) looking for "<im"
-// (matches <img, <image) or ":im" (prefixed forms like <svg:image). False
-// positives just cost one collector parse; false negatives cannot occur for
-// elements the layout engine would match (XML names are case-sensitive and
-// the engine matches lowercase img/image only).
-bool entryMentionsImages(BookSource& source, const ZipEntry& entry, Arena& scratch) {
-  const size_t marked = scratch.mark();
-  ZipEntryReader reader;
-  if (reader.open(source, entry, scratch) != BookStatus::Ok) {
-    scratch.release(marked);
-    return true;  // let the collector parse (and then layout) surface errors
-  }
-  char* buf = static_cast<char*>(scratch.alloc(2048, 1));
-  if (buf == nullptr) {
-    scratch.release(marked);
-    return true;
-  }
-  bool found = false;
-  char carry[2] = {0, 0};
-  while (!found) {
-    const int32_t n = reader.read(buf, 2048);
-    if (n <= 0) break;
-    for (int32_t i = 0; i < n && !found; ++i) {
-      const char c2 = i >= 2 ? buf[i - 2] : carry[i];
-      const char c1 = i >= 1 ? buf[i - 1] : carry[i + 1];
-      if (c1 == 'i' && buf[i] == 'm' && (c2 == '<' || c2 == ':')) found = true;
-    }
-    if (n >= 2) {
-      carry[0] = buf[n - 2];
-      carry[1] = buf[n - 1];
-    } else {
-      carry[0] = carry[1];
-      carry[1] = buf[0];
-    }
-  }
-  scratch.release(marked);
-  return found;
-}
-
-// XOReader: true when the chapter text contains `needle` (a cheap check
-// before a pre-scan parse).
-bool entryContains(BookSource& source, const ZipEntry& entry, Arena& scratch, const char* needle) {
-  const size_t marked = scratch.mark();
-  ZipEntryReader reader;
-  if (reader.open(source, entry, scratch) != BookStatus::Ok) {
-    scratch.release(marked);
-    return false;
-  }
-  char* buf = static_cast<char*>(scratch.alloc(2048, 1));
-  if (buf == nullptr) {
-    scratch.release(marked);
-    return false;
-  }
-  const uint32_t nlen = static_cast<uint32_t>(strlen(needle));
-  uint32_t matched = 0;
-  bool found = false;
-  while (!found) {
-    const int32_t n = reader.read(buf, 2048);
-    if (n <= 0) break;
-    for (int32_t i = 0; i < n && !found; ++i) {
-      if (buf[i] == needle[matched]) {
-        if (++matched == nlen) found = true;
-      } else {
-        matched = buf[i] == needle[0] ? 1 : 0;
-      }
-    }
-  }
-  scratch.release(marked);
-  return found;
-}
-
 // XOReader: measures each table for column layout, in document order: the
 // column count (the most cells in one row) and, per column, the widest word
 // and the widest cell text in pixels at the base size, regular style. The
@@ -3120,14 +3048,14 @@ namespace {
 // real errors, and unprobed images fall back to the inline probe.
 void prescanImages(BookSource& bookSource, const ZipCatalog* zip, BookSource& chapterSource,
                    const ZipEntry& entry, const char* chapterHref, Arena& scratch,
-                   Arena& parseArena, ProbedImage** probedOut, uint16_t* probedCountOut) {
+                   Arena& parseArena, bool mentionsImages, ProbedImage** probedOut, uint16_t* probedCountOut) {
   *probedOut = nullptr;
   *probedCountOut = 0;
   if (zip == nullptr) return;
   const size_t tableMark = scratch.mark();
   ProbedImage* probed = nullptr;
   uint16_t probedCount = 0;
-  if (entryMentionsImages(chapterSource, entry, parseArena)) {
+  if (mentionsImages) {
     probed = scratch.allocArray<ProbedImage>(kMaxProbedImages);
     if (probed != nullptr) {
       ImageCollector collector(chapterHref, scratch, probed, kMaxProbedImages);
@@ -3159,6 +3087,49 @@ void prescanImages(BookSource& bookSource, const ZipCatalog* zip, BookSource& ch
 }
 
 }  // namespace
+
+void ChapterScan::feed(const char* data, uint32_t len) {
+  static const char kTable[] = "<table";
+  char c1 = c1_, c2 = c2_;
+  uint8_t matched = matched_;
+  for (uint32_t i = 0; i < len; ++i) {
+    const char c = data[i];
+    if (c == 'm' && c1 == 'i' && (c2 == '<' || c2 == ':')) flags |= kImages;
+    if (c == kTable[matched]) {
+      if (++matched == 6) {
+        flags |= kTables;
+        matched = 0;
+      }
+    } else {
+      matched = c == '<' ? 1 : 0;
+    }
+    c2 = c1;
+    c1 = c;
+  }
+  c1_ = c1;
+  c2_ = c2;
+  matched_ = matched;
+}
+
+uint8_t ChapterLayout::scanChapter(BookSource& chapterSource, const ZipEntry& entry, Arena& scratch) {
+  constexpr uint8_t kAll = ChapterScan::kImages | ChapterScan::kTables;
+  const size_t marked = scratch.mark();
+  ZipEntryReader reader;
+  ChapterScan scan;
+  char* buf = nullptr;
+  if (reader.open(chapterSource, entry, scratch) == BookStatus::Ok) buf = static_cast<char*>(scratch.alloc(2048, 1));
+  if (buf == nullptr) {
+    scratch.release(marked);
+    return ChapterScan::kKnown | kAll;  // let the pre-passes (and then layout) surface errors
+  }
+  while ((scan.flags & kAll) != kAll) {
+    const int32_t n = reader.read(buf, 2048);
+    if (n <= 0) break;
+    scan.feed(buf, static_cast<uint32_t>(n));
+  }
+  scratch.release(marked);
+  return ChapterScan::kKnown | scan.flags;
+}
 
 BookStatus ChapterLayout::collectImages(BookSource& chapterSource, const ZipEntry& entry,
                                         const char* chapterHref, Arena& scratch,
@@ -3207,13 +3178,16 @@ BookStatus ChapterLayoutSession::begin(BookSource& bookSource, const ZipCatalog*
 
   ProbedImage* probed = nullptr;
   uint16_t probedCount = 0;
-  prescanImages(bookSource, zip, chapterSource, entry, chapterHref, scratch, prescanArena, &probed,
-                &probedCount);
+  const uint8_t flags = (params.chapterFlags & ChapterScan::kKnown) != 0
+                            ? params.chapterFlags
+                            : ChapterLayout::scanChapter(chapterSource, entry, prescanArena);
+  prescanImages(bookSource, zip, chapterSource, entry, chapterHref, scratch, prescanArena,
+                (flags & ChapterScan::kImages) != 0, &probed, &probedCount);
 
   // XOReader: table columns, only for chapters that have tables.
   TableInfo* tableCols = nullptr;
   uint16_t tableCount = 0;
-  if (entryContains(chapterSource, entry, prescanArena, "<table")) {
+  if ((flags & ChapterScan::kTables) != 0) {
     constexpr uint16_t kMaxTables = 64;
     tableCols = scratch.allocArray<TableInfo>(kMaxTables);
     if (tableCols != nullptr) {

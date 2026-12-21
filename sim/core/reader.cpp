@@ -123,7 +123,7 @@ BookSource* Reader::redirectEntry(const ZipEntry& entry, void* user) {
 
 // Inflates `entry` into its cache file, with the work block as scratch.
 // The work block must be free (no layout or open page).
-bool Reader::extractEntry(const ZipEntry& entry) {
+bool Reader::extractEntry(const ZipEntry& entry, ChapterScan* scan) {
   char name[48];
   extractName(entry, name, sizeof(name));
   initLayoutArena();
@@ -140,6 +140,7 @@ bool Reader::extractEntry(const ZipEntry& entry) {
       if (n < 0) ok = false;
       if (n <= 0) break;
       ok = store_->write(buf, static_cast<uint32_t>(n));
+      if (scan != nullptr) scan->feed(reinterpret_cast<const char*>(buf), static_cast<uint32_t>(n));
       total += static_cast<uint32_t>(n);
     }
     ok = store_->endWrite() && ok && total == entry.uncompressedSize;
@@ -161,9 +162,19 @@ bool Reader::extractEntry(const ZipEntry& entry) {
 // layout (and later drawing) reads them with no inflate state.
 void Reader::extractChapterFiles(const ChapterInfo& info, const ZipEntry& entry) {
   constexpr uint8_t kDeflate = 8;
-  if (entry.method == kDeflate && !isExtracted(entry)) extractEntry(entry);
-  std::vector<uint32_t> hashes;
+  // What the chapter contains: found while it is unzipped, else in one pass.
+  ChapterScan scan;
+  params_.chapterFlags = 0;
+  if (entry.method == kDeflate && !isExtracted(entry) && extractEntry(entry, &scan)) {
+    params_.chapterFlags = ChapterScan::kKnown | scan.flags;
+  }
   initLayoutArena();
+  if (params_.chapterFlags == 0) {
+    params_.chapterFlags = ChapterLayout::scanChapter(*src_, entry, layoutArena_);
+    layoutArena_.reset();
+  }
+  if ((params_.chapterFlags & ChapterScan::kImages) == 0) return;
+  std::vector<uint32_t> hashes;
   ChapterLayout::collectImages(
       *src_, entry, info.href, layoutArena_,
       [](uint32_t hash, void* user) { static_cast<std::vector<uint32_t>*>(user)->push_back(hash); }, &hashes);

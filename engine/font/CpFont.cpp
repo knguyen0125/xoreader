@@ -92,16 +92,20 @@ uint32_t mix(uint32_t h) {
 // needs them (a cached page has its kerning, the glyph store the advances).
 struct CpFamily::LayoutTables {
   // A dense table for codepoints below kDense (Latin and Vietnamese base
-  // letters) and for the Vietnamese toned letters (U+1EA0-U+1EFF, at
-  // kDense + cp - kViet0); others are looked up in the file (a binary
-  // search, about 8 reads).
+  // letters), then the Vietnamese toned letters (U+1EA0-U+1EFF), then
+  // dashes and quotes (U+2010-U+2027); others are looked up in the file (a
+  // binary search, about 4 reads).
   static constexpr uint32_t kDense = 0x250;
   static constexpr uint32_t kViet0 = 0x1EA0;
   static constexpr uint32_t kVietN = 0x60;
-  static constexpr uint32_t kCount = kDense + kVietN;
+  static constexpr uint32_t kPunct0 = 0x2010;
+  static constexpr uint32_t kPunctN = 0x18;
+  static constexpr uint32_t kLast = kPunct0 + kPunctN;  // no dense codepoint from here on
+  static constexpr uint32_t kCount = kDense + kVietN + kPunctN;
   static int32_t denseIndex(uint32_t cp) {
     if (cp < kDense) return static_cast<int32_t>(cp);
     if (cp - kViet0 < kVietN) return static_cast<int32_t>(kDense + cp - kViet0);
+    if (cp - kPunct0 < kPunctN) return static_cast<int32_t>(kDense + kVietN + cp - kPunct0);
     return -1;
   }
   uint8_t left[kCount];
@@ -270,6 +274,7 @@ void CpFamily::endLayout() {
   }
   std::vector<GlyphSlot>().swap(glyphCache_);
   std::vector<KernSlot>().swap(kernCache_);
+  kernRows_.reset();
   std::vector<ClassSlot>().swap(classCache_);
   std::vector<uint8_t>().swap(bitmapRing_);
   std::vector<BitmapSlot>().swap(bitmapIndex_);
@@ -411,7 +416,7 @@ CpFamily::Style* CpFamily::layoutTables(const SizeFile& f, uint8_t style) {
       if (!read(f, at + i * 3, chunk, n * 3)) break;  // no kerning for the rest
       for (uint32_t k = 0; k < n; ++k) {
         const uint16_t cp = rd16(chunk + k * 3);
-        if (cp >= LayoutTables::kViet0 + LayoutTables::kVietN) {
+        if (cp >= LayoutTables::kLast) {
           past = true;
           break;
         }
@@ -523,8 +528,27 @@ int8_t CpFamily::kern(const SizeFile& f, uint8_t style, uint32_t left, uint32_t 
     return slot.value;
   }
   ++stats_.kernMisses;
+  // The whole matrix row: it costs the SD card the same as one byte, and the
+  // next pairs often have the same left letter.
+  if (!kernRows_) kernRows_.reset(new (std::nothrow) KernRow[kKernRows]);
   int8_t v = 0;
-  if (!read(f, s->matrixAt() + static_cast<uint32_t>(l - 1) * s->rightClasses + (r - 1), &v, 1)) v = 0;
+  if (kernRows_ == nullptr) {
+    if (!read(f, s->matrixAt() + static_cast<uint32_t>(l - 1) * s->rightClasses + (r - 1), &v, 1)) v = 0;
+  } else {
+    const uint32_t rowKey = fileId << 16 | styleId << 8 | l;  // l >= 1: never 0
+    KernRow* row = nullptr;
+    for (uint32_t k = 0; k < kKernRows; ++k) {
+      if (kernRows_[k].key == rowKey) row = &kernRows_[k];
+    }
+    if (row == nullptr) {
+      row = &kernRows_[nextKernRow_];
+      nextKernRow_ = (nextKernRow_ + 1) % kKernRows;
+      row->key = read(f, s->matrixAt() + static_cast<uint32_t>(l - 1) * s->rightClasses, row->values, s->rightClasses)
+                     ? rowKey
+                     : 0;
+    }
+    if (row->key != 0) v = row->values[r - 1];
+  }
   slot.pair = pair;
   slot.style = styleId;
   slot.file = fileId;
@@ -551,17 +575,18 @@ uint8_t CpFamily::kernClass(const SizeFile& f, const Style& s, bool left, uint32
   slot.cls = 0;
   const uint32_t at = left ? s.kernLeftAt() : s.kernRightAt();
   uint32_t lo = 0, hi = left ? s.kernLeftCount : s.kernRightCount;
-  uint8_t e[3];
-  while (lo < hi) {
+  uint8_t e[504];  // 168 entries: the last part of the search in one read
+  while (hi - lo > sizeof(e) / 3) {
     const uint32_t mid = (lo + hi) / 2;
     if (!read(f, at + mid * 3, e, 3)) return 0;
     const uint16_t c = rd16(e);
     if (c < cp) lo = mid + 1;
-    else if (c > cp) hi = mid;
-    else {
-      slot.cls = e[2];
-      return e[2];
-    }
+    else hi = mid + 1;
+    if (c == cp) lo = mid;
+  }
+  if (hi > lo && !read(f, at + lo * 3, e, (hi - lo) * 3)) return 0;
+  for (uint32_t k = 0; k < hi - lo; ++k) {
+    if (rd16(e + k * 3) == cp) return slot.cls = e[k * 3 + 2];
   }
   return 0;
 }

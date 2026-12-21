@@ -197,6 +197,14 @@ class CpFamily {
     uint32_t recent : 1;
   };
   std::vector<KernSlot> kernCache_;
+  // The last matrix rows read.
+  static constexpr uint32_t kKernRows = 16;
+  struct KernRow {
+    uint32_t key = 0;
+    int8_t values[255];
+  };
+  std::unique_ptr<KernRow[]> kernRows_;
+  uint32_t nextKernRow_ = 0;
   // Kerning classes of codepoints outside the dense range (quotes, dashes,
   // small caps): two-way; key = file, style, side, codepoint.
 #ifdef XO_SMALL_FONT_CACHE
