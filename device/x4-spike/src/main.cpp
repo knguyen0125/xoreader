@@ -155,16 +155,20 @@ void message(const char* text) {
   Serial.printf("[MSG] %s\n", text);
 }
 
-// Lays out chapter `c` if needed and logs why and how long it took.
-const xo::ChapterInfo& ensureLaidOut(size_t c, const char* why) {
-  if (reader->chapter(c).laidOut) return reader->chapter(c);
+// Lays out chapter `c` until it has at least `untilPages` pages (all of it
+// by default), as CrossPoint does: a new chapter shows after its first
+// pages, and the rest builds while the reader reads (continueBuild). Logs
+// why and how long it took.
+const xo::ChapterInfo& ensureLaidOut(size_t c, const char* why, uint32_t untilPages = UINT32_MAX) {
+  const xo::ChapterInfo& now = reader->chapter(c);
+  if (now.laidOut && (!now.partial || now.pages >= untilPages)) return now;
   const bool cached = reader->chapterReady(c);
   const uint32_t t0 = millis();
-  const xo::ChapterInfo& info = reader->layoutChapter(c);
-  Serial.printf("[LAYOUT] ch %u %s (%s): %u pages, %u ms (unzip %u ms), %s, layout block peak %u B, min heap %u\n",
+  const xo::ChapterInfo& info = reader->buildChapter(c, untilPages, [] { return true; });
+  Serial.printf("[LAYOUT] ch %u %s (%s): %u pages%s, %u ms (unzip %u ms), %s, layout block peak %u B, min heap %u\n",
                 static_cast<unsigned>(c), info.href.c_str(), why, static_cast<unsigned>(info.pages),
-                static_cast<unsigned>(millis() - t0), static_cast<unsigned>(info.extractMs),
-                cached ? "from cache" : "laid out",
+                info.partial ? " so far" : "", static_cast<unsigned>(millis() - t0),
+                static_cast<unsigned>(info.extractMs), cached ? "from cache" : "laid out",
                 static_cast<unsigned>(info.layoutHighWater),
                 static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)));
   return info;
@@ -176,13 +180,13 @@ void ensureStepLaidOut(int dir, size_t fromChapter, uint32_t fromPage, const cha
   if (dir > 0) {
     if (fromPage + 1 < reader->chapter(fromChapter).pages) return;
     for (size_t c = fromChapter + 1; c < reader->chapterCount(); ++c) {
-      if (ensureLaidOut(c, why).pages > 0) return;
+      if (ensureLaidOut(c, why, 2).pages > 0) return;  // its first pages: the rest builds later
     }
     return;
   }
   if (fromPage > 0) return;
   for (size_t c = fromChapter; c-- > 0;) {
-    if (ensureLaidOut(c, why).pages > 0) return;
+    if (ensureLaidOut(c, why).pages > 0) return;  // all of it: the step goes to its last page
   }
 }
 
@@ -191,6 +195,7 @@ void ensureStepLaidOut(int dir, size_t fromChapter, uint32_t fromPage, const cha
 size_t stepInto(int dir) {
   if (dir > 0) {
     if (page + 1 < reader->chapter(chapter).pages) return SIZE_MAX;
+    if (reader->chapter(chapter).partial) return chapter;  // more pages to build in this chapter
     return chapter + 1 < reader->chapterCount() ? chapter + 1 : SIZE_MAX;
   }
   if (page > 0) return SIZE_MAX;
@@ -388,6 +393,35 @@ bool peek(int dir, size_t* c, uint32_t* p) {
 
 // While the device waits: open the next page, read its glyphs and image
 // levels, so a press can start the refresh at once.
+// The stepwise build of the current chapter (as CrossPoint's background
+// build): after a page shows, lay out the rest of a partial chapter one page
+// at a time, and stop at any press (the press is kept and handled next).
+// Returns false when a press stopped it. No page may be open meanwhile: the
+// build uses the work block.
+bool continueBuild() {
+  if (!reader->chapter(chapter).partial) return true;
+  if (prepared) {
+    reader->endPage();
+    prepared = false;
+    prepDrawn = false;
+  }
+  const uint32_t before = reader->chapter(chapter).pages;
+  const uint32_t t0 = millis();
+  bool pressed = false;
+  const xo::ChapterInfo& info = reader->buildChapter(chapter, 0, [&pressed] {
+    uint8_t b = 0;
+    if (!input.popPress(b)) return false;
+    pendingButton = b;
+    havePending = true;
+    pressed = true;
+    return true;
+  });
+  Serial.printf("[BUILD] ch %u: %u -> %u pages%s in %u ms%s\n", static_cast<unsigned>(chapter),
+                static_cast<unsigned>(before), static_cast<unsigned>(info.pages), info.partial ? " (partial)" : " (complete)",
+                static_cast<unsigned>(millis() - t0), pressed ? ", stopped by a press" : "");
+  return !pressed;
+}
+
 void prepareNext() {
   // Layout and page drawing share one work block: no page may be open
   // while a chapter is laid out.
@@ -444,8 +478,9 @@ bool step(int dir) {
       ++page;
       return true;
     }
+    if (reader->chapter(chapter).partial) return false;  // its next page is not built
     for (size_t c = chapter + 1; c < reader->chapterCount(); ++c) {
-      if (reader->layoutChapter(c).pages > 0) {
+      if (reader->buildChapter(c, 2, [] { return true; }).pages > 0) {
         chapter = c;
         page = 0;
         return true;
@@ -715,7 +750,23 @@ void loop() {
   // first (the layout reuses the work block). With no cache file either,
   // show a message, because the layout can take some seconds.
   const size_t into = dir == 0 ? SIZE_MAX : stepInto(dir);
-  if (into != SIZE_MAX && !reader->chapter(into).laidOut) {
+  // More pages of the current chapter than built so far (stepwise build).
+  const bool needMore = dir > 0 && into == chapter && reader->chapter(chapter).partial;
+  // Going back into a chapter whose last pages are not built yet.
+  const bool needAll = dir < 0 && into != SIZE_MAX && reader->chapter(into).partial;
+  if (needMore || needAll) {
+    const bool fbHoldsPage = !prepDrawn;
+    if (prepared) {
+      reader->endPage();
+      prepared = false;
+      prepDrawn = false;
+    }
+    showWaitBox("Preparing chapter\u2026", fbHoldsPage);
+    if (needMore) ensureLaidOut(chapter, "more pages on press", page + 2);
+    else ensureLaidOut(into, "on press, back");
+  }
+  const size_t intoNow = dir == 0 ? SIZE_MAX : stepInto(dir);
+  if (intoNow != SIZE_MAX && !reader->chapter(intoNow).laidOut) {
     // The frame buffer holds the shown page unless a prepared page was
     // drawn into it while waiting.
     const bool fbHoldsPage = !prepDrawn;
@@ -724,7 +775,7 @@ void loop() {
       prepared = false;
       prepDrawn = false;
     }
-    const bool cached = reader->chapterReady(into);
+    const bool cached = reader->chapterReady(intoNow);
     if (!cached) showWaitBox("Preparing chapter\u2026", fbHoldsPage);
     ensureStepLaidOut(dir, chapter, page, cached ? "on press, cached" : "on press");
   }
@@ -744,6 +795,7 @@ void loop() {
       dropQueuedPresses("after the kept press");
       return;
     }
+    if (!continueBuild()) return;  // a press stopped the build: handle it first
     prepareNext();
   }
 }

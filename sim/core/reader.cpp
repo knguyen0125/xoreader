@@ -340,6 +340,7 @@ bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& op
     char name[64];
     pageCacheName(static_cast<uint16_t>(s), generation_, name, sizeof(name));
     info.cacheName = name;
+    info.baseName = name;
     chapters_.push_back(info);
   }
   return true;
@@ -437,24 +438,38 @@ bool Reader::loadFonts(std::string* error) {
 #endif
 }
 
-const ChapterInfo& Reader::layoutChapter(size_t index) {
-  ChapterInfo& info = chapters_[index];
-  if (info.laidOut) return info;
-  info.laidOut = true;
+const ChapterInfo& Reader::layoutChapter(size_t index) { return buildChapter(index, UINT32_MAX, {}); }
 
-  // A complete cache file from an earlier run is reused, as on a device.
-  PageCacheReader existing;
-  indexArena_.reset();
-  if (store_->exists(info.cacheName.c_str()) &&
-      existing.open(*store_, info.cacheName.c_str(), generation_, indexArena_) == BookStatus::Ok &&
-      !existing.isPartial()) {
-    info.pages = existing.pageCount();
-    return info;
+const ChapterInfo& Reader::buildChapter(size_t index, uint32_t untilPages, const std::function<bool()>& stop) {
+  ChapterInfo& info = chapters_[index];
+  if (info.laidOut && !info.partial) return info;
+
+  // First call: a cache file from an earlier run (complete, or a partial
+  // build) is reused, as on a device. Either of the two names may hold it.
+  if (!info.buildChecked) {
+    info.buildChecked = true;
+    for (const std::string& name : {info.baseName, info.baseName + "b"}) {
+      PageCacheReader existing;
+      indexArena_.reset();
+      if (store_->exists(name.c_str()) &&
+          existing.open(*store_, name.c_str(), generation_, indexArena_) == BookStatus::Ok &&
+          existing.pageCount() >= (info.laidOut ? info.pages : 0)) {
+        info.cacheName = name;
+        info.pages = existing.pageCount();
+        info.partial = existing.isPartial();
+        info.laidOut = true;
+        if (!info.partial) break;
+      }
+    }
+    if (info.laidOut && (!info.partial || info.pages >= untilPages)) return info;
   }
+  if (info.laidOut && info.partial && info.pages >= untilPages && stop && stop()) return info;
 
   const ZipEntry* entry = book_.zip().find(info.href.c_str());
   if (entry == nullptr) {
     info.status = BookStatus::NotFound;
+    info.laidOut = true;
+    info.partial = false;
     return info;
   }
 #if XO_ENGINE
@@ -462,25 +477,56 @@ const ChapterInfo& Reader::layoutChapter(size_t index) {
   extractChapterFiles(info, *entry);
   info.extractMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tx).count();
 #endif
+  // Build into the name that does not hold the current pages, so they stay
+  // readable until the new file is better.
+  const std::string target = info.laidOut && info.cacheName == info.baseName ? info.baseName + "b" : info.baseName;
   indexArena_.reset();
   layoutArena_.init(layoutBuf_.data(), layoutBuf_.size());  // also resets the high-water mark
   PageCacheWriter writer;
-  if (!writer.begin(*store_, info.cacheName.c_str(), generation_, indexArena_)) {
+  if (!writer.begin(*store_, target.c_str(), generation_, indexArena_)) {
     info.status = BookStatus::IoError;
+    info.laidOut = true;
     return info;
   }
-  uint32_t pages = 0;
-  uint32_t totalChars = 0;
   const auto t0 = std::chrono::steady_clock::now();
-  info.status = ChapterLayout::layout(*src_, book_.zip(), *entry, info.href.c_str(), params_, layoutArena_,
-                                      writer, &pages, &totalChars);
-  writer.setTotalChars(totalChars);
-  const bool finished = writer.finish();
+  ChapterLayoutSession session;
+  BookStatus status = session.begin(*src_, &book_.zip(), *src_, *entry, info.href.c_str(), params_, layoutArena_, writer);
+  bool stopped = false;
+  while (status == BookStatus::Ok && !session.done()) {
+    status = session.step(1);
+    if (status == BookStatus::Ok && !session.done() && session.pagesEmitted() >= untilPages && stop && stop()) {
+      stopped = true;
+      break;
+    }
+  }
+  const uint32_t built = session.pagesEmitted();
+  const uint32_t before = info.laidOut ? info.pages : 0;
+  bool saved = false;
+  if (status == BookStatus::Ok && session.done()) {
+    writer.setTotalChars(session.totalChars());
+    saved = writer.finish();
+    if (saved) info.partial = false;
+  } else if (status == BookStatus::Ok && stopped && built > before) {
+    writer.setTotalChars(0);
+    saved = writer.suspend(static_cast<uint32_t>(session.bytesConsumed()), static_cast<uint32_t>(session.bytesTotal()));
+    if (saved) info.partial = true;
+  } else {
+    store_->endWrite();  // not better than the pages we have: drop it
+    store_->remove(target.c_str());
+  }
+  session.abort();
   info.layoutMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
   info.layoutHighWater = layoutArena_.highWater();
-  if (info.status == BookStatus::Ok && !finished) info.status = BookStatus::IoError;
-  info.pages = writer.pageCount();
   layoutArena_.reset();
+  if (saved) {
+    if (info.laidOut && info.cacheName != target) store_->remove(info.cacheName.c_str());
+    info.cacheName = target;
+    info.pages = built;
+  } else if (!info.laidOut || status != BookStatus::Ok) {
+    if (status == BookStatus::Ok) status = BookStatus::IoError;
+    info.status = status;
+  }
+  info.laidOut = true;
   return info;
 }
 

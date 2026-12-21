@@ -61,7 +61,12 @@ struct ChapterInfo {
   double layoutMs = 0;
   double extractMs = 0;  // XOReader: unzip of the chapter and its images to the cache
   size_t layoutHighWater = 0;  // bytes of the layout arena used at peak
-  std::string cacheName;
+  std::string cacheName;       // the cache file with the best pages (one of baseName, baseName + "b")
+  std::string baseName;
+  // XOReader: stepwise layout. True when only the first `pages` pages exist
+  // (a suspended build); buildChapter() lays out the rest.
+  bool partial = false;
+  bool buildChecked = false;   // the cache files were looked at
 };
 
 struct Image {
@@ -126,9 +131,16 @@ class Reader {
   const ChapterInfo& chapter(size_t index) const { return chapters_[index]; }
   // Lays out the chapter into the page cache if it is not there yet.
   const ChapterInfo& layoutChapter(size_t index);
+  // XOReader: lays out chapter `index` in steps of one page into a second
+  // cache file. After at least `untilPages` pages it asks `stop()` after each
+  // step; when stop() returns true it saves the pages so far as a partial
+  // chapter (if that is more than before) and returns. It also returns when
+  // the chapter is complete. `stop` may be empty (never stop).
+  const ChapterInfo& buildChapter(size_t index, uint32_t untilPages, const std::function<bool()>& stop);
   // True when layoutChapter(index) needs no layout: done, or a cache file exists.
   bool chapterReady(size_t index) {
-    return chapters_[index].laidOut || store_->exists(chapters_[index].cacheName.c_str());
+    const ChapterInfo& c = chapters_[index];
+    return c.laidOut || store_->exists(c.baseName.c_str()) || store_->exists((c.baseName + "b").c_str());
   }
 
   // Calls `visit` for each page of the chapter, from the page cache.

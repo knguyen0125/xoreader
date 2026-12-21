@@ -130,6 +130,13 @@ int main(int argc, char** argv) {
   size_t layoutPeak = 0;
   std::string chaptersJson;
   for (size_t c = 0; c < reader.chapterCount(); ++c) {
+    if (getenv("XO_STEP_TEST") != nullptr) {
+      // Test the stepwise build as the X4 uses it: 2 pages and suspend, then
+      // an interrupted continuation, then the rest. Pages must match.
+      int asks = 0;
+      reader.buildChapter(c, 2, [] { return true; });
+      reader.buildChapter(c, 0, [&asks] { return ++asks > 2; });
+    }
     const xo::ChapterInfo& info = reader.layoutChapter(c);
     const bool ok = info.status == xo::BookStatus::Ok;
     ok ? ++okChapters : ++failedChapters;
