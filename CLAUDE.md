@@ -4,7 +4,7 @@ This file tells a new agent (or person) what XOReader is, what is done, how to b
 
 **Rule: keep this file current.** When a change adds a feature, a measurement, a pitfall or an open task, update the matching section in the same commit. Update the "Last updated" line.
 
-Last updated: 2026-12-21, about 20:30 (CrossPoint POC reads the feature book on the X4).
+Last updated: 2026-12-21, about 23:30 (CrossPoint POC: Vietnamese layout and draw speed, layout memory).
 
 ## 1. What XOReader is
 
@@ -40,10 +40,12 @@ XOReader is a custom firmware for Xteink-class e-readers that focuses on typogra
 
 | Item (X4, feature book, CJK family) | Value |
 |---|---|
-| Free heap when a book opens in CrossPoint | 145 KB (spike: 200 KB) |
-| After open | 33 KB free; lowest while reading 12 KB |
-| Chapter layout (cold) | 0.3-2.2 s, layout peak 41-42 KB in the lent frame buffer |
-| Page draw | 30-450 ms (cold glyphs) |
+| Free heap when a book opens in CrossPoint | 145-151 KB (spike: 200 KB) |
+| After open (Book V) | 36.6 KB free; lowest while reading 20.5 KB |
+| Chapter layout, first time (Book V) | 0.21 s per page (was 2 s with small 2-way caches); about 1/4 of it font reads |
+| Layout memory | 36.4 KB peak in the lent frame buffer (48 KB) + 26.5 KB of buffers in the work block |
+| Page draw (Vietnamese) | 100-140 ms (was 1-1.4 s); glyph images kept across pages (`Options::keptGlyphStore` 26 KB) |
+| Memory set-up | Work block 40 KB, book block sized to the book, font caches 768 glyph / 256 kern slots (4-way), 6 style tables, loop task stack 10 KB, render task stack 12 KB |
 
 Drive the X4 from the Mac: `scripts/x4-drive.py` flashes, records and sends lines from a command file (`CMD:KEY NEXT|PREV|CONFIRM|BACK|HOME`, `CMD:SCREENSHOT`, `SLEEP s`); screenshots are saved as PNG. On CrossPoint's home screen, BACK is "Resume"; in the reader, CONFIRM opens the menu.
 
@@ -148,7 +150,9 @@ Log tags: `[MEM]` heap, `[LAYOUT]` each chapter layout with its reason (`boot`, 
 22. **CrossPoint's render task has a small stack.** 8 KB overflowed in `ZipCatalog` (a 4 KB buffer, now 1 KB). `env:xoreader` uses 12 KB. `[MEM]` logs give the stack left.
 23. **`HalFile::close()` (and every HalFile call) asserts when the file was never opened.** Check `if (file)` first.
 24. **Mark files contiguous in CrossPoint too** (`HalFile::markContiguous()`). Without it, a chapter layout took 21.6 s and a page draw 2.3 s (pitfall 20).
-25. **Fonts:** `.cpfont` files come from `scripts/build-cpfonts.sh` (needs the crosspoint-reader font pipeline). Ligatures and figure blocks come from `scripts/figure_blocks.py`. The fonts use autohinting and `--darken-aa`, so about 84 % of ink pixels are black.
+25. **Vietnamese needs the 4-way font caches and the U+1EA0-U+1EFF dense kerning classes.** Toned letters above U+0250 were a binary search in the font file (about 8 reads) at each class-cache miss, and 2-way caches thrashed on about 650 glyph keys: 7.3 times more font reads (host, Book V).
+26. **The `[IO]` log lines give SD time by kind (font, book, cache) for each layout and page draw.** Use them before guessing where time goes.
+27. **Fonts:** `.cpfont` files come from `scripts/build-cpfonts.sh` (needs the crosspoint-reader font pipeline). Ligatures and figure blocks come from `scripts/figure_blocks.py`. The fonts use autohinting and `--darken-aa`, so about 84 % of ink pixels are black.
 
 ## 7. Working agreements with the user
 
