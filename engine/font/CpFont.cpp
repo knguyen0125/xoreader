@@ -15,11 +15,18 @@ namespace {
 
 // A two-way set: returns the way that holds `match`, or the way to replace
 // (the less recently used one) with *hit = false.
+// Glyph records read together on a glyph-cache miss (16 B each).
+constexpr uint32_t kRecordBlock = 16;
+
 template <typename Slot, typename Match>
-Slot& wayOf(std::vector<Slot>& cache, uint32_t hash, Match match, bool* hit) {
+Slot& wayOf(std::vector<Slot>& cache, uint32_t hash, Match match, bool* hit, bool touch = true) {
   const size_t set = (hash % (cache.size() / 2)) * 2;
   Slot& a = cache[set];
   Slot& b = cache[set + 1];
+  if (!touch) {  // look only: the matching way, else the less recently used one
+    *hit = match(a) || match(b);
+    return match(a) ? a : match(b) ? b : (a.recent ? b : a);
+  }
   if (match(a)) {
     *hit = true;
     a.recent = true;
@@ -83,6 +90,19 @@ struct CpFamily::Style {
   std::vector<uint8_t> leftDense;
   std::vector<uint8_t> rightDense;
   std::vector<uint8_t> ligatures;  // 8 B: (cp1 << 16 | cp2), ligature cp
+
+  // The interval entry (12 B: start, end, first index) that holds cp.
+  const uint8_t* intervalOf(uint32_t cp) const {
+    uint32_t lo = 0, hi = intervalCount;
+    while (lo < hi) {
+      const uint32_t mid = (lo + hi) / 2;
+      const uint8_t* iv = intervals.data() + mid * 12;
+      if (cp < rd32(iv)) hi = mid;
+      else if (cp > rd32(iv + 4)) lo = mid + 1;
+      else return iv;
+    }
+    return nullptr;
+  }
 
   int32_t glyphIndex(uint32_t cp) const {
     uint32_t lo = 0, hi = intervalCount;
@@ -149,6 +169,7 @@ CpFamily::Style* CpFamily::styleTables(const SizeFile& f, uint8_t style) {
     std::vector<uint8_t>().swap(oldest->ligatures);
   }
   s.loaded = true;
+  ++stats_.styleLoads;
   s.intervals.resize(s.intervalCount * 12);
   s.ligatures.resize(s.ligatureCount * 8);
   bool ok = read(f, s.intervalsAt, s.intervals.data(), static_cast<uint32_t>(s.intervals.size())) &&
@@ -202,8 +223,29 @@ const uint8_t* CpFamily::glyphRecord(const SizeFile& f, uint8_t style, uint32_t 
   if (s == nullptr) return nullptr;
   const int32_t index = s->glyphIndex(cp);
   if (index < 0) return nullptr;
-  slot.present = read(f, s->glyphsAt + static_cast<uint32_t>(index) * 16, slot.record, 16);
-  return slot.present ? slot.record : nullptr;
+  // Records are read in aligned blocks of kRecordBlock (neighbouring
+  // codepoints, which text uses together); the last few blocks stay in a
+  // small block cache, so most misses need no file read.
+  const uint32_t first = static_cast<uint32_t>(index) & ~(kRecordBlock - 1);
+  const uint32_t blockKey = static_cast<uint32_t>(f.id) << 26 | static_cast<uint32_t>(id) << 24 | first;
+  RecordBlock* b = nullptr;
+  for (RecordBlock& rb : recordBlocks_) {
+    if (rb.valid && rb.key == blockKey) b = &rb;
+  }
+  if (b == nullptr) {
+    b = &recordBlocks_[nextRecordBlock_];
+    nextRecordBlock_ = (nextRecordBlock_ + 1) % kRecordBlocks;
+    uint32_t count = kRecordBlock;
+    if (first + count > s->glyphCount) count = s->glyphCount - first;
+    b->valid = read(f, s->glyphsAt + first * 16, b->data, count * 16);
+    b->key = blockKey;
+    if (!b->valid) return nullptr;
+  } else {
+    ++stats_.recordBlockHits;
+  }
+  memcpy(slot.record, b->data + (static_cast<uint32_t>(index) - first) * 16, 16);
+  slot.present = true;
+  return slot.record;
 }
 
 int8_t CpFamily::kern(const SizeFile& f, uint8_t style, uint32_t left, uint32_t right) {

@@ -58,7 +58,7 @@ class CpFamily {
   // Bytes allocated for tables and caches (not counting the files).
   size_t memoryBytes() const;
   struct Stats {
-    uint32_t glyphHits, glyphMisses, kernHits, kernMisses, bitmapHits, bitmapMisses, reads;
+    uint32_t glyphHits, glyphMisses, kernHits, kernMisses, bitmapHits, bitmapMisses, reads, styleLoads, recordBlockHits;
   };
   const Stats& stats() const { return stats_; }
 
@@ -109,7 +109,7 @@ class CpFamily {
   uint32_t fingerprint_ = 2166136261u;
 
   // Glyph record cache: two-way set-associative; key = file, style, codepoint.
-  static constexpr uint32_t kGlyphCacheSlots = 512;
+  static constexpr uint32_t kGlyphCacheSlots = 768;
   struct GlyphSlot {
     uint32_t key;  // file << 26 | style << 24 | codepoint (21 bits)
     uint8_t record[16];
@@ -163,10 +163,19 @@ class CpFamily {
   size_t pageDataCap_ = 0;
 
   Stats stats_{};
+  // The last glyph-record blocks read (kRecordBlock records of 16 B each).
+  static constexpr uint32_t kRecordBlocks = 4;
+  struct RecordBlock {
+    uint32_t key = 0;
+    bool valid = false;
+    uint8_t data[16 * 16];
+  };
+  RecordBlock recordBlocks_[kRecordBlocks];
+  uint32_t nextRecordBlock_ = 0;
 
   // Style tables in RAM: at most kMaxLoadedStyles at a time; the least
   // recently used one is unloaded (it reloads from the file on demand).
-  static constexpr uint32_t kMaxLoadedStyles = 4;
+  static constexpr uint32_t kMaxLoadedStyles = 6;
   uint32_t useClock_ = 0;
 };
 

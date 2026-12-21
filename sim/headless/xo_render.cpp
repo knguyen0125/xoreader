@@ -237,9 +237,9 @@ int main(int argc, char** argv) {
   }
   if (const xo::CpFamily* cf = reader.cpfont()) {
     const auto& s = cf->stats();
-    printf("  font memory %zu B; glyph cache %u hits / %u misses, kern %u / %u, bitmap %u / %u, %u file reads\n",
+    printf("  font memory %zu B; glyph cache %u hits / %u misses, kern %u / %u, bitmap %u / %u, %u file reads, %u style loads\n",
            cf->memoryBytes(), s.glyphHits, s.glyphMisses, s.kernHits, s.kernMisses, s.bitmapHits, s.bitmapMisses,
-           s.reads);
+           s.reads, s.styleLoads);
   }
 #endif
 #if XO_ENGINE
