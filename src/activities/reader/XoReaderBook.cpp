@@ -110,6 +110,10 @@ class SdFontFile : public xo::FontFileSource {
 };
 
 // Page cache files of one book in one folder; one file is written at a time.
+// A file is written under a temporary name and renamed when it is complete
+// (as ProgressFile.h): a power loss or a crash during a write never leaves a
+// broken file under its real name, and never damages an older one (on FAT, a
+// file cut off while it is rewritten in place can stay broken for good).
 class SdCacheStorage : public CacheStorage {
  public:
   bool init(const std::string& dir) {
@@ -137,8 +141,14 @@ class SdCacheStorage : public CacheStorage {
   }
   bool beginWrite(const char* name) override {
     closeRead();
-    writeFile_ = Storage.open(path(name).c_str(), O_RDWR | O_CREAT | O_TRUNC);
-    return static_cast<bool>(writeFile_);
+    writeName_ = name;
+    for (const char* tmp : {"write.tmp", "write2.tmp"}) {  // the second one if the first cannot be written
+      tmpName_ = tmp;
+      Storage.remove(path(tmp).c_str());
+      writeFile_ = Storage.open(path(tmp).c_str(), O_RDWR | O_CREAT | O_TRUNC);
+      if (writeFile_) return true;
+    }
+    return false;
   }
   bool write(const void* data, uint32_t len) override {
     IoTimer t(gIo.cacheWrite);
@@ -147,7 +157,12 @@ class SdCacheStorage : public CacheStorage {
   bool endWrite() override {
     if (!writeFile_) return false;
     writeFile_.flush();
-    return writeFile_.close();
+    if (!writeFile_.close()) return false;
+    const std::string to = path(writeName_.c_str()), from = path(tmpName_);
+    Storage.remove(to.c_str());
+    if (Storage.rename(from.c_str(), to.c_str())) return true;
+    LOG_ERR("XO", "cannot rename %s to %s", from.c_str(), to.c_str());
+    return false;
   }
   int32_t readBackAt(uint32_t offset, void* dst, uint32_t len) override {
     if (!writeFile_) return -1;
@@ -167,6 +182,8 @@ class SdCacheStorage : public CacheStorage {
   }
   std::string dir_;
   std::string readName_;
+  std::string writeName_;
+  const char* tmpName_ = "";
   HalFile readFile_;
   HalFile writeFile_;
 };
