@@ -110,6 +110,11 @@ class CpFamily {
   bool read(const SizeFile& f, uint32_t offset, void* dst, uint32_t len);
 
   std::vector<std::unique_ptr<SizeFile>> files_;
+  // Character and ligature tables, shared by the sizes whose tables are the
+  // same (all sizes of a style in the XOReader fonts).
+  struct SharedTables;
+  std::vector<std::unique_ptr<SharedTables>> shared_;
+  void releaseTables(Style& s);
   std::vector<std::unique_ptr<Face>> faces_;
   std::unique_ptr<Fine> fine_;
   bool smallCaps_ = true;

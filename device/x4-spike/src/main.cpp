@@ -175,7 +175,7 @@ const xo::ChapterInfo& ensureLaidOut(size_t c, const char* why, uint32_t untilPa
   const uint32_t t0 = millis();
   const xo::ChapterInfo& info = reader->buildChapter(c, untilPages, [] { return true; });
   Serial.printf("[LAYOUT] ch %u %s (%s): %u pages%s, %u ms (unzip %u ms), %s, layout block peak %u B, min heap %u\n",
-                static_cast<unsigned>(c), info.href.c_str(), why, static_cast<unsigned>(info.pages),
+                static_cast<unsigned>(c), info.href, why, static_cast<unsigned>(info.pages),
                 info.partial ? " so far" : "", static_cast<unsigned>(millis() - t0),
                 static_cast<unsigned>(info.extractMs), cached ? "from cache" : "laid out",
                 static_cast<unsigned>(info.layoutHighWater),
@@ -727,14 +727,14 @@ void setup() {
   };
   std::vector<Stop> stops;
   for (size_t c = 0; c < reader->chapterCount() && stops.size() < 8; ++c) {
-    if (reader->chapter(c).href.find("chapter-1.") == std::string::npos && stops.empty()) continue;
+    if (strstr(reader->chapter(c).href, "chapter-1.") == nullptr && stops.empty()) continue;
     ensureLaidOut(c, "benchmark");
     for (uint32_t p = 0; p < reader->chapter(c).pages && stops.size() < 8; ++p) stops.push_back({c, p});
   }
   // Chapters 5-7 (lists, tables, small caps) and IX-X (Vietnamese, other
   // scripts): the largest glyph sets.
   for (size_t c = 0; c < reader->chapterCount(); ++c) {
-    const std::string& h = reader->chapter(c).href;
+    const std::string h = reader->chapter(c).href;
     if (h.find("chapter-5.") != std::string::npos || h.find("chapter-6.") != std::string::npos ||
         h.find("chapter-7.") != std::string::npos || h.find("chapter-9.") != std::string::npos ||
         h.find("chapter-10.") != std::string::npos) {
@@ -743,7 +743,7 @@ void setup() {
     }
   }
   for (size_t c = 0; c < reader->chapterCount(); ++c) {
-    if (reader->chapter(c).href.find("chapter-8.") != std::string::npos) {
+    if (strstr(reader->chapter(c).href, "chapter-8.") != nullptr) {
       ensureLaidOut(c, "benchmark");
       for (uint32_t p = 0; p < reader->chapter(c).pages; ++p) stops.push_back({c, p});
     }
@@ -759,7 +759,7 @@ void setup() {
   // Prepared turns: 5 simulated presses from chapter-1, each after the
   // next page was prepared, as when a reader waits on a page.
   for (size_t c = 0; c < reader->chapterCount(); ++c) {
-    if (reader->chapter(c).href.find("chapter-1.") != std::string::npos) {
+    if (strstr(reader->chapter(c).href, "chapter-1.") != nullptr) {
       chapter = c;
       page = 0;
     }

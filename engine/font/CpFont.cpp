@@ -107,8 +107,9 @@ struct CpFamily::Style {
   // File offsets.
   uint32_t intervalsAt = 0, glyphsAt = 0, kernLeftAt = 0, kernRightAt = 0, matrixAt = 0, ligaturesAt = 0,
            bitmapsAt = 0;
-  // In RAM once loaded.
-  std::vector<uint8_t> intervals;  // 12 B: start, end, first glyph index
+  // In RAM once loaded: the character and ligature tables (shared with the
+  // other sizes that have the same tables) and the kerning classes.
+  SharedTables* tables = nullptr;
   // Kerning classes: a dense table for codepoints below kDense (Latin and
   // Vietnamese base letters) and for the Vietnamese toned letters
   // (U+1EA0-U+1EFF, at kDense + cp - kViet0); others are looked up in the
@@ -123,40 +124,64 @@ struct CpFamily::Style {
   }
   std::vector<uint8_t> leftDense;
   std::vector<uint8_t> rightDense;
-  std::vector<uint8_t> ligatures;  // 8 B: (cp1 << 16 | cp2), ligature cp
-
-  // The interval entry (12 B: start, end, first index) that holds cp.
-  const uint8_t* intervalOf(uint32_t cp) const {
-    uint32_t lo = 0, hi = intervalCount;
-    while (lo < hi) {
-      const uint32_t mid = (lo + hi) / 2;
-      const uint8_t* iv = intervals.data() + mid * 12;
-      if (cp < rd32(iv)) hi = mid;
-      else if (cp > rd32(iv + 4)) lo = mid + 1;
-      else return iv;
-    }
-    return nullptr;
-  }
-
-  int32_t glyphIndex(uint32_t cp) const {
-    uint32_t lo = 0, hi = intervalCount;
-    while (lo < hi) {
-      const uint32_t mid = (lo + hi) / 2;
-      const uint8_t* iv = intervals.data() + mid * 12;
-      if (cp < rd32(iv)) {
-        hi = mid;
-      } else if (cp > rd32(iv + 4)) {
-        lo = mid + 1;
-      } else {
-        const uint32_t index = rd32(iv + 8) + (cp - rd32(iv));
-        return index < glyphCount ? static_cast<int32_t>(index) : -1;
-      }
-    }
-    return -1;
-  }
+  int32_t glyphIndex(uint32_t cp) const;
 
 
 };
+
+// The character table in RAM: 8 B per interval (start and end as 24-bit
+// codepoints, the first glyph index as 16 bits) when the font allows it,
+// else the file's 12 B entries; and the ligatures (8 B each).
+struct CpFamily::SharedTables {
+  uint32_t hash = 0;  // of the file bytes, to find equal tables
+  uint32_t intervalCount = 0;
+  uint8_t ligatureCount = 0;
+  uint8_t entry = 12;
+  uint32_t refs = 0;
+  std::vector<uint8_t> intervals;
+  std::vector<uint8_t> ligatures;
+};
+
+int32_t CpFamily::Style::glyphIndex(uint32_t cp) const {
+  const SharedTables* t = tables;
+  if (t == nullptr) return -1;
+  uint32_t lo = 0, hi = t->intervalCount;
+  while (lo < hi) {
+    const uint32_t mid = (lo + hi) / 2;
+    const uint8_t* iv = t->intervals.data() + mid * t->entry;
+    uint32_t start, end, first;
+    if (t->entry == 8) {
+      start = iv[0] | iv[1] << 8 | iv[2] << 16;
+      end = iv[3] | iv[4] << 8 | iv[5] << 16;
+      first = rd16(iv + 6);
+    } else {
+      start = rd32(iv);
+      end = rd32(iv + 4);
+      first = rd32(iv + 8);
+    }
+    if (cp < start) {
+      hi = mid;
+    } else if (cp > end) {
+      lo = mid + 1;
+    } else {
+      const uint32_t index = first + (cp - start);
+      return index < glyphCount ? static_cast<int32_t>(index) : -1;
+    }
+  }
+  return -1;
+}
+
+void CpFamily::releaseTables(Style& s) {
+  SharedTables* t = s.tables;
+  s.tables = nullptr;
+  if (t == nullptr || --t->refs > 0) return;
+  for (size_t i = 0; i < shared_.size(); ++i) {
+    if (shared_[i].get() == t) {
+      shared_.erase(shared_.begin() + static_cast<std::ptrdiff_t>(i));
+      return;
+    }
+  }
+}
 
 struct CpFamily::SizeFile {
   std::unique_ptr<FontFileSource> file;
@@ -197,23 +222,75 @@ CpFamily::Style* CpFamily::styleTables(const SizeFile& f, uint8_t style) {
   }
   if (loaded >= kMaxLoadedStyles && oldest != nullptr) {
     oldest->loaded = false;
-    std::vector<uint8_t>().swap(oldest->intervals);
+    releaseTables(*oldest);
     std::vector<uint8_t>().swap(oldest->leftDense);
     std::vector<uint8_t>().swap(oldest->rightDense);
-    std::vector<uint8_t>().swap(oldest->ligatures);
   }
   s.loaded = true;
   ++stats_.styleLoads;
-  s.intervals.resize(s.intervalCount * 12);
-  s.ligatures.resize(s.ligatureCount * 8);
-  bool ok = read(f, s.intervalsAt, s.intervals.data(), static_cast<uint32_t>(s.intervals.size())) &&
-            (s.ligatures.empty() ||
-             read(f, s.ligaturesAt, s.ligatures.data(), static_cast<uint32_t>(s.ligatures.size())));
+  // Character and ligature tables: hash the file bytes in chunks, then use
+  // an equal table already in RAM, or read a new one.
+  bool ok = true;
+  uint8_t chunk[3 * 64];
+  {
+    uint32_t h = 2166136261u;
+    const auto hashRange = [&](uint32_t at, uint32_t len) {
+      for (uint32_t done = 0; done < len && ok;) {
+        const uint32_t n = len - done < sizeof(chunk) ? len - done : static_cast<uint32_t>(sizeof(chunk));
+        ok = read(f, at + done, chunk, n);
+        for (uint32_t k = 0; k < n && ok; ++k) h = (h ^ chunk[k]) * 16777619u;
+        done += n;
+      }
+    };
+    hashRange(s.intervalsAt, s.intervalCount * 12);
+    hashRange(s.ligaturesAt, s.ligatureCount * 8u);
+    SharedTables* found = nullptr;
+    for (auto& t : shared_) {
+      if (t->hash == h && t->intervalCount == s.intervalCount && t->ligatureCount == s.ligatureCount) found = t.get();
+    }
+    if (found == nullptr && ok) {
+      auto t = std::make_unique<SharedTables>();
+      t->hash = h;
+      t->intervalCount = s.intervalCount;
+      t->ligatureCount = s.ligatureCount;
+      t->entry = s.glyphCount <= 0x10000 ? 8 : 12;
+      t->intervals.resize(static_cast<size_t>(s.intervalCount) * t->entry);
+      // Read and convert in chunks of 16 intervals.
+      for (uint32_t i = 0; i < s.intervalCount && ok; i += 16) {
+        const uint32_t n = s.intervalCount - i < 16 ? s.intervalCount - i : 16;
+        ok = read(f, s.intervalsAt + i * 12, chunk, n * 12);
+        for (uint32_t k = 0; k < n && ok; ++k) {
+          const uint8_t* src = chunk + k * 12;
+          uint8_t* dst = t->intervals.data() + static_cast<size_t>(i + k) * t->entry;
+          if (t->entry == 12) {
+            memcpy(dst, src, 12);
+          } else if (rd32(src) > 0xFFFFFF || rd32(src + 4) > 0xFFFFFF || rd32(src + 8) > 0xFFFF) {
+            ok = false;  // cannot happen with glyphCount <= 0x10000 and Unicode codepoints
+          } else {
+            memcpy(dst, src, 3);
+            memcpy(dst + 3, src + 4, 3);
+            memcpy(dst + 6, src + 8, 2);
+          }
+        }
+      }
+      t->ligatures.resize(s.ligatureCount * 8u);
+      if (ok && !t->ligatures.empty()) {
+        ok = read(f, s.ligaturesAt, t->ligatures.data(), static_cast<uint32_t>(t->ligatures.size()));
+      }
+      if (ok) {
+        shared_.push_back(std::move(t));
+        found = shared_.back().get();
+      }
+    }
+    if (found != nullptr) {
+      ++found->refs;
+      s.tables = found;
+    }
+  }
   // Dense class tables: read each class table in chunks, keep the low
   // codepoints and the Vietnamese toned letters.
   s.leftDense.assign(Style::kDense + Style::kVietN, 0);
   s.rightDense.assign(Style::kDense + Style::kVietN, 0);
-  uint8_t chunk[3 * 64];
   for (int side = 0; side < 2 && ok; ++side) {
     const uint32_t at = side == 0 ? s.kernLeftAt : s.kernRightAt;
     const uint32_t count = side == 0 ? s.kernLeftCount : s.kernRightCount;
@@ -235,6 +312,7 @@ CpFamily::Style* CpFamily::styleTables(const SizeFile& f, uint8_t style) {
     }
   }
   if (!ok) {
+    releaseTables(s);
     s.intervalCount = 0;
     s.kernLeftCount = s.kernRightCount = 0;
     s.leftClasses = s.rightClasses = 0;
@@ -569,7 +647,8 @@ uint32_t CpFamily::ligature(const SizeFile& f, uint8_t style, uint32_t left, uin
   if (s == nullptr) return 0;
   const uint32_t key = left << 16 | right;
   for (uint8_t i = 0; i < s->ligatureCount; ++i) {
-    if (rd32(s->ligatures.data() + i * 8) == key) return rd32(s->ligatures.data() + i * 8 + 4);
+    if (s->tables == nullptr) return 0;
+    if (rd32(s->tables->ligatures.data() + i * 8) == key) return rd32(s->tables->ligatures.data() + i * 8 + 4);
   }
   return 0;
 }
@@ -803,10 +882,9 @@ size_t CpFamily::memoryBytes() const {
              bitmapIndex_.size() * sizeof(BitmapSlot) + bitmapScratch_.capacity();
   for (const auto& f : files_) {
     n += sizeof(SizeFile);
-    for (const auto& s : f->styles) {
-      n += s.intervals.capacity() + s.leftDense.capacity() + s.rightDense.capacity() + s.ligatures.capacity();
-    }
+    for (const auto& s : f->styles) n += s.leftDense.capacity() + s.rightDense.capacity();
   }
+  for (const auto& t : shared_) n += sizeof(SharedTables) + t->intervals.capacity() + t->ligatures.capacity();
   return n;
 }
 
