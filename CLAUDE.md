@@ -4,7 +4,7 @@ This file tells a new agent (or person) what XOReader is, what is done, how to b
 
 **Rule: keep this file current.** When a change adds a feature, a measurement, a pitfall or an open task, update the matching section in the same commit. Update the "Last updated" line.
 
-Last updated: 2026-12-21, about 23:30 (CrossPoint POC: Vietnamese layout and draw speed, layout memory).
+Last updated: 2026-12-22 (CrossPoint POC: font memory plan, Book N and long chapters).
 
 ## 1. What XOReader is
 
@@ -45,13 +45,25 @@ XOReader is a custom firmware for Xteink-class e-readers that focuses on typogra
 | Chapter layout, first time (Book V) | 0.21 s per page (was 2 s with small 2-way caches); about 1/4 of it font reads |
 | Layout memory | 36.4 KB peak in the lent frame buffer (48 KB) + 26.5 KB of buffers in the work block |
 | Page draw (Vietnamese) | 100-140 ms (was 1-1.4 s); glyph images kept across pages (`Options::keptGlyphStore` 26 KB) |
-| Memory set-up | Work block 40 KB, book block sized to the book, font caches 768 glyph / 256 kern slots (4-way), 6 style tables, loop task stack 10 KB, render task stack 12 KB |
+| Book N (2026-12-22) | Opens with 33 KB free; lowest while reading 12.5 KB. Chapter jumps, end-of-chapter turns and PREV into the previous chapter work. First layout of an 83-page chapter: 15.3 s. |
+| Memory set-up | Work block 40 KB (layout buffers, XML parser pool, kept glyph store 26 KB); open, layout and image decode in the lent 48 KB frame buffer; book and stylesheet blocks sized to the book; index block 8 KB (writer only; the reader reads the index lazily); font caches 256 glyph / 1,024 kern slots (4-way, 4 B kern slots), 6 style tables with shared character tables, at most 4 open font files; loop task stack 10 KB, render task stack 12 KB |
+
+Host check of the CrossPoint set-up: `build/xo/bin/xo-render --crosspoint` (lent 64 KB by default, `XO_LENT_KB=48` as on the X4). Text pages must stay pixel-identical to the normal set-up.
+
+**Open work (memory goal: 40 KB free at the lowest point, for endnotes and the dictionary; now 12.5 KB on Book N):**
+1. Font style tables load again during page draws after `trimMemory` (about 14 KB). Measure what else draws allocate (after draw: about 18 KB free).
+2. Large JPEG images (cover, Book N maps, 240-265 KB files) need about 54 KB to decode and do not show. A decoder that scales down while it decodes is the fix.
+3. A long chapter's first layout shows the box for 0.18 s per page (83 pages: 15 s). About 70 % is layout compute.
+4. About 25 KB of CrossPoint's own heap use (before a book opens) is not explained yet.
+5. The test of Book V after Book N (with Delete Book Cache first) is not done.
+
+Testing on the X4: start each run with reader menu -> Delete Book Cache (it deletes CrossPoint's and the engine's cache), so results are not from warm caches. The sleep timer is off on the user's X4 (Settings -> Display).
 
 Drive the X4 from the Mac: `scripts/x4-drive.py` flashes, records and sends lines from a command file (`CMD:KEY NEXT|PREV|CONFIRM|BACK|HOME`, `CMD:SCREENSHOT`, `SLEEP s`); screenshots are saved as PNG. On CrossPoint's home screen, BACK is "Resume"; in the reader, CONFIRM opens the menu.
 
 ### Device state now
 
-The X4 runs the CrossPoint POC (`xoreader-firmware`, `pio run -e xoreader`, commit `42311c14`). To go back to the spike, flash `device/x4-spike/.pio/build/x4/firmware.bin`; to CrossPoint 2.1.0, `out/x4-backup/crosspoint-2.1.0-x3-x4.bin`.
+The X4 runs the CrossPoint POC (`xoreader-firmware`, `pio run -e xoreader`, commit `c49ca9e9`). To go back to the spike, flash `device/x4-spike/.pio/build/x4/firmware.bin`; to CrossPoint 2.1.0, `out/x4-backup/crosspoint-2.1.0-x3-x4.bin`.
 
 ### To-do (in priority order)
 
@@ -152,7 +164,10 @@ Log tags: `[MEM]` heap, `[LAYOUT]` each chapter layout with its reason (`boot`, 
 24. **Mark files contiguous in CrossPoint too** (`HalFile::markContiguous()`). Without it, a chapter layout took 21.6 s and a page draw 2.3 s (pitfall 20).
 25. **Vietnamese needs the 4-way font caches and the U+1EA0-U+1EFF dense kerning classes.** Toned letters above U+0250 were a binary search in the font file (about 8 reads) at each class-cache miss, and 2-way caches thrashed on about 650 glyph keys: 7.3 times more font reads (host, Book V).
 26. **The `[IO]` log lines give SD time by kind (font, book, cache) for each layout and page draw.** Use them before guessing where time goes.
-27. **Fonts:** `.cpfont` files come from `scripts/build-cpfonts.sh` (needs the crosspoint-reader font pipeline). Ligatures and figure blocks come from `scripts/figure_blocks.py`. The fonts use autohinting and `--darken-aa`, so about 84 % of ink pixels are black.
+27. **Allocate the engine's blocks, then free them at reader exit (`ReaderActivity::onExit`), not in a destructor.** The home screen put its objects in the gaps between the blocks and the largest free piece fell from 114 KB to 45 KB; the next book did not open.
+28. **A failed allocation aborts CrossPoint (no exceptions).** Every large engine block goes through `Reader::setAllocCheck`; a book that does not fit shows an error ("invalid book").
+29. **Two agent sessions must not flash or build at the same time.** A forked agent once built in the same `.pio` folder, and a link failed.
+30. **Fonts:** `.cpfont` files come from `scripts/build-cpfonts.sh` (needs the crosspoint-reader font pipeline). Ligatures and figure blocks come from `scripts/figure_blocks.py`. The fonts use autohinting and `--darken-aa`, so about 84 % of ink pixels are black.
 
 ## 7. Working agreements with the user
 
