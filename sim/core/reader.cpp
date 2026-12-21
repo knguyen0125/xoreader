@@ -116,6 +116,8 @@ BookSource* Reader::redirectEntry(const ZipEntry& entry, void* user) {
   CacheFileSource& s = self->extractSources_[self->nextSource_];
   self->nextSource_ = static_cast<uint8_t>((self->nextSource_ + 1) % 8);
   s.store = self->store_;
+  s.ahead = &self->ahead_;
+  if (self->ahead_.owner == &s) self->ahead_.owner = nullptr;
   s.name = name;
   s.bytes = entry.uncompressedSize;
   return &s;
@@ -124,6 +126,7 @@ BookSource* Reader::redirectEntry(const ZipEntry& entry, void* user) {
 // Inflates `entry` into its cache file, with the work block as scratch.
 // The work block must be free (no layout or open page).
 bool Reader::extractEntry(const ZipEntry& entry, ChapterScan* scan) {
+  ahead_.owner = nullptr;
   char name[48];
   extractName(entry, name, sizeof(name));
   initLayoutArena();
@@ -417,6 +420,7 @@ void Reader::savePageGlyphs() {
 void Reader::endLean() {
   releaseBook();
 #if XO_ENGINE
+  ahead_ = ReadAhead{};
   if (family_ != nullptr && family_->layoutCachesInUse()) saveLayoutFonts();
   if (family_ != nullptr) family_->endLayout();
 #endif
@@ -677,6 +681,7 @@ const ChapterInfo& Reader::buildChapter(size_t index, uint32_t untilPages, const
   if (options_.leanMemory) {
     savePageGlyphs();
     loadLayoutFonts();
+    ahead_.data.reset(new (std::nothrow) uint8_t[ReadAhead::kSize]);  // without it: direct reads
   }
 #endif
   stats_.loadMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tl).count();

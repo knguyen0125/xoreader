@@ -222,7 +222,9 @@ int main(int argc, char** argv) {
             for (size_t t = 0; t < reader.chapterCount(); ++t) {
               if (!l.first.empty() ? reader.chapterIndexOf(l.first.c_str()) != static_cast<int>(t) : t != c) continue;
               reader.layoutChapter(t);
+              reader.setLayoutScratch(nullptr, 0);  // as the firmware: the screen has its memory back
               const int32_t at = reader.pageForAnchor(t, l.second.c_str());
+              reader.setLayoutScratch(lent.data(), lent.size());
               if (at < 0) ++anchorsMissing;
               else ++anchorsFound;
               if (at >= 0) printf("  %s: page %d\n", l.second.c_str(), at + 1);

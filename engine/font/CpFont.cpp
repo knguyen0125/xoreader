@@ -94,6 +94,10 @@ struct CpFamily::LayoutTables {
   static constexpr uint32_t kClassStep = 168;  // 504 bytes
   static constexpr uint32_t kClassSteps = 16;  // a longer table: a binary search in the file
   uint16_t firstOf[2][kClassSteps];
+  // The widest gap between two entries: no class there, so no read (the CJK
+  // characters are in it).
+  uint16_t gapFrom[2];
+  uint16_t gapTo[2];
 };
 
 // One style of one size file. The header fields are always present (12
@@ -261,7 +265,7 @@ void CpFamily::endLayout() {
 }
 
 namespace {
-constexpr uint32_t kCachesVersion = 1;
+constexpr uint32_t kCachesVersion = 2;
 
 struct CachesHeader {
   char magic[4];
@@ -494,6 +498,8 @@ CpFamily::Style* CpFamily::layoutTables(const SizeFile& f, uint8_t style) {
     uint8_t* dense = side == 0 ? l.left : l.right;
     static_assert(sizeof(chunk) == LayoutTables::kClassStep * 3, "one step per read");
     for (uint16_t& first : l.firstOf[side]) first = 0xFFFF;
+    l.gapFrom[side] = l.gapTo[side] = 0;
+    uint16_t before = 0;
     for (uint32_t i = 0; i < count; i += sizeof(chunk) / 3) {
       const uint32_t n = count - i < sizeof(chunk) / 3 ? count - i : static_cast<uint32_t>(sizeof(chunk) / 3);
       if (!read(f, at + i * 3, chunk, n * 3)) break;  // no kerning for the rest
@@ -501,7 +507,12 @@ CpFamily::Style* CpFamily::layoutTables(const SizeFile& f, uint8_t style) {
       if (step < LayoutTables::kClassSteps) l.firstOf[side][step] = rd16(chunk);
       for (uint32_t k = 0; k < n; ++k) {
         const uint16_t cp = rd16(chunk + k * 3);  // the table is sorted
-        if (cp >= LayoutTables::kLast) break;
+        if (cp - before > l.gapTo[side] - l.gapFrom[side]) {
+          l.gapFrom[side] = before;
+          l.gapTo[side] = cp;
+        }
+        before = cp;
+        if (cp >= LayoutTables::kLast) continue;
         const int32_t d = LayoutTables::denseIndex(cp);
         if (d >= 0) dense[d] = chunk[k * 3 + 2];
       }
@@ -644,6 +655,7 @@ uint8_t CpFamily::kernClass(const SizeFile& f, const Style& s, bool left, uint32
   const int32_t dense = LayoutTables::denseIndex(cp);
   if (dense >= 0) return (left ? s.layout->left : s.layout->right)[dense];
   if (cp > 0xFFFF) return 0;
+  if (cp > s.layout->gapFrom[left ? 0 : 1] && cp < s.layout->gapTo[left ? 0 : 1]) return 0;
   if (classCache_.empty()) classCache_.assign(kClassCacheSlots, ClassSlot{0, 0, 0, 0, 0, 0});
   const uint32_t file = f.id, style = static_cast<uint32_t>(&s - f.styles), side = left ? 1 : 0;
   const uint32_t key = file << 26 | style << 24 | side << 23 | cp;

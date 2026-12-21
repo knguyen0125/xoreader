@@ -127,7 +127,7 @@ class PageCacheWriter : public PageSink {
   bool writeKerns(const PageTextRun& run);
   // XOReader: small records are collected here before they go to the storage
   // (a page has about 200).
-  static constexpr uint32_t kBufferSize = 1024;
+  static constexpr uint32_t kBufferSize = 2048;
   uint8_t* buffer_ = nullptr;
   uint32_t buffered_ = 0;
   bool flush();

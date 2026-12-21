@@ -343,13 +343,34 @@ class Reader {
   // XOReader: compressed chapters and images are extracted to the cache once
   // (as CrossPoint does for chapters); ZipEntryReader then reads the copy,
   // with no 43 KB inflate state.
+  // During a lean layout, small reads of unzipped files (the XML parser asks
+  // for 512 bytes at a time) come from a 2 KB piece: fewer SD accesses.
+  struct ReadAhead {
+    static constexpr uint32_t kSize = 2048;
+    std::unique_ptr<uint8_t[]> data;
+    const void* owner = nullptr;
+    uint32_t at = 0, length = 0;
+  };
+  ReadAhead ahead_;
   class CacheFileSource : public freeink::book::BookSource {
    public:
     freeink::book::CacheStorage* store = nullptr;
+    ReadAhead* ahead = nullptr;
     std::string name;
     uint64_t bytes = 0;
     int32_t readAt(uint64_t offset, void* dst, uint32_t len) override {
-      return store->readAt(name.c_str(), static_cast<uint32_t>(offset), dst, len);
+      const uint32_t at = static_cast<uint32_t>(offset);
+      if (ahead == nullptr || !ahead->data || len >= ReadAhead::kSize) return store->readAt(name.c_str(), at, dst, len);
+      if (ahead->owner != this || at < ahead->at || at + len > ahead->at + ahead->length) {
+        const int32_t n = store->readAt(name.c_str(), at, ahead->data.get(), ReadAhead::kSize);
+        ahead->owner = n > 0 ? this : nullptr;
+        if (n <= 0) return n;
+        ahead->at = at;
+        ahead->length = static_cast<uint32_t>(n);
+      }
+      const uint32_t n = std::min(len, ahead->length);  // less at the end of the file
+      memcpy(dst, ahead->data.get() + (at - ahead->at), n);
+      return static_cast<int32_t>(n);
     }
     uint64_t size() const override { return bytes; }
   };
@@ -407,7 +428,7 @@ class Reader {
   size_t xmlPoolSize_ = 0;
 #endif
   // Page index read from the file per lookup (no tables in the index block).
-  bool lazyIndex() const { return layoutScratch_ != nullptr; }
+  bool lazyIndex() const { return layoutScratch_ != nullptr || options_.leanMemory; }
   // Layout buffers in the work block: 26.5 KB on the X4 (4-byte pointers),
   // about 29 KB on a 64-bit host.
   static constexpr size_t kLayoutBufferReserve = (sizeof(void*) == 4 ? 28 : 34) * 1024;

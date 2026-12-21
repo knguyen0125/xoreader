@@ -4,7 +4,7 @@ This file tells a new agent (or person) what XOReader is, what is done, how to b
 
 **Rule: keep this file current.** When a change adds a feature, a measurement, a pitfall or an open task, update the matching section in the same commit. Update the "Last updated" line.
 
-Last updated: 2026-12-22, 06:00 (lean memory mode, faster layout; endnotes and dictionary in work).
+Last updated: 2026-12-22, 04:45 (endnotes, dictionary, few font reads).
 
 ## 1. What XOReader is
 
@@ -36,7 +36,7 @@ XOReader is a custom firmware for Xteink-class e-readers that focuses on typogra
 
 ### Product POC: CrossPoint with the XOReader engine
 
-`~/Projects/xoreader-firmware` (local clone of CrossPoint, branch `xoreader-engine`, `pio run -e xoreader`). The engine is linked by PlatformIO symlinks. `src/activities/reader/XoReaderBook.{h,cpp}` opens the book with the engine; `EpubReaderActivity::renderBookXo` lays out and draws pages. On the X4 it reads the feature book: page turns, chapter changes, CrossPoint's status bar and menu. Not done yet: dictionary, clippings, footnotes, KOReader sync, AA, landscape, reader margin and line-height settings.
+`~/Projects/xoreader-firmware` (local clone of CrossPoint, branch `xoreader-engine`, `pio run -e xoreader`). The engine is linked by PlatformIO symlinks. `src/activities/reader/XoReaderBook.{h,cpp}` opens the book with the engine; `EpubReaderActivity::renderBookXo` lays out and draws pages. On the X4 it reads the feature book: page turns, chapter changes, CrossPoint's status bar and menu. Endnotes and word lookup work in a panel over the page (below). Not done yet: clippings, KOReader sync, AA, landscape, reader margin and line-height settings.
 
 **Memory design (lean mode, `Options::leanMemory`).** What each phase holds:
 
@@ -56,9 +56,27 @@ XOReader is a custom firmware for Xteink-class e-readers that focuses on typogra
 
 Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the normal and in the CrossPoint set-up (`xo-render --crosspoint`) and compares every page and the 1-bit frame; `test.sh` runs it on 11 books. `XO_LENT=48000` uses the X4's lent size (for unzip and image decode; layout needs more on a 64-bit host). `scripts/profile-layout.sh BOOK.epub` profiles a layout.
 
+**Endnotes and dictionary (the panel).** `sim/core/panel.cpp` in the engine, `XoPanelActivity` in the firmware.
+
+| Topic | How it works |
+|---|---|
+| A note | Laid out alone, from its own bytes in the note file. No chapter layout, and no "indexing" for each note. The first note of a file makes an index of all ids (`n_<hash>.bin`: about 1.2 s for a 330 KB file). Later notes take about 0.3-0.5 s plus the refresh. |
+| What is a note | `openNote` finds the element with the id (for an inline anchor, the `li`, `aside`, `dd`, `td` or paragraph around it). A heading, a book part, or an anchor in running text (a back link's target) is no note: the reader jumps there. Back returns. |
+| Panel | At the bottom, or at the top when the link or word is in the bottom half. The link or word stays marked and visible. Whole lines are hidden under the edge, none is cut. Long notes have pages (Previous and Next). Confirm goes to the note in the book. |
+| Words | `openPageWords` gives each word's box and plain text. CrossPoint's `Dictionary` (StarDict) looks the word up; `cleanMarkup` makes the definition well-formed. A word cut at a line end is joined. |
+| Dictionary files | `/dictionaries/<name>/` on the SD card, selected in Settings -> Reader. The user's card has none yet. `scripts/x4-test-dictionary.py` sends a small test one (`/dictionaries/xo-test`). |
+| Host test | `xo-panel --notes / --anchors / --show / --text` (`sim/headless/xo_panel.cpp`), run by `test.sh`. |
+
+**Few SD reads.** `scripts/count-reads.sh BOOK.epub...` counts font reads by kind with the X4's cache sizes. Two files in the cache folder keep what earlier work read: `fonts.bin` (kerning, class, record and advance caches, from layout to layout) and `glyphs.bin` (the glyph store, over a layout and a restart). The glyph store drops its least used glyphs when it is nearly full.
+
+| Font reads (host, X4 cache sizes) | Before | Now |
+|---|---|---|
+| Book V, layout / layout and 40 pages per chapter | 21,845 / 52,024 | 5,657 / 16,717 |
+| Book N, the same | 27,000 / 37,215 | 3,847 / 7,257 |
+
 Testing on the X4: start each run with reader menu -> Delete Book Cache (it deletes CrossPoint's and the engine's cache), so results are not from warm caches. The sleep timer is off on the user's X4 (Settings -> Display).
 
-Drive the X4 from the Mac: `scripts/x4-drive.py` flashes, records and sends lines from a command file (`CMD:KEY NEXT|PREV|CONFIRM|BACK|HOME`, `CMD:SCREENSHOT`, `SLEEP s`); screenshots are saved as PNG. On CrossPoint's home screen, BACK is "Resume"; in the reader, CONFIRM opens the menu.
+Drive the X4 from the Mac: `scripts/x4-drive.py` flashes, records and sends lines from a command file (`CMD:KEY NEXT|PREV|CONFIRM|BACK|HOME`, `CMD:SCREENSHOT`, `SLEEP s`); screenshots are saved as PNG. Easier: `scripts/x4-session.sh NAME [firmware.bin]` (flash and record to `out/x4-backup/NAME.log`), then `scripts/x4-keys.sh CONFIRM:4 "NEXT*5:0.8" SHOT`. More test commands: `CMD:LS path`, `CMD:DICT folder`. On CrossPoint's home screen, BACK is "Resume"; in the reader, CONFIRM opens the menu.
 
 ### Device state now
 
@@ -169,7 +187,9 @@ Log tags: `[MEM]` heap, `[LAYOUT]` each chapter layout with its reason (`boot`, 
 30. **After a block is made smaller, make its arena smaller too.** The book block was shrunk with `realloc` but its arena kept the old size: the stylesheet was written into freed memory, and the X4's heap was corrupt ("largest piece 16 MB" in the log). AddressSanitizer does not see this case, because its `realloc` always moves the block.
 31. **Reference lists must not depend on the locale.** `tests/golden/pages.sha256` is sorted with `LC_ALL=C`; another sort order once showed 316 changed pages that were equal.
 32. **Cache files are written under a temporary name and renamed when complete.** On FAT, a file that a power loss cuts off while it is rewritten in place can stay broken for good (CrossPoint issue #2275).
-33. **Fonts:** `.cpfont` files come from `scripts/build-cpfonts.sh` (needs the crosspoint-reader font pipeline). Ligatures and figure blocks come from `scripts/figure_blocks.py`. The fonts use autohinting and `--darken-aa`, so about 84 % of ink pixels are black.
+33. **An empty object file breaks the link, not the build.** A stopped PlatformIO build left 0-byte `.o` files in `.pio` and in `.cache`; the next link reported missing symbols of unrelated code. Delete the 0-byte files in both folders and build again.
+34. **Never write `fonts.bin` or `glyphs.bin` from empty caches.** The writer replaces the file. Check first that the caches are in use (`layoutCachesInUse`).
+35. **Fonts:** `.cpfont` files come from `scripts/build-cpfonts.sh` (needs the crosspoint-reader font pipeline). Ligatures and figure blocks come from `scripts/figure_blocks.py`. The fonts use autohinting and `--darken-aa`, so about 84 % of ink pixels are black.
 
 ## 7. Working agreements with the user
 
