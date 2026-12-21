@@ -51,6 +51,12 @@ struct Options {
   // XOReader: book (the book's CSS line-height, as a browser) | a number
   // such as 1.4: the reader's line height, which then overrides the book.
   std::string lineHeight = "book";
+  // Page margins in px; -1 keeps the engine default (24 left/right, 20 top/bottom).
+  // A host firmware (CrossPoint) sets them from its screen margins and status bar.
+  int16_t marginTop = -1;
+  int16_t marginRight = -1;
+  int16_t marginBottom = -1;
+  int16_t marginLeft = -1;
 };
 
 // The user stylesheet text for `options` (empty for the baseline engine).

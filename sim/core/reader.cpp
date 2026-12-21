@@ -309,6 +309,10 @@ bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& op
   params_.pageWidth = options_.pageWidth;
   params_.pageHeight = options_.pageHeight;
   params_.baseSizePx = options_.sizePx();
+  if (options_.marginTop >= 0) params_.marginTop = options_.marginTop;
+  if (options_.marginRight >= 0) params_.marginRight = options_.marginRight;
+  if (options_.marginBottom >= 0) params_.marginBottom = options_.marginBottom;
+  if (options_.marginLeft >= 0) params_.marginLeft = options_.marginLeft;
   params_.font = &fonts_;
   params_.stylesheet = &sheet_;
 #if XO_ENGINE
