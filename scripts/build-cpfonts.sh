@@ -20,7 +20,8 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 FONTS="${FONTS_HOME:-$HOME/Projects/crosspoint-reader/fonts}"
 PY="$FONTS/.venv/bin/python"
 NAME=ND_Bitter_M_SC
-INTERVALS=reading,default,vietnamese
+# greek: polytonic Greek (U+1F00-1FFF); 0x2100-0x214F: letterlike symbols (No., the pound sign of weight).
+INTERVALS=reading,default,vietnamese,greek,0x2100-0x214F
 [ -n "$CJK" ] && { NAME=ND_Bitter_M_SC_CJK; INTERVALS=$INTERVALS,cjk-sc,cjk-tc,cjk-jp,hangul,hebrew,emoji; }
 OUT="$ROOT/out/fonts/$NAME"
 SIZES="${1:-6,7,8,10,12,14,16,18,20,22,24,27}"
