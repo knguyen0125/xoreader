@@ -295,9 +295,9 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
   xo::Options options;
   options.sizePt = layout.sizePt;
   options.antialias = false;
-  // One-pass drawing: the last 16 KB of the work block keep glyph bitmaps
+  // One-pass drawing: the last 26 KB of the work block keep glyph bitmaps
   // from page to page (no draw list).
-  options.keptGlyphStore = 16 * 1024;
+  options.keptGlyphStore = 26 * 1024;  // 20 KB of glyphs + 6 KB index; front 14 KB: page data <= 5.4 KB + 4 KB requests
   options.hyphenate = layout.hyphenate;
   options.align = layout.align;
   options.lineHeight = layout.lineHeight;
