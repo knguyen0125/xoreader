@@ -1,0 +1,862 @@
+// XOReader: the panel, a small text laid out alone and drawn over a page:
+// an endnote (from its own bytes in the note file) or a dictionary
+// definition. See Reader::openNote and Reader::openPanelText in reader.h.
+#include "reader.h"
+
+#if XO_ENGINE
+
+#include <algorithm>
+#include <cctype>
+#include <cstring>
+
+#include "epub/XmlSax.h"
+#include "text/FigureBlock.h"
+#include "text/SmallCapsBlock.h"
+
+namespace xo {
+
+using namespace freeink::book;
+
+namespace {
+
+constexpr const char* kPanelFile = "panel.fibp";
+
+uint32_t fnv(const char* s, size_t n) {
+  uint32_t h = 2166136261u;
+  for (size_t i = 0; i < n; ++i) h = (h ^ static_cast<uint8_t>(s[i])) * 16777619u;
+  return h != 0 ? h : 1;
+}
+
+bool nameIs(const char* name, const char* const* list) {
+  for (; *list != nullptr; ++list) {
+    if (strcmp(name, *list) == 0) return true;
+  }
+  return false;
+}
+
+const char* const kNoteItems[] = {"li", "aside", "dd", "td", nullptr};
+const char* const kNoteBlocks[] = {"li", "aside", "dd", "td", "p", "div", "blockquote", "section", "article",
+                                   "dt", "h1", "h2", "h3", "h4", "h5", "h6", nullptr};
+const char* const kVoid[] = {"br", "hr", "img", "meta", "link", "col", "wbr", "input", nullptr};
+
+// Reads XHTML tags from a byte stream: calls onTag for each start tag,
+// empty tag and end tag. Comments, CDATA and processing instructions are
+// skipped. Not a validating parser: a note file is XHTML that layout parses
+// with expat later.
+class TagScanner {
+ public:
+  struct Tag {
+    char name[12];      // lower case, without a namespace prefix; cut when longer
+    char id[96];        // the id (or name of an <a>); "" when none
+    bool end;           // </name>
+    bool empty;         // <name/>
+    uint32_t start;     // offset of '<'
+    uint32_t after;     // offset after '>'
+  };
+
+  // Returns false when onTag returned false (stop).
+  template <typename Fn>
+  bool feed(const char* data, uint32_t len, Fn onTag) {
+    for (uint32_t i = 0; i < len; ++i, ++pos_) {
+      if (step(data[i])) {
+        tag_.after = pos_ + 1;
+        if (!onTag(tag_)) {
+          ++pos_;
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+  void at(uint32_t pos) { pos_ = pos; }
+
+ private:
+  enum class S : uint8_t { Text, Open, Name, Attrs, AttrName, AfterName, Value, Special, Comment };
+
+  bool step(char c) {
+    switch (s_) {
+      case S::Text:
+        if (c == '<') {
+          tag_ = {};
+          tag_.start = pos_;
+          n_ = 0;
+          s_ = S::Open;
+        }
+        return false;
+      case S::Open:
+        if (c == '/') {
+          tag_.end = true;
+          s_ = S::Name;
+        } else if (c == '!' || c == '?') {
+          seen_ = 0;
+          s_ = S::Special;
+        } else {
+          s_ = S::Name;
+          return step(c);
+        }
+        return false;
+      case S::Name:
+        if (c == '>') return finish();
+        if (c == '/' || c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+          tag_.empty = c == '/';
+          s_ = S::Attrs;
+        } else if (c == ':') {
+          n_ = 0;  // a namespace prefix
+        } else if (n_ + 1 < sizeof(tag_.name)) {
+          tag_.name[n_++] = c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c;
+          tag_.name[n_] = 0;
+        }
+        return false;
+      case S::Attrs:
+        if (c == '>') return finish();
+        if (c == '/') {
+          tag_.empty = true;
+        } else if (c != ' ' && c != '\t' && c != '\n' && c != '\r') {
+          tag_.empty = false;
+          attr_[0] = c;
+          a_ = 1;
+          s_ = S::AttrName;
+        }
+        return false;
+      case S::AttrName:
+        if (c == '=') {
+          attr_[a_ < sizeof(attr_) ? a_ : sizeof(attr_) - 1] = 0;
+          s_ = S::AfterName;
+        } else if (c == '>') {
+          return finish();
+        } else if (c != ' ' && c != '\t' && c != '\n' && c != '\r' && a_ + 1u < sizeof(attr_)) {
+          attr_[a_++] = c;
+        }
+        return false;
+      case S::AfterName:
+        if (c == '"' || c == '\'') {
+          quote_ = c;
+          v_ = 0;
+          isId_ = strcmp(attr_, "id") == 0 || strcmp(attr_, "xml:id") == 0 ||
+                  (strcmp(attr_, "name") == 0 && strcmp(tag_.name, "a") == 0 && tag_.id[0] == 0);
+          s_ = S::Value;
+        }
+        return false;
+      case S::Value:
+        if (c == quote_) {
+          if (isId_) tag_.id[v_] = 0;
+          s_ = S::Attrs;
+        } else if (isId_ && v_ + 1u < sizeof(tag_.id)) {
+          tag_.id[v_++] = c;
+        }
+        return false;
+      case S::Special:  // <!DOCTYPE ...>, <?...?>, or the start of <!-- or <![CDATA[
+        if (seen_ < 2 && c == '-') {
+          if (++seen_ == 2) {
+            seen_ = 0;
+            s_ = S::Comment;
+          }
+        } else {
+          seen_ = 2;
+          if (c == '>') s_ = S::Text;
+        }
+        return false;
+      case S::Comment:
+        if (c == '-') {
+          if (seen_ < 2) ++seen_;
+        } else {
+          if (c == '>' && seen_ == 2) s_ = S::Text;
+          seen_ = 0;
+        }
+        return false;
+    }
+    return false;
+  }
+  bool finish() {
+    s_ = S::Text;
+    if (!tag_.end && nameIs(tag_.name, kVoid)) tag_.empty = true;
+    return true;
+  }
+
+  S s_ = S::Text;
+  Tag tag_{};
+  uint32_t pos_ = 0;
+  uint8_t n_ = 0;
+  uint8_t a_ = 0;
+  uint8_t v_ = 0;
+  uint8_t seen_ = 0;
+  bool isId_ = false;
+  char quote_ = 0;
+  char attr_[8] = {};
+};
+
+// The note index of a file: for each id, where its note starts. File:
+// "XONI", version, the size of the unzipped file, then (hash of the id,
+// offset of the start tag of the note's element) in document order.
+constexpr uint32_t kNoteIndexVersion = 1;
+constexpr uint32_t kNoteIndexHeader = 12;
+
+void put32(uint8_t* p, uint32_t v) {
+  for (int k = 0; k < 4; ++k) p[k] = static_cast<uint8_t>(v >> (8 * k));
+}
+uint32_t get32(const uint8_t* p) {
+  return p[0] | p[1] << 8 | p[2] << 16 | static_cast<uint32_t>(p[3]) << 24;
+}
+
+struct NoteIndexer {
+  CacheStorage* store;
+  bool ok = true;
+  uint8_t out[512];
+  uint32_t used = 0;
+  // The open elements, from the outside in.
+  struct Open {
+    uint32_t start;
+    uint8_t kind;  // 0: inline or a container, 1: a block, 2: an item (li, aside, dd, td)
+  };
+  static constexpr uint32_t kDepth = 48;
+  Open open[kDepth];
+  uint32_t depth = 0;
+
+  void write(const uint8_t* p, uint32_t n) {
+    if (used + n > sizeof(out)) flush();
+    memcpy(out + used, p, n);
+    used += n;
+  }
+  void flush() {
+    if (used > 0) ok = ok && store->write(out, used);
+    used = 0;
+  }
+  bool onTag(const TagScanner::Tag& t) {
+    if (t.end) {
+      if (depth > 0) --depth;
+      return true;
+    }
+    const uint8_t kind = nameIs(t.name, kNoteItems) ? 2 : nameIs(t.name, kNoteBlocks) ? 1 : 0;
+    if (t.id[0] != 0) {
+      // The note is the element with the id; for an inline anchor, the item
+      // around it, else the nearest paragraph.
+      uint32_t start = t.start;
+      if (kind == 0) {
+        const uint32_t n = depth < kDepth ? depth : kDepth;
+        bool found = false;
+        for (uint8_t want = 2; want >= 1 && !found; --want) {
+          for (uint32_t k = n; k > 0 && !found; --k) {
+            if (open[k - 1].kind == want) {
+              start = open[k - 1].start;
+              found = true;
+            }
+          }
+        }
+      }
+      uint8_t rec[8];
+      put32(rec, fnv(t.id, strlen(t.id)));
+      put32(rec + 4, start);
+      write(rec, 8);
+    }
+    if (!t.empty) {
+      if (depth < kDepth) {
+        // div and section are often around all notes: not a note for an anchor inside.
+        const bool around = strcmp(t.name, "div") == 0 || strcmp(t.name, "section") == 0 || strcmp(t.name, "article") == 0;
+        open[depth] = {t.start, around ? static_cast<uint8_t>(0) : kind};
+      }
+      ++depth;
+    }
+    return true;
+  }
+};
+
+}  // namespace
+
+// The bytes of a panel's document: a prefix, the text (a range of an
+// unzipped file in the cache, or memory), and a suffix.
+struct Reader::PanelSource : public BookSource {
+  std::string prefix, suffix;
+  const std::string* text = nullptr;  // when the text is in memory
+  CacheStorage* store = nullptr;
+  std::string file;
+  uint32_t from = 0, length = 0;
+
+  uint64_t size() const override { return prefix.size() + length + suffix.size(); }
+  int32_t readAt(uint64_t offset, void* dst, uint32_t len) override {
+    auto* out = static_cast<uint8_t*>(dst);
+    uint32_t done = 0;
+    while (done < len) {
+      const uint64_t at = offset + done;
+      uint32_t n = len - done;
+      if (at < prefix.size()) {
+        n = std::min<uint32_t>(n, static_cast<uint32_t>(prefix.size() - at));
+        memcpy(out + done, prefix.data() + at, n);
+      } else if (at < prefix.size() + length) {
+        const uint32_t in = static_cast<uint32_t>(at - prefix.size());
+        n = std::min(n, length - in);
+        if (text != nullptr) {
+          memcpy(out + done, text->data() + in, n);
+        } else if (store->readAt(file.c_str(), from + in, out + done, n) != static_cast<int32_t>(n)) {
+          return -1;
+        }
+      } else if (at < size()) {
+        const uint32_t in = static_cast<uint32_t>(at - prefix.size() - length);
+        n = std::min<uint32_t>(n, static_cast<uint32_t>(suffix.size() - in));
+        memcpy(out + done, suffix.data() + in, n);
+      } else {
+        break;
+      }
+      done += n;
+    }
+    return static_cast<int32_t>(done);
+  }
+};
+
+bool Reader::noteIndexName(const ZipEntry& entry, char* out, size_t cap) const {
+  extractName(entry, out, cap);
+  out[0] = 'n';  // x_<hash>.bin -> n_<hash>.bin
+  return true;
+}
+
+// Makes the note index of an unzipped file, once per file.
+bool Reader::ensureNoteIndex(const ZipEntry& entry) {
+  char index[48], file[48];
+  noteIndexName(entry, index, sizeof(index));
+  uint8_t head[kNoteIndexHeader];
+  if (store_->exists(index) && store_->readAt(index, 0, head, sizeof(head)) == static_cast<int32_t>(sizeof(head)) &&
+      memcmp(head, "XONI", 4) == 0 && get32(head + 4) == kNoteIndexVersion && get32(head + 8) == entry.uncompressedSize) {
+    return true;
+  }
+  extractName(entry, file, sizeof(file));
+  initLayoutArena();
+  constexpr uint32_t kChunk = 4096;
+  auto* buf = static_cast<char*>(layoutArena_.alloc(kChunk, 1));
+  auto* indexer = static_cast<NoteIndexer*>(layoutArena_.alloc(sizeof(NoteIndexer), alignof(NoteIndexer)));
+  auto* scanner = static_cast<TagScanner*>(layoutArena_.alloc(sizeof(TagScanner), alignof(TagScanner)));
+  if (buf == nullptr || indexer == nullptr || scanner == nullptr || !store_->beginWrite(index)) return false;
+  indexer = new (indexer) NoteIndexer{};
+  indexer->store = store_;
+  scanner = new (scanner) TagScanner();
+  memcpy(head, "XONI", 4);
+  put32(head + 4, kNoteIndexVersion);
+  put32(head + 8, entry.uncompressedSize);
+  indexer->write(head, sizeof(head));
+  bool ok = true;
+  for (uint32_t at = 0; at < entry.uncompressedSize && ok;) {
+    const uint32_t n = std::min(kChunk, entry.uncompressedSize - at);
+    ok = store_->readAt(file, at, buf, n) == static_cast<int32_t>(n);
+    if (ok) scanner->feed(buf, n, [&](const TagScanner::Tag& t) { return indexer->onTag(t); });
+    at += n;
+  }
+  indexer->flush();
+  ok = store_->endWrite() && ok && indexer->ok;
+  if (!ok) store_->remove(index);
+  return ok;
+}
+
+// The bytes of the note with `id`: [*from, *to) in the unzipped file.
+bool Reader::findNote(const ZipEntry& entry, const char* id, uint32_t* from, uint32_t* to) {
+  char index[48], file[48];
+  noteIndexName(entry, index, sizeof(index));
+  extractName(entry, file, sizeof(file));
+  const uint32_t want = fnv(id, strlen(id));
+  const int64_t size = store_->fileSize(index);
+  uint8_t recs[512];
+  for (uint32_t at = kNoteIndexHeader; at < size;) {
+    const uint32_t n = std::min<uint32_t>(sizeof(recs), static_cast<uint32_t>(size - at));
+    if (store_->readAt(index, at, recs, n) != static_cast<int32_t>(n)) return false;
+    for (uint32_t k = 0; k + 8 <= n; k += 8) {
+      if (get32(recs + k) != want) continue;
+      // Read the element: its own tags balance; the id must be in it.
+      const uint32_t start = get32(recs + k + 4);
+      TagScanner scanner;
+      scanner.at(start);
+      char name[12] = {};
+      uint32_t depth = 0, inner = 0, end = 0, outerEnd = 0;
+      bool hasId = false;
+      char buf[512];
+      for (uint32_t pos = start; pos < entry.uncompressedSize && outerEnd == 0;) {
+        const uint32_t m = std::min<uint32_t>(sizeof(buf), entry.uncompressedSize - pos);
+        if (store_->readAt(file, pos, buf, m) != static_cast<int32_t>(m)) return false;
+        scanner.feed(buf, m, [&](const TagScanner::Tag& t) {
+          if (strcmp(t.id, id) == 0) hasId = true;
+          if (depth == 0) {
+            memcpy(name, t.name, sizeof(name));
+            inner = t.after;
+            depth = 1;
+            if (t.empty) end = outerEnd = t.after;
+          } else if (strcmp(t.name, name) == 0 && !t.empty) {
+            depth += t.end ? -1 : 1;
+            if (depth == 0) {
+              end = t.start;
+              outerEnd = t.after;
+            }
+          }
+          return outerEnd == 0;
+        });
+        pos += m;
+      }
+      if (outerEnd == 0 || !hasId) continue;  // another id with the same hash
+      // A list item without its bullet, a container without its own margins;
+      // a paragraph with its tag (its class has the style).
+      const bool whole = name[0] == 'p' || name[0] == 'h' || strcmp(name, "blockquote") == 0;
+      *from = whole ? start : inner;
+      *to = whole ? outerEnd : end;
+      return *to > *from;
+    }
+    at += n;
+  }
+  return false;
+}
+
+bool Reader::openNote(size_t chapterIndex, const char* file, const char* id, const PanelBox& box, std::string* error) {
+  endPage();
+  panelPages_ = 0;
+  struct Lean {
+    Reader* r;
+    ~Lean() {
+      if (r != nullptr) r->endLean();
+    }
+  } lean{options_.leanMemory ? this : nullptr};
+  if (!loadBook(error)) return false;
+  const char* path = file[0] != 0 ? file : chapters_[chapterIndex].href;
+  const ZipEntry* entry = book_.zip().find(path);
+  if (entry == nullptr) {
+    *error = std::string("no file ") + path;
+    return false;
+  }
+  if (!isExtracted(*entry) && !extractEntry(*entry)) {
+    *error = "cannot unzip the note file";
+    return false;
+  }
+  uint32_t from = 0, to = 0;
+  if (!ensureNoteIndex(*entry) || !findNote(*entry, id, &from, &to)) {
+    *error = std::string("no note ") + id;
+    return false;
+  }
+  PanelSource source;
+  source.prefix = "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\"><body><div>";
+  source.suffix = "</div></body></html>";
+  source.store = store_;
+  char name[48];
+  extractName(*entry, name, sizeof(name));
+  source.file = name;
+  source.from = from;
+  source.length = to - from;
+  return layoutPanel(source, path, true, box, error);
+}
+
+bool Reader::openPanelText(const std::string& xhtml, const PanelBox& box, std::string* error) {
+  endPage();
+  panelPages_ = 0;
+  struct Lean {
+    Reader* r;
+    ~Lean() {
+      if (r != nullptr) r->endLean();
+    }
+  } lean{options_.leanMemory ? this : nullptr};
+  PanelSource source;
+  source.prefix = "<html><body><div>";
+  source.suffix = "</div></body></html>";
+  source.text = &xhtml;
+  source.length = static_cast<uint32_t>(xhtml.size());
+  return layoutPanel(source, "panel.xhtml", false, box, error);
+}
+
+// Lays the panel's document out into its page file. The work block keeps the
+// glyphs of the page under the panel: the page index and the XML parser use
+// the heap here (a panel has few pages).
+bool Reader::layoutPanel(PanelSource& source, const char* href, bool bookStyle, const PanelBox& box, std::string* error) {
+  family_->beginLayout();
+  LayoutParams params = params_;
+  params.pageWidth = box.width;
+  params.pageHeight = box.height;
+  params.marginLeft = params.marginRight = box.marginX;
+  params.marginTop = params.marginBottom = 0;
+  if (box.sizePt > 0) params.baseSizePx = static_cast<uint16_t>((box.sizePt * 150 + 36) / 72);
+  params.chapterFlags = 0;
+  params.stylesheet = bookStyle ? &sheet_ : nullptr;
+  // The reader's settings, and no back links (they make no sense here).
+  MemBlock sheetBlock;
+  Arena sheetArena;
+  CssStylesheet panelSheet;
+  const std::string css = userStylesheetText(options_) +
+                          "[epub|type~=\"backlink\"],[role~=\"doc-backlink\"]{display:none !important}" + box.css;
+  if (!sheetBlock.allocate(24 * sizeof(CssRule) + 24 * 24 + 48 * sizeof(CssCompound) + 64)) {
+    *error = "not enough memory for the panel";
+    return false;
+  }
+  sheetArena.init(sheetBlock.data(), sheetBlock.size());
+  CssStylesheetBuilder builder;
+  builder.begin(sheetArena, CssOrigin::User, 24, 48);
+  builder.addText(css.data(), static_cast<uint32_t>(css.size()));
+  panelSheet = builder.finish();
+  params.userStylesheet = &panelSheet;
+
+  ZipEntry entry;
+  entry.name = href;
+  entry.compressedSize = entry.uncompressedSize = static_cast<uint32_t>(source.size());
+  entry.localHeaderOffset = ZipEntryReader::kRawHeaderOffset;
+  MemBlock indexBlock;
+  Arena indexArena;
+  constexpr size_t kIndex = 7 * 1024;  // 4.5 KB fixed (anchors, write buffer) + 1 KB per 128 pages
+  if (!fits(kIndex) || !indexBlock.allocate(kIndex)) {
+    *error = "not enough memory for the panel's page index";
+    return false;
+  }
+  indexArena.init(indexBlock.data(), indexBlock.size());
+  initLayoutArena();
+  PageCacheWriter writer;
+  if (!writer.begin(*store_, kPanelFile, kPanelGeneration, indexArena)) {
+    *error = "cannot write the panel's pages";
+    return false;
+  }
+  writer.setMetrics(params_.fine);
+  ChapterLayoutSession session;
+  MemBlock ownBuffers;
+  Arena ownArena;
+  const ZipCatalog* zip = bookStyle ? &book_.zip() : nullptr;
+  BookStatus status = session.begin(*src_, zip, source, entry, href, params, layoutArena_, writer);
+  if (status == BookStatus::OutOfMemory && fits(kLayoutBufferReserve) && ownBuffers.allocate(kLayoutBufferReserve)) {
+    session.abort();
+    initLayoutArena();
+    ownArena.init(ownBuffers.data(), ownBuffers.size());
+    status = session.begin(*src_, zip, source, entry, href, params, layoutArena_, writer, nullptr, nullptr, &ownArena);
+  }
+  while (status == BookStatus::Ok && !session.done()) status = session.step(8);
+  const uint32_t pages = session.pagesEmitted();
+  writer.setTotalChars(session.totalChars());
+  bool ok = status == BookStatus::Ok && pages > 0;
+  if (ok) {
+    ok = writer.finish();
+  } else {
+    store_->endWrite();
+    store_->remove(kPanelFile);
+  }
+  session.abort();
+  layoutArena_.reset();
+  if (!ok) {
+    *error = std::string("panel layout: ") + (status == BookStatus::Ok ? "no text" : bookStatusName(status));
+    return false;
+  }
+  panelPages_ = pages;
+  return true;
+}
+
+bool Reader::beginPanelPage(uint32_t page, int16_t top) {
+  if (pageOpen_) endPage();
+  if (page >= panelPages_) return false;
+  panelRead_ = true;
+  const bool ok = beginPage(0, page);
+  panelRead_ = false;
+  if (!ok) return false;
+  // The panel's place on the screen: its layout starts at 0.
+  auto* runs = const_cast<PageTextRun*>(openPage_.runs);
+  int32_t bottom = 0;
+  for (uint16_t r = 0; r < openPage_.runCount; ++r) {
+    bottom = std::max<int32_t>(bottom, runs[r].baselineY + runs[r].sizePx / 3);
+    runs[r].baselineY = static_cast<int16_t>(runs[r].baselineY + top);
+  }
+  auto* images = const_cast<PageImage*>(openPage_.images);
+  for (uint16_t i = 0; i < openPage_.imageCount; ++i) {
+    bottom = std::max<int32_t>(bottom, images[i].y + images[i].height);
+    images[i].y = static_cast<int16_t>(images[i].y + top);
+  }
+  panelBottom_ = static_cast<int16_t>(bottom);
+  return true;
+}
+
+int16_t Reader::openPageLineEndAbove(int16_t y) const {
+  int32_t end = 0;
+  for (uint16_t r = 0; pageOpen_ && r < openPage_.runCount; ++r) {
+    const int32_t e = openPage_.runs[r].baselineY + openPage_.runs[r].sizePx / 3;
+    if (e <= y && e > end) end = e;
+  }
+  for (uint16_t i = 0; pageOpen_ && i < openPage_.imageCount; ++i) {
+    // An image that the panel covers partly is cut at the panel's edge.
+    if (openPage_.images[i].y < y) end = std::max<int32_t>(end, std::min<int32_t>(y, openPage_.images[i].y + openPage_.images[i].height));
+  }
+  return static_cast<int16_t>(end);
+}
+
+std::string Reader::cleanMarkup(const std::string& in, bool html) {
+  std::string out;
+  out.reserve(in.size() + in.size() / 8);
+  const auto text = [&out](char c) {
+    if (c == '<') out += "&lt;";
+    else if (c == '>') out += "&gt;";
+    else if (c == '&') out += "&amp;";
+    else if (static_cast<uint8_t>(c) >= 0x20 || c == '\n' || c == '\t') out += c;  // no other control characters
+  };
+  if (!html) {
+    // CrossPoint marks headword lines with \x01.
+    bool bold = false, lineStart = true;
+    for (const char c : in) {
+      if (lineStart && c == '\x01') {
+        out += "<b>";
+        bold = true;
+      } else if (c == '\n') {
+        out += bold ? "</b><br/>" : "<br/>";
+        bold = false;
+        lineStart = true;
+        continue;
+      } else {
+        text(c);
+      }
+      lineStart = false;
+    }
+    if (bold) out += "</b>";
+    return out;
+  }
+  struct Known {
+    const char* from;
+    const char* to;
+    bool block;
+  };
+  static const Known kKnown[] = {
+      {"b", "b", false},       {"strong", "b", false},     {"i", "i", false},   {"em", "i", false},
+      {"u", "u", false},       {"sup", "sup", false},      {"sub", "sub", false}, {"small", "small", false},
+      {"big", "big", false},   {"span", "span", false},    {"p", "p", true},    {"div", "div", true},
+      {"ul", "ul", true},      {"ol", "ol", true},         {"li", "li", true},  {"blockquote", "blockquote", true},
+      {"h1", "h4", true},      {"h2", "h4", true},         {"h3", "h4", true},  {"h4", "h4", true},
+      {"h5", "h4", true},      {"h6", "h4", true},         {"dl", "div", true}, {"dt", "div", true},
+      {"dd", "blockquote", true}, {"tr", "div", true},     {"center", "div", true},
+      // XDXF
+      {"k", "b", false},       {"ex", "i", false},         {"def", "div", true}, {"tr_", "span", false},
+  };
+  constexpr size_t kMaxOpen = 24;
+  const Known* open[kMaxOpen];
+  size_t depth = 0;
+  const auto closeTo = [&](size_t n) {
+    while (depth > n) {
+      --depth;
+      out += "</";
+      out += open[depth]->to;
+      out += '>';
+    }
+  };
+  for (size_t i = 0; i < in.size();) {
+    const char c = in[i];
+    if (c == '&') {
+      // An entity stays when it has the form of one.
+      size_t j = i + 1;
+      while (j < in.size() && j - i < 12 && (isalnum(static_cast<unsigned char>(in[j])) || in[j] == '#')) ++j;
+      if (j < in.size() && in[j] == ';' && j > i + 1) {
+        out.append(in, i, j - i + 1);
+        i = j + 1;
+      } else {
+        text(c);
+        ++i;
+      }
+      continue;
+    }
+    const bool tag = c == '<' && i + 1 < in.size() &&
+                     (isalpha(static_cast<unsigned char>(in[i + 1])) || in[i + 1] == '/' || in[i + 1] == '!' || in[i + 1] == '?');
+    if (!tag) {
+      text(c);
+      ++i;
+      continue;
+    }
+    if (in.compare(i, 4, "<!--") == 0) {
+      const size_t e = in.find("-->", i + 4);
+      i = e == std::string::npos ? in.size() : e + 3;
+      continue;
+    }
+    const size_t e = in.find('>', i);
+    if (e == std::string::npos) {  // a lone '<'
+      text(c);
+      ++i;
+      continue;
+    }
+    size_t p = i + 1;
+    const bool end = in[p] == '/';
+    if (end) ++p;
+    char name[12] = {};
+    size_t n = 0;
+    while (p < e && n + 1 < sizeof(name) && isalnum(static_cast<unsigned char>(in[p]))) {
+      name[n++] = static_cast<char>(tolower(static_cast<unsigned char>(in[p++])));
+    }
+    const bool empty = in[e - 1] == '/';
+    i = e + 1;
+    if (strcmp(name, "br") == 0 || strcmp(name, "hr") == 0) {
+      out += strcmp(name, "br") == 0 ? "<br/>" : "<hr/>";
+      continue;
+    }
+    if (strcmp(name, "style") == 0 || strcmp(name, "script") == 0) {  // not text
+      const std::string stop = std::string("</") + name;
+      const size_t s = end ? std::string::npos : in.find(stop, i);
+      if (s != std::string::npos) {
+        const size_t g = in.find('>', s);
+        i = g == std::string::npos ? in.size() : g + 1;
+      }
+      continue;
+    }
+    const Known* k = nullptr;
+    for (const Known& known : kKnown) {
+      if (strcmp(known.from, name) == 0) k = &known;
+    }
+    if (k == nullptr) {
+      if (strcmp(name, "td") == 0 || strcmp(name, "th") == 0) out += ' ';  // table cells on one line
+      continue;
+    }
+    if (end) {
+      for (size_t d = depth; d > 0; --d) {
+        if (strcmp(open[d - 1]->from, k->from) == 0) {
+          closeTo(d - 1);
+          break;
+        }
+      }
+      continue;
+    }
+    if (empty) continue;
+    if (k->block) {  // a block ends an open paragraph, a list item the item before it
+      for (size_t d = depth; d > 0; --d) {
+        if (strcmp(open[d - 1]->from, "p") == 0 || (strcmp(name, "li") == 0 && strcmp(open[d - 1]->from, "li") == 0)) {
+          closeTo(d - 1);
+          break;
+        }
+        if (strcmp(open[d - 1]->from, "ul") == 0 || strcmp(open[d - 1]->from, "ol") == 0) break;
+      }
+    }
+    if (depth == kMaxOpen) continue;
+    open[depth++] = k;
+    out += '<';
+    out += k->to;
+    out += '>';
+  }
+  closeTo(0);
+  return out;
+}
+
+// --- words ---------------------------------------------------------------------
+
+namespace {
+
+uint32_t decode(const char* text, uint32_t len, uint32_t& i) {
+  const auto* u = reinterpret_cast<const uint8_t*>(text + i);
+  const uint32_t left = len - i;
+  uint32_t cp = u[0], n = 1;
+  if (u[0] >= 0xF0 && left >= 4) {
+    cp = (u[0] & 0x07u) << 18 | (u[1] & 0x3Fu) << 12 | (u[2] & 0x3Fu) << 6 | (u[3] & 0x3Fu);
+    n = 4;
+  } else if (u[0] >= 0xE0 && left >= 3) {
+    cp = (u[0] & 0x0Fu) << 12 | (u[1] & 0x3Fu) << 6 | (u[2] & 0x3Fu);
+    n = 3;
+  } else if (u[0] >= 0xC0 && left >= 2) {
+    cp = (u[0] & 0x1Fu) << 6 | (u[1] & 0x3Fu);
+    n = 2;
+  }
+  i += n;
+  return cp;
+}
+
+void encode(uint32_t cp, std::string* out) {
+  if (cp < 0x80) {
+    *out += static_cast<char>(cp);
+  } else if (cp < 0x800) {
+    *out += static_cast<char>(0xC0 | cp >> 6);
+    *out += static_cast<char>(0x80 | (cp & 0x3F));
+  } else if (cp < 0x10000) {
+    *out += static_cast<char>(0xE0 | cp >> 12);
+    *out += static_cast<char>(0x80 | (cp >> 6 & 0x3F));
+    *out += static_cast<char>(0x80 | (cp & 0x3F));
+  } else {
+    *out += static_cast<char>(0xF0 | cp >> 18);
+    *out += static_cast<char>(0x80 | (cp >> 12 & 0x3F));
+    *out += static_cast<char>(0x80 | (cp >> 6 & 0x3F));
+    *out += static_cast<char>(0x80 | (cp & 0x3F));
+  }
+}
+
+bool isWordChar(uint32_t cp) {
+  if (cp < 0x80) return (cp >= '0' && cp <= '9') || (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') || cp == '\'' || cp == '-';
+  if (cp == 0x2019 || cp == 0xAD || cp == 0x2011) return true;        // apostrophe, soft and no-break hyphen
+  if (cp < 0xC0) return cp == 0xAA || cp == 0xB5 || cp == 0xBA;
+  if (cp == 0xD7 || cp == 0xF7) return false;
+  if (cp >= 0x2000 && cp < 0x2C00) return false;                      // punctuation, arrows, symbols
+  if (cp >= 0x3000 && cp < 0x3005) return false;                      // CJK punctuation
+  if (cp >= 0x3008 && cp < 0x3021) return false;
+  if (cp >= 0xFE10 && cp < 0xFE70) return false;
+  if (cp >= 0xFF01 && cp < 0xFF10) return false;
+  return true;
+}
+
+// CJK text has no spaces: each character is a "word" of its own.
+bool isIdeograph(uint32_t cp) {
+  return (cp >= 0x3400 && cp < 0xA000) || (cp >= 0xF900 && cp < 0xFB00) || (cp >= 0x20000 && cp < 0x32000);
+}
+
+}  // namespace
+
+// The characters a drawn codepoint stands for: layout replaces letters by
+// ligature, small-capital and figure glyphs.
+void Reader::plainText(uint32_t cp, std::string* out) {
+  static const char* const kLigatures[] = {"ff", "fi", "fl", "ffi", "ffl", "st", "st"};
+  if (cp >= 0xFB00 && cp <= 0xFB06) {
+    *out += kLigatures[cp - 0xFB00];
+  } else if (smallCapsBlock::isReserved(cp)) {
+    encode(smallCapsBlock::kLetters[cp - smallCapsBlock::PUA_BASE], out);
+  } else if (cp - figureBlock::OLDSTYLE < 10) {
+    *out += static_cast<char>('0' + (cp - figureBlock::OLDSTYLE));
+  } else if (cp - figureBlock::NUMERATOR < 10 || cp - figureBlock::DENOMINATOR < 10) {
+    *out += static_cast<char>('0' + (cp & 0xF));
+  } else if (cp != 0xAD) {
+    encode(cp, out);
+  }
+}
+
+void Reader::openPageWords(std::vector<PageWord>* out) {
+  out->clear();
+  if (!pageOpen_) return;
+  for (uint16_t r = 0; r < openPage_.runCount; ++r) {
+    const PageTextRun& run = openPage_.runs[r];
+    if (run.styleFlags & kStyleInvisible) continue;
+    // The pen moves as in PageRenderer::renderText.
+    int32_t pen16 = run.x * 16;
+    uint32_t prev = 0;
+    uint16_t kernAt = 0;
+    uint32_t skip = run.kernCount > 0 ? run.kerns[0] : UINT32_MAX;
+    PageWord word{};
+    bool open = false;
+    int32_t from16 = 0;
+    const auto close = [&](uint32_t end) {
+      if (!open) return;
+      open = false;
+      word.len = static_cast<uint16_t>(end - word.start);
+      word.x = static_cast<int16_t>(from16 / 16);
+      word.width = static_cast<int16_t>(pen16 / 16 - word.x + 1);
+      out->push_back(word);
+    };
+    for (uint32_t i = 0; i < run.len;) {
+      const uint32_t at = i;
+      const uint32_t cp = decode(run.text, run.len, i);
+      int32_t kern = 0;
+      if (skip == 0) {
+        kern = static_cast<int8_t>(run.kerns[kernAt * 2 + 1]);
+        ++kernAt;
+        skip = kernAt < run.kernCount ? run.kerns[kernAt * 2] : UINT32_MAX;
+      } else if (skip != UINT32_MAX) {
+        --skip;
+      }
+      const bool inWord = isWordChar(cp);
+      if (!inWord || (open && isIdeograph(cp)) || (open && isIdeograph(prev))) close(at);
+      if (prev != 0) pen16 += run.kerns != nullptr ? kern : params_.fine->kerning16(prev, cp, run.sizePx, run.styleFlags);
+      if (inWord && !open) {
+        open = true;
+        from16 = pen16;
+        word = PageWord{};
+        word.run = r;
+        word.start = static_cast<uint16_t>(at);
+        word.baselineY = run.baselineY;
+        word.sizePx = run.sizePx;
+      }
+      pen16 += params_.fine->advance16(cp, run.sizePx, run.styleFlags) + run.letterSpacingQ * 4;
+      prev = cp;
+    }
+    close(run.len);
+  }
+}
+
+std::string Reader::openPageWordText(const PageWord& word) const {
+  std::string s;
+  if (!pageOpen_ || word.run >= openPage_.runCount) return s;
+  const PageTextRun& run = openPage_.runs[word.run];
+  for (uint32_t i = word.start; i < static_cast<uint32_t>(word.start) + word.len && i < run.len;) {
+    plainText(decode(run.text, run.len, i), &s);
+  }
+  return s;
+}
+
+}  // namespace xo
+
+#endif  // XO_ENGINE

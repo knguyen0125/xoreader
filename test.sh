@@ -142,6 +142,36 @@ else
   echo "   $(wc -l <"$OUT/crosspoint.txt" | tr -d ' ') books: every page the same as in the normal set-up"
 fi
 
+# Endnotes, page words and definition panels (xo-panel). "text" pages are
+# compared with tests/golden/panel.
+echo "== notes and panels"
+P="$OUT/panel"
+mkdir -p "$P"
+echo "$crossbooks" | grep -i "book 3\|book 4\|book 5" >"$P/books.txt" || true
+echo "$FEATURE" >>"$P/books.txt"
+n=0
+while IFS= read -r book; do
+  [ -n "$book" ] || continue
+  n=$((n + 1))
+  build/xo/bin/xo-panel --notes --limit 60 --out "$P/$n" "$book" >"$P/$n.txt" 2>&1 &
+done <"$P/books.txt"
+for kind in html txt; do
+  build/xo/bin/xo-panel --text "$ROOT/tests/panel/definition.$kind" --out "$P/$kind" "$FEATURE" >"$P/$kind.txt" 2>&1 &
+done
+build/asan/bin/xo-panel --notes --out "$P/asan" "$FEATURE" >"$P/asan1.txt" 2>&1 &
+build/asan/bin/xo-panel --text "$ROOT/tests/panel/definition.html" --out "$P/asan2" "$FEATURE" >"$P/asan2.txt" 2>&1 &
+wait
+cat "$P"/[0-9]*.txt | grep "links" | sed 's/^/   /'
+cat "$P"/[0-9]*.txt | grep "links" | grep -v " 0 failed" >/dev/null && fail=1
+grep -q "AddressSanitizer\|runtime error" "$P"/asan*.txt && { echo "   memory checker: errors in $P/asan*.txt"; fail=1; }
+(cd "$P" && for kind in html txt; do for f in "$kind"/*.png; do echo "$kind$(basename "$f" .png) $(shasum -a 256 <"$f" | cut -c1-64)"; done; done) >"$P/text.sha256"
+if [ "$UPDATE_PANEL" = 1 ] || [ ! -f "$GOLD/panel.sha256" ]; then
+  cp "$P/text.sha256" "$GOLD/panel.sha256"
+elif ! diff "$GOLD/panel.sha256" "$P/text.sha256" >/dev/null; then
+  echo "   definition panels changed: look at $P/html, $P/txt, then UPDATE_PANEL=1 ./test.sh"
+  fail=1
+fi
+
 if [ "$fail" = 0 ]; then
   echo "== PASS"
 else

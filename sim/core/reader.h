@@ -206,6 +206,51 @@ class Reader {
   size_t pageStoreCap() const { return family_ != nullptr ? family_->pageStoreCap() : 0; }
   bool drawListComplete() const { return drawList_.complete; }
 #endif
+#if XO_ENGINE
+  // --- The panel: a small text laid out alone, drawn over a page. ---------
+  // An endnote needs only its own bytes: no layout of the note file, however
+  // long it is. Positions of the notes are found once per file and kept in
+  // the cache. Needs setLayoutScratch() around openNote/openPanelText and
+  // beginPanelPage, as layoutChapter and beginPage do. The glyphs of the
+  // page under the panel stay in memory.
+  struct PanelBox {
+    int16_t width = 480;    // of the screen; the text is inside marginX
+    int16_t height = 400;   // the most a panel page may use
+    int16_t marginX = 24;
+    uint16_t sizePt = 0;    // 0: the reader's size
+    std::string css;        // more rules, user origin
+  };
+  // The note `id` in `file` (a PageLink's target and fragment; file "" is the
+  // chapter's own file).
+  bool openNote(size_t chapterIndex, const char* file, const char* id, const PanelBox& box, std::string* error);
+  // Any well-formed XHTML body content (a dictionary definition).
+  bool openPanelText(const std::string& xhtml, const PanelBox& box, std::string* error);
+  uint32_t panelPages() const { return panelPages_; }
+  // Opens a panel page with its first line at y = top; then drawOpenPage()
+  // and endPage(). panelBottom() is where its text ends, from the top.
+  bool beginPanelPage(uint32_t page, int16_t top);
+  int16_t panelBottom() const { return panelBottom_; }
+
+  // The open page's words, in reading order, and a word's text as the book
+  // has it (ligatures, small capitals and figures as plain characters).
+  struct PageWord {
+    int16_t x, baselineY, width;
+    uint16_t sizePx;
+    uint16_t run, start, len;  // in the open page
+  };
+  void openPageWords(std::vector<PageWord>* out);
+  std::string openPageWordText(const PageWord& word) const;
+  static void plainText(uint32_t codepoint, std::string* out);
+  const Page& openPageData() const { return openPage_; }
+  // The end of the last text line of the open page that ends above `y`: a
+  // panel with its top edge at y clears the page from there, so it cuts no
+  // line in half.
+  int16_t openPageLineEndAbove(int16_t y) const;
+  // Makes well-formed XHTML for openPanelText from a dictionary definition:
+  // known tags stay (mismatched ones are closed), other tags and all
+  // attributes go, plain text keeps its line breaks.
+  static std::string cleanMarkup(const std::string& text, bool html);
+#endif
   size_t layoutArenaHighWater() const { return layoutArena_.highWater(); }
   size_t sheetArenaHighWater() const { return sheetArena_.highWater(); }
   size_t sheetBytes() const { return sheetInBook_ > 0 ? 0 : sheetBuf_.size(); }  // 0: inside the book block
@@ -290,6 +335,15 @@ class Reader {
   bool isExtracted(const freeink::book::ZipEntry& entry);
   bool extractEntry(const freeink::book::ZipEntry& entry, freeink::book::ChapterScan* scan = nullptr);
   void extractChapterFiles(const ChapterInfo& info, const freeink::book::ZipEntry& entry);
+  struct PanelSource;
+  bool noteIndexName(const freeink::book::ZipEntry& entry, char* out, size_t cap) const;
+  bool ensureNoteIndex(const freeink::book::ZipEntry& entry);
+  bool findNote(const freeink::book::ZipEntry& entry, const char* id, uint32_t* from, uint32_t* to);
+  bool layoutPanel(PanelSource& source, const char* href, bool bookStyle, const PanelBox& box, std::string* error);
+  static constexpr uint32_t kPanelGeneration = 0x504E4C31;
+  uint32_t panelPages_ = 0;
+  int16_t panelBottom_ = 0;
+  bool panelRead_ = false;  // openPage reads the panel's file
   static freeink::book::BookSource* redirectEntry(const freeink::book::ZipEntry& entry, void* user);
 #endif
   bool openPage(size_t chapterIndex, uint32_t pageIndex, Page* page, size_t* mark);

@@ -766,6 +766,17 @@ const ChapterInfo& Reader::buildChapter(size_t index, uint32_t untilPages, const
 }
 
 bool Reader::openPage(size_t chapterIndex, uint32_t pageIndex, Page* page, size_t* mark) {
+#if XO_ENGINE
+  if (panelRead_) {
+    uint8_t small[64];
+    Arena arena;
+    arena.init(options_.leanMemory ? small : indexBuf_.data(), options_.leanMemory ? sizeof(small) : indexBuf_.size());
+    PageCacheReader panel;
+    if (panel.open(*store_, "panel.fibp", kPanelGeneration, arena, true) != BookStatus::Ok) return false;
+    *mark = renderArena_.mark();
+    return panel.readPage(pageIndex, renderArena_, page) == BookStatus::Ok;
+  }
+#endif
   // A partial chapter serves the pages built so far: no full layout here
   // (it ran before the refresh and undid the stepwise build).
   const ChapterInfo& info = chapters_[chapterIndex].laidOut && chapters_[chapterIndex].pages > pageIndex

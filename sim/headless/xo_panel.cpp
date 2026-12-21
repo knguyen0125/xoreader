@@ -1,0 +1,222 @@
+// xo-panel: tests endnotes, page words and text panels on the host, with the
+// CrossPoint memory set-up (as xo-render --crosspoint).
+//
+//   xo-panel --notes BOOK.epub               open the note of every link with a fragment; counts
+//   xo-panel --show C P [--out DIR] BOOK     page P of chapter C (from 0): its words, its notes as PNG
+//   xo-panel --text FILE.xhtml [--out DIR] BOOK   lay a text out as a dictionary definition would be
+//
+// Options: --cpfont DIR, --limit N (chapters), --note N (with --show: which link)
+#include "../core/reader.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include <sys/stat.h>
+
+#include "../core/png.h"
+
+#if XO_ENGINE
+
+using namespace freeink::book;
+
+namespace {
+
+constexpr int kW = 480, kH = 800;
+
+struct Frame {
+  std::vector<uint8_t> px = std::vector<uint8_t>(kW * kH, 255);
+  FrameTarget target() { return FrameTarget{px.data(), kW, kH, kW, FrameFormat::Gray8, FrameRotation::None}; }
+  void fill(int x, int y, int w, int h, uint8_t v) {
+    for (int j = y; j < y + h; ++j) {
+      for (int i = x; i < x + w; ++i) {
+        if (i >= 0 && i < kW && j >= 0 && j < kH) px[j * kW + i] = v;
+      }
+    }
+  }
+};
+
+xo::Reader::PanelBox noteBox() {
+  xo::Reader::PanelBox box;
+  box.height = 420;
+  box.sizePt = 12;
+  return box;
+}
+
+// Draws panel page `n` at the bottom of `f`; under(y) gives the page's line end above y.
+template <typename Under>
+bool drawPanel(xo::Reader& r, uint32_t n, Frame& f, Under under) {
+  const int16_t boxH = noteBox().height;
+  if (!r.beginPanelPage(n, 0)) return false;
+  const int16_t h = r.panelPages() > 1 ? boxH : r.panelBottom();
+  r.endPage();
+  const int16_t top = static_cast<int16_t>(kH - 24 - h);
+  const int clearFrom = under(static_cast<int16_t>(top - 16));
+  f.fill(0, clearFrom < top - 16 ? clearFrom : top - 16, kW, kH, 255);
+  f.fill(0, top - 16, kW, 2, 0);
+  if (!r.beginPanelPage(n, top)) return false;
+  r.drawOpenPage(f.target());
+  r.endPage();
+  return true;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  xo::Options options;
+  std::string outDir = "out/panel", book, textFile;
+  bool notes = false;
+  int chapter = -1, page = 0, limit = -1, which = -1;
+  for (int a = 1; a < argc; ++a) {
+    const std::string arg = argv[a];
+    if (arg == "--notes") notes = true;
+    else if (arg == "--show" && a + 2 < argc) { chapter = atoi(argv[++a]); page = atoi(argv[++a]); }
+    else if (arg == "--text" && a + 1 < argc) textFile = argv[++a];
+    else if (arg == "--out" && a + 1 < argc) outDir = argv[++a];
+    else if (arg == "--limit" && a + 1 < argc) limit = atoi(argv[++a]);
+    else if (arg == "--note" && a + 1 < argc) which = atoi(argv[++a]);
+    else if (arg == "--cpfont" && a + 1 < argc) options.cpfontDir = argv[++a];
+    else book = arg;
+  }
+  mkdir(outDir.c_str(), 0755);
+  options.cacheDir = outDir + "/cache";
+  mkdir(options.cacheDir.c_str(), 0755);
+  options.keptGlyphStore = 18 * 1024;
+  options.leanMemory = true;
+  options.marginTop = options.marginBottom = 20;
+  xo::Reader reader;
+  xo::ArenaBudget b = reader.budget();
+  b.book = b.layout = 0;
+  b.render = 28 * 1024;
+  b.sheet = 32 * 1024;
+  b.index = 8 * 1024;
+  reader.setBudget(b);
+  std::vector<uint8_t> lent(64 * 1024);
+  reader.setLayoutScratch(lent.data(), lent.size());
+  std::string error;
+  if (!reader.open(book, options, &error)) {
+    fprintf(stderr, "%s: %s\n", book.c_str(), error.c_str());
+    return 1;
+  }
+
+  if (!textFile.empty()) {
+    std::ifstream in(textFile);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    const bool html = textFile.size() < 4 || textFile.compare(textFile.size() - 4, 4, ".txt") != 0;
+    if (!reader.openPanelText(xo::Reader::cleanMarkup(ss.str(), html), noteBox(), &error)) {
+      printf("text: %s\n", error.c_str());
+      return 1;
+    }
+    printf("text: %u pages\n", reader.panelPages());
+    for (uint32_t n = 0; n < reader.panelPages(); ++n) {
+      Frame f;
+      drawPanel(reader, n, f, [](int16_t y) { return static_cast<int>(y); });
+      xo::writeGrayPng(outDir + "/text" + std::to_string(n) + ".png", f.px.data(), kW, kH);
+    }
+    return 0;
+  }
+
+  if (chapter >= 0) {
+    reader.layoutChapter(chapter);
+    if (!reader.beginPage(chapter, page)) return 1;
+    std::vector<xo::Reader::PageWord> words;
+    reader.openPageWords(&words);
+    Frame base;
+    reader.drawOpenPage(base.target());
+    std::string line;
+    int16_t y = -1;
+    for (const auto& w : words) {
+      if (w.baselineY != y && !line.empty()) {
+        printf("%s\n", line.c_str());
+        line.clear();
+      }
+      y = w.baselineY;
+      line += "[" + reader.openPageWordText(w) + "]";
+    }
+    printf("%s\n", line.c_str());
+    struct L { std::string file, id; };
+    std::vector<L> links;
+    for (uint16_t k = 0; k < reader.openPageData().linkCount; ++k) {
+      const PageLink& l = reader.openPageData().links[k];
+      if (l.fragment[0] != 0) links.push_back({l.target, l.fragment});
+    }
+    reader.endPage();
+    Frame boxes = base;
+    for (const auto& w : words) {
+      boxes.fill(w.x, w.baselineY + 4, w.width, 1, 120);
+      boxes.fill(w.x, w.baselineY + 1, 1, 6, 0);
+    }
+    xo::writeGrayPng(outDir + "/words.png", boxes.px.data(), kW, kH);
+    for (size_t k = 0; k < links.size(); ++k) {
+      if (which >= 0 && static_cast<int>(k) != which) continue;
+      if (!reader.openNote(chapter, links[k].file.c_str(), links[k].id.c_str(), noteBox(), &error)) {
+        printf("%s#%s: %s\n", links[k].file.c_str(), links[k].id.c_str(), error.c_str());
+        continue;
+      }
+      printf("%s#%s: %u pages\n", links[k].file.c_str(), links[k].id.c_str(), reader.panelPages());
+      for (uint32_t n = 0; n < reader.panelPages() && n < 9; ++n) {
+        // The page under the panel must draw as before.
+        Frame f;
+        if (!reader.beginPage(chapter, page)) return 1;
+        reader.drawOpenPage(f.target());
+        reader.endPage();
+        if (f.px != base.px) printf("  the page under the panel changed\n");
+        drawPanel(reader, n, f, [&](int16_t y) {
+          reader.beginPage(chapter, page);
+          const int end = reader.openPageLineEndAbove(y);
+          reader.endPage();
+          return end;
+        });
+        xo::writeGrayPng(outDir + "/note" + std::to_string(k) + "_" + std::to_string(n) + ".png", f.px.data(), kW, kH);
+      }
+    }
+    return 0;
+  }
+
+  if (notes) {
+    unsigned opened = 0, failed = 0, multi = 0, most = 0, links = 0;
+    std::map<std::string, unsigned> why;
+    std::set<std::string> done;
+    for (size_t c = 0; c < reader.chapterCount() && (limit < 0 || static_cast<int>(c) < limit); ++c) {
+      const xo::ChapterInfo info = reader.layoutChapter(c);
+      for (uint32_t p = 0; p < info.pages; ++p) {
+        if (!reader.beginPage(c, p)) continue;
+        std::vector<std::pair<std::string, std::string>> ls;
+        for (uint16_t k = 0; k < reader.openPageData().linkCount; ++k) {
+          const PageLink& l = reader.openPageData().links[k];
+          if (l.fragment[0] != 0) ls.push_back({l.target, l.fragment});
+        }
+        reader.endPage();
+        for (const auto& l : ls) {
+          ++links;
+          if (!done.insert(l.first + "#" + l.second + (l.first.empty() ? std::to_string(c) : "")).second) continue;
+          if (reader.openNote(c, l.first.c_str(), l.second.c_str(), noteBox(), &error)) {
+            ++opened;
+            if (reader.panelPages() > 1) ++multi;
+            if (reader.panelPages() > most) most = reader.panelPages();
+          } else {
+            ++failed;
+            if (why.size() < 8) ++why[error];
+          }
+        }
+      }
+    }
+    printf("%s: %u links, %u notes opened (%u with more pages, at most %u), %u failed\n",
+           book.substr(book.rfind('/') + 1).c_str(), links, opened, multi, most, failed);
+    for (const auto& w : why) printf("  %u x %s\n", w.second, w.first.c_str());
+    return failed > 0 ? 1 : 0;
+  }
+  fprintf(stderr, "see the top of sim/headless/xo_panel.cpp\n");
+  return 2;
+}
+
+#else
+int main() { return 0; }
+#endif

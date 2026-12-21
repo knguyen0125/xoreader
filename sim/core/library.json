@@ -9,6 +9,6 @@
   "platforms": "*",
   "frameworks": "*",
   "build": {
-    "srcFilter": ["+<reader.cpp>"]
+    "srcFilter": ["+<reader.cpp>", "+<panel.cpp>"]
   }
 }

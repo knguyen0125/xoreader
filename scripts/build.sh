@@ -50,20 +50,24 @@ SDK_SRCS="$BOOK/src/FreeInkBook.cpp $BOOK/src/BookCatalog.cpp $BOOK/src/epub/Zip
   $BOOK/src/epub/PackageParsers.cpp $BOOK/src/epub/ImageProbe.cpp $BOOK/src/text/EntityFilter.cpp \
   $BOOK/src/text/Hyphenator.cpp $BOOK/src/css/Css.cpp $BOOK/src/layout/ChapterLayout.cpp \
   $BOOK/src/cache/PageCache.cpp $BOOK/src/render/ImageRenderer.cpp $FONT/src/TtfFont.cpp $BOOK/src/render/PageRenderer.cpp"
-CORE_SRCS="$ROOT/sim/core/host_storage.cpp $ROOT/sim/core/png.cpp $ROOT/sim/core/reader.cpp $VARIANT_SRCS"
+CORE_SRCS="$ROOT/sim/core/host_storage.cpp $ROOT/sim/core/png.cpp $ROOT/sim/core/reader.cpp $ROOT/sim/core/panel.cpp $VARIANT_SRCS"
 CXX_FLAGS="$OPT -std=c++17 -Wall -Wextra $PROFILE_FLAG $VARIANT_FLAG ${XO_EXTRA_FLAGS:-} $INCLUDES"
 
 OBJS=""
+rm -f "$BUILD/failed"
 for src in $SDK_SRCS $CORE_SRCS; do
   obj="$BUILD/obj/$(basename "$src" .cpp).o"
-  c++ $CXX_FLAGS -c "$src" -o "$obj"
+  { c++ $CXX_FLAGS -c "$src" -o "$obj" || touch "$BUILD/failed"; } &
   OBJS="$OBJS $obj"
 done
+wait
+if [ -f "$BUILD/failed" ]; then exit 1; fi
 C_OBJS="$BUILD/obj/miniz_impl.o $BUILD/obj/expat_xmlparse.o $BUILD/obj/expat_xmlrole.o $BUILD/obj/expat_xmltok.o \
   $BUILD/obj/unibreak_impl.o $BUILD/obj/pngle_impl.o $BUILD/obj/tjpgd_impl.o"
 
 c++ $CXX_FLAGS -Werror "$ROOT/sim/headless/xo_render.cpp" $OBJS $C_OBJS -o "$BUILD/bin/xo-render"
 echo "built $BUILD/bin/xo-render (variant $VARIANT, profile ${PROFILE:-small})"
+c++ $CXX_FLAGS -Werror "$ROOT/sim/headless/xo_panel.cpp" $OBJS $C_OBJS -o "$BUILD/bin/xo-panel"
 
 if [ -f "$ROOT/tests/se-probe/se_probe.cpp" ]; then
   c++ $CXX_FLAGS -Werror "$ROOT/tests/se-probe/se_probe.cpp" $OBJS $C_OBJS -o "$BUILD/bin/se-probe"
