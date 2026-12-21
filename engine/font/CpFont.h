@@ -19,6 +19,7 @@
 #include <text/FineMetrics.h>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -53,6 +54,26 @@ class CpFamily {
   // everything it used.
   void beginLayout();
   void endLayout();
+  // True between beginLayout() and endLayout() when a layout filled the caches.
+  bool layoutCachesInUse() const {
+    return !drawOnly_ && !glyphCache_.empty() && !kernCache_.empty() && !classCache_.empty();
+  }
+  // The caches and tables of a layout, kept in a file for the next one: a
+  // layout that starts with them reads the font files much less. save after a
+  // layout, before endLayout(); load after beginLayout(). The data is only
+  // valid for the same fonts and cache sizes (checked).
+  using WriteFn = std::function<bool(const void*, uint32_t)>;
+  using ReadFn = std::function<bool(uint32_t offset, void*, uint32_t)>;
+  bool saveLayoutCaches(const WriteFn& write);
+  bool loadLayoutCaches(const ReadFn& read);
+  // Font reads for tables, classes, kerning and records since the last load or save.
+  uint32_t newLayoutReads() const { return layoutReads() - layoutReadsKept_; }
+  // The same for the kept page glyphs (between pages; not while one is open).
+  bool savePageGlyphs(const WriteFn& write);
+  bool loadPageGlyphs(uint8_t* buf, size_t cap, const ReadFn& read);
+  uint32_t newPageGlyphs() const { return keptBuf_ != nullptr ? newPageGlyphs_ : 0; }
+  bool hasPageGlyphs() const { return keptBuf_ != nullptr; }
+
   // Adds one size file; the name gives its point size ("ND_Bitter_M_SC_14.cpfont").
   bool addFile(const std::string& name, std::unique_ptr<FontFileSource> file);
   // Host helper: adds every *.cpfont file in `dir`, then finish().
@@ -75,6 +96,9 @@ class CpFamily {
   struct Stats {
     uint32_t glyphHits, glyphMisses, kernHits, kernMisses, bitmapHits, bitmapMisses, reads, styleLoads, recordBlockHits,
         layoutLoads;
+    // The file reads by what they read.
+    enum Kind : uint8_t { kTables, kClasses, kKerning, kRecords, kBitmaps, kKinds };
+    uint32_t byKind[kKinds];
   };
   const Stats& stats() const { return stats_; }
 
@@ -132,7 +156,7 @@ class CpFamily {
  private:
   class Face;
   class Fine;
-  bool read(const SizeFile& f, uint32_t offset, void* dst, uint32_t len);
+  bool read(const SizeFile& f, uint32_t offset, void* dst, uint32_t len, Stats::Kind kind = Stats::kTables);
 
   std::vector<std::unique_ptr<SizeFile>> files_;
   // Character and ligature tables, shared by the sizes whose tables are the
@@ -239,7 +263,18 @@ class CpFamily {
   struct PageSlot {
     uint32_t key;     // glyphKey; 0: empty
     uint16_t offset;  // in the page store, in 2-byte steps
+    uint8_t uses;     // pages that used it, halved at each compactPageGlyphs
+    uint8_t stamp;    // the last of these pages
   };
+  // When the store is nearly full: keeps the most used glyphs, up to half of it.
+  bool compactPageGlyphs();
+  uint8_t pageStamp_ = 0;
+  uint32_t newPageGlyphs_ = 0;
+  uint32_t layoutReadsKept_ = 0;
+  uint32_t layoutReads() const {
+    return stats_.byKind[Stats::kTables] + stats_.byKind[Stats::kClasses] + stats_.byKind[Stats::kKerning] +
+           stats_.byKind[Stats::kRecords];
+  }
   static constexpr uint32_t kPageSlots = 512;
   PageSlot* pageIndex_ = nullptr;  // kPageSlots entries at the start of the store
   uint8_t* pageData_ = nullptr;
@@ -254,6 +289,7 @@ class CpFamily {
   uint8_t* wants_ = nullptr;
   size_t wantsBytes_ = 0;
   uint32_t glyphKey(const SizeFile& f, uint8_t style, uint32_t cp) const;
+  PageSlot* findPageSlot(uint32_t key) const;
   const uint8_t* findPageGlyph(uint32_t key) const;
   bool addPageGlyph(uint32_t key, const uint8_t* record, uint8_t** image);
   uint32_t lastKey_ = 0;  // the glyph rasterized last, and its advance

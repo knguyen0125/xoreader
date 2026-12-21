@@ -106,14 +106,20 @@ class PageCacheWriter : public PageSink {
   // exceed 1024 pages routinely (observed: 1174), so the cap matches the
   // standard tier and exists only as a runaway backstop.
   static constexpr uint32_t kMaxPages = 4096;
-  static constexpr uint32_t kMaxAnchors = 192;
 #elif FREEINK_BOOK_PROFILE == FREEINK_BOOK_PROFILE_LARGE
   static constexpr uint32_t kMaxPages = 8192;
-  static constexpr uint32_t kMaxAnchors = 1024;
 #else
   static constexpr uint32_t kMaxPages = 4096;
-  static constexpr uint32_t kMaxAnchors = 512;
 #endif
+
+  // XOReader: the ids collected in RAM; when they are kAnchorBlock, they go to
+  // the file between two pages (a block: the offset of the block before it,
+  // 4 bytes 0, then the entries). So a chapter can have any number of ids.
+ public:
+  static constexpr uint32_t kAnchorBlock = 64;
+
+ private:
+  uint32_t anchorBlockAt_ = 0;  // the last block in the file, 0: none
 
   CacheStorage* storage_ = nullptr;
   const char* name_ = nullptr;
@@ -193,6 +199,7 @@ class PageCacheReader {
   uint32_t indexOffset_ = 0;
   bool lazy_ = false;
   uint32_t anchorOffset_ = 0;
+  bool anchorIn(uint32_t offset, uint32_t count, uint32_t idHash, uint32_t* charOut, uint32_t* before) const;
   // Index record i (blob offset, char start), from the table or the file.
   bool record(uint32_t i, uint32_t* offset, uint32_t* charStart) const;
   uint32_t buildBytesConsumed_ = 0;

@@ -228,7 +228,8 @@ class Reader {
   NoteResult openNote(size_t chapterIndex, const char* file, const char* id, const PanelBox& box, std::string* error);
   // False: the first note of this file needs its index (one pass over the file).
   bool noteFileReady(const std::string& path) const;
-  // The page of chapter `chapterIndex` with the element `id`; -1: unknown.
+  int chapterIndexOf(const char* path);  // -1: none
+  // The page of chapter `chapterIndex` with the element `id`; -1: unknown, -2: no page file.
   int32_t pageForAnchor(size_t chapterIndex, const char* id);
   // Any well-formed XHTML body content (a dictionary definition).
   bool openPanelText(const std::string& xhtml, const PanelBox& box, std::string* error);
@@ -251,13 +252,34 @@ class Reader {
   std::string openPageWordText(const PageWord& word) const;
   static void plainText(uint32_t codepoint, std::string* out);
   const Page& openPageData() const { return openPage_; }
-  // Hides the open page's text lines that end below `y`, whole lines with
-  // their superscripts: a panel with its top edge at y cuts no line in half.
-  void hideLinesBelow(int16_t y);
+  // Hides the open page's text lines that are not completely between `from`
+  // and `to`, whole lines with their superscripts: a panel over the rest of
+  // the page cuts no line in half.
+  void hideLinesOutside(int16_t from, int16_t to);
+  // Where the panel goes: at the bottom, or at the top when the mark (the
+  // link or the word it is about) is in the bottom half. The panel never
+  // covers the mark.
+  struct PanelPlace {
+    static constexpr int16_t kGap = 14;  // between the rule and the text
+    bool atTop = false;
+    int16_t areaTop = 0, areaBottom = 0;
+    int16_t maxHeight = 0;  // of the text: PanelBox::height
+    int16_t height = 0;     // of the text now: maxHeight, or less for one short page
+    int16_t textTop() const { return atTop ? areaTop : static_cast<int16_t>(areaBottom - height); }
+    // The panel covers [0, edge) at the top or [edge, end) at the bottom; the rule is at its edge.
+    int16_t edge() const { return static_cast<int16_t>(atTop ? areaTop + height + kGap : areaBottom - height - kGap); }
+  };
+  static PanelPlace placePanel(int16_t markTop, int16_t markBottom, int16_t areaTop, int16_t areaBottom,
+                               int16_t maxHeight);
   // Makes well-formed XHTML for openPanelText from a dictionary definition:
   // known tags stay (mismatched ones are closed), other tags and all
   // attributes go, plain text keeps its line breaks.
   static std::string cleanMarkup(const std::string& text, bool html);
+#endif
+#if XO_ENGINE
+  // Keeps the glyphs of the last pages for the next start (lean set-up).
+  // layoutChapter does this too, before it uses their memory.
+  void savePageGlyphs();
 #endif
   size_t layoutArenaHighWater() const { return layoutArena_.highWater(); }
   size_t sheetArenaHighWater() const { return sheetArena_.highWater(); }
@@ -353,6 +375,10 @@ class Reader {
   uint32_t panelPages_ = 0;
   int16_t panelBottom_ = 0;
   bool panelRead_ = false;  // openPage reads the panel's file
+  // The font caches of the last layout and the glyphs of the last pages, in
+  // the cache folder (lean set-up).
+  void loadLayoutFonts();
+  void saveLayoutFonts();
   static freeink::book::BookSource* redirectEntry(const freeink::book::ZipEntry& entry, void* user);
 #endif
   bool openPage(size_t chapterIndex, uint32_t pageIndex, Page* page, size_t* mark);

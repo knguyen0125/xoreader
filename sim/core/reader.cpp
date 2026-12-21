@@ -380,9 +380,44 @@ std::string Reader::cacheName(size_t index, bool second) const {
   return s;
 }
 
+#if XO_ENGINE
+namespace {
+constexpr const char* kLayoutFontsFile = "fonts.bin";
+constexpr const char* kPageGlyphsFile = "glyphs.bin";
+// A new file costs about as much as this number of font reads.
+constexpr uint32_t kSaveAfterReads = 48;
+constexpr uint32_t kSaveAfterGlyphs = 24;
+}  // namespace
+
+void Reader::loadLayoutFonts() {
+  family_->beginLayout();
+  if (store_->exists(kLayoutFontsFile)) {
+    family_->loadLayoutCaches([this](uint32_t at, void* dst, uint32_t len) {
+      return store_->readAt(kLayoutFontsFile, at, dst, len) == static_cast<int32_t>(len);
+    });
+  }
+}
+
+void Reader::saveLayoutFonts() {
+  if (family_->newLayoutReads() < kSaveAfterReads || !store_->beginWrite(kLayoutFontsFile)) return;
+  const bool ok = family_->saveLayoutCaches([this](const void* p, uint32_t len) { return store_->write(p, len); });
+  if (!store_->endWrite() || !ok) store_->remove(kLayoutFontsFile);
+}
+
+void Reader::savePageGlyphs() {
+  if (!options_.leanMemory || family_ == nullptr || pageOpen_ || family_->newPageGlyphs() < kSaveAfterGlyphs ||
+      !store_->beginWrite(kPageGlyphsFile)) {
+    return;
+  }
+  const bool ok = family_->savePageGlyphs([this](const void* p, uint32_t len) { return store_->write(p, len); });
+  if (!store_->endWrite() || !ok) store_->remove(kPageGlyphsFile);
+}
+#endif
+
 void Reader::endLean() {
   releaseBook();
 #if XO_ENGINE
+  if (family_ != nullptr && family_->layoutCachesInUse()) saveLayoutFonts();
   if (family_ != nullptr) family_->endLayout();
 #endif
 }
@@ -639,7 +674,10 @@ const ChapterInfo& Reader::buildChapter(size_t index, uint32_t untilPages, const
     return info;
   }
 #if XO_ENGINE
-  if (options_.leanMemory) family_->beginLayout();
+  if (options_.leanMemory) {
+    savePageGlyphs();
+    loadLayoutFonts();
+  }
 #endif
   stats_.loadMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tl).count();
   const ZipEntry* entry = book_.zip().find(info.href);
@@ -795,6 +833,19 @@ bool Reader::openPage(size_t chapterIndex, uint32_t pageIndex, Page* page, size_
 }
 
 #if XO_ENGINE
+int Reader::chapterIndexOf(const char* path) {
+  const bool loaded = bookLoaded_;
+  std::string error;
+  int found = -1;
+  if (loadBook(&error)) {
+    for (size_t i = 0; i < chapters_.size() && found < 0; ++i) {
+      if (chapters_[i].href != nullptr && strcmp(chapters_[i].href, path) == 0) found = static_cast<int>(i);
+    }
+  }
+  if (!loaded && options_.leanMemory) releaseBook();
+  return found;
+}
+
 int32_t Reader::pageForAnchor(size_t chapterIndex, const char* id) {
   if (chapterIndex >= chapters_.size() || pageOpen_) return -1;
   const ChapterInfo& info = chapters_[chapterIndex];
@@ -804,7 +855,7 @@ int32_t Reader::pageForAnchor(size_t chapterIndex, const char* id) {
   PageCacheReader pages;
   if (openCacheReader(pages, *store_, cacheName(chapterIndex, info.secondFile).c_str(), generation_, indexArena_,
                       lazyIndex()) != BookStatus::Ok) {
-    return -1;
+    return -2;
   }
   uint32_t at = 0;
   if (!pages.charForAnchor(ZipCatalog::hashPath(id), &at)) return -1;
@@ -973,6 +1024,12 @@ bool Reader::beginPage(size_t chapterIndex, uint32_t pageIndex) {
     initLayoutArena();
     Arena& listArena = layoutScratch_ != nullptr ? layoutArena_ : renderArena_;
     auto* wants = static_cast<uint8_t*>(listArena.alloc(kWants, alignof(max_align_t)));
+    if (options_.leanMemory && !family_->hasPageGlyphs() && store_->exists(kPageGlyphsFile)) {
+      family_->loadPageGlyphs(layoutBuf_.data() + workFront(), layoutBuf_.size() - workFront(),
+                              [this](uint32_t at, void* dst, uint32_t len) {
+                                return store_->readAt(kPageGlyphsFile, at, dst, len) == static_cast<int32_t>(len);
+                              });
+    }
     family_->beginPageGlyphs(layoutBuf_.data() + workFront(), layoutBuf_.size() - workFront(), true, wants,
                              wants != nullptr ? kWants : 0);
     family_->prewarmPage(openPage_);

@@ -2,6 +2,7 @@
 // CrossPoint memory set-up (as xo-render --crosspoint).
 //
 //   xo-panel --notes BOOK.epub               open the note of every link with a fragment; counts
+//   xo-panel --anchors BOOK.epub             the page of every link's id in its chapter
 //   xo-panel --show C P [--out DIR] BOOK     page P of chapter C (from 0): its words, its notes as PNG
 //   xo-panel --text FILE.xhtml [--out DIR] BOOK   lay a text out as a dictionary definition would be
 //
@@ -50,18 +51,19 @@ xo::Reader::PanelBox noteBox() {
   return box;
 }
 
-// Draws panel page `n` at the bottom of `f`; under(y) draws the page's lines above y.
+using Place = xo::Reader::PanelPlace;
+
+// Draws panel page `n` over `f`; under(from, to) draws the page's lines there.
 template <typename Under>
-bool drawPanel(xo::Reader& r, uint32_t n, Frame& f, Under under) {
-  const int16_t boxH = noteBox().height;
+bool drawPanel(xo::Reader& r, uint32_t n, Frame& f, Place place, Under under) {
   if (!r.beginPanelPage(n, 0)) return false;
-  const int16_t h = r.panelPages() > 1 ? boxH : r.panelBottom();
+  if (r.panelPages() == 1) place.height = r.panelBottom();
   r.endPage();
-  const int16_t top = static_cast<int16_t>(kH - 24 - h);
-  under(static_cast<int16_t>(top - 16));
-  f.fill(0, top - 16, kW, kH, 255);
-  f.fill(0, top - 16, kW, 2, 0);
-  if (!r.beginPanelPage(n, top)) return false;
+  const int16_t edge = place.edge();
+  under(place.atTop ? edge : 0, place.atTop ? kH : edge);
+  f.fill(0, place.atTop ? 0 : edge, kW, place.atTop ? edge : kH, 255);
+  f.fill(0, edge, kW, 2, 0);
+  if (!r.beginPanelPage(n, place.textTop())) return false;
   r.drawOpenPage(f.target());
   r.endPage();
   return true;
@@ -72,11 +74,12 @@ bool drawPanel(xo::Reader& r, uint32_t n, Frame& f, Under under) {
 int main(int argc, char** argv) {
   xo::Options options;
   std::string outDir = "out/panel", book, textFile;
-  bool notes = false;
+  bool notes = false, anchors = false;
   int chapter = -1, page = 0, limit = -1, which = -1;
   for (int a = 1; a < argc; ++a) {
     const std::string arg = argv[a];
     if (arg == "--notes") notes = true;
+    else if (arg == "--anchors") anchors = true;
     else if (arg == "--show" && a + 2 < argc) { chapter = atoi(argv[++a]); page = atoi(argv[++a]); }
     else if (arg == "--text" && a + 1 < argc) textFile = argv[++a];
     else if (arg == "--out" && a + 1 < argc) outDir = argv[++a];
@@ -118,7 +121,7 @@ int main(int argc, char** argv) {
     printf("text: %u pages\n", reader.panelPages());
     for (uint32_t n = 0; n < reader.panelPages(); ++n) {
       Frame f;
-      drawPanel(reader, n, f, [](int16_t) {});
+      drawPanel(reader, n, f, xo::Reader::placePanel(0, 30, 20, kH - 24, noteBox().height), [](int16_t, int16_t) {});
       xo::writeGrayPng(outDir + "/text" + std::to_string(n) + ".png", f.px.data(), kW, kH);
     }
     return 0;
@@ -143,12 +146,14 @@ int main(int argc, char** argv) {
     }
     printf("%s\n", line.c_str());
     std::vector<PageLink> boxesOfLinks;
-    struct L { std::string file, id; };
+    struct L { std::string file, id; int16_t x, y, w, h; };
     std::vector<L> links;
     for (uint16_t k = 0; k < reader.openPageData().linkCount; ++k) {
       const PageLink& l = reader.openPageData().links[k];
       boxesOfLinks.push_back(l);
-      if (l.fragment[0] != 0) links.push_back({l.target, l.fragment});
+      if (l.fragment[0] != 0) {
+        links.push_back({l.target, l.fragment, l.x, l.y, static_cast<int16_t>(l.width), static_cast<int16_t>(l.height)});
+      }
     }
     reader.endPage();
     Frame boxes = base;
@@ -163,7 +168,11 @@ int main(int argc, char** argv) {
     xo::writeGrayPng(outDir + "/words.png", boxes.px.data(), kW, kH);
     for (size_t k = 0; k < links.size(); ++k) {
       if (which >= 0 && static_cast<int>(k) != which) continue;
-      if (reader.openNote(chapter, links[k].file.c_str(), links[k].id.c_str(), noteBox(), &error) !=
+      const L& l = links[k];
+      const Place place = xo::Reader::placePanel(l.y, static_cast<int16_t>(l.y + l.h), 20, kH - 24, noteBox().height);
+      xo::Reader::PanelBox box = noteBox();
+      box.height = place.maxHeight;
+      if (reader.openNote(chapter, links[k].file.c_str(), links[k].id.c_str(), box, &error) !=
           xo::Reader::NoteResult::Opened) {
         printf("%s#%s: %s\n", links[k].file.c_str(), links[k].id.c_str(), error.c_str());
         continue;
@@ -176,10 +185,11 @@ int main(int argc, char** argv) {
         reader.drawOpenPage(f.target());
         reader.endPage();
         if (f.px != base.px) printf("  the page under the panel changed\n");
-        drawPanel(reader, n, f, [&](int16_t y) {
+        drawPanel(reader, n, f, place, [&](int16_t from, int16_t to) {
           std::fill(f.px.begin(), f.px.end(), 255);
           reader.beginPage(chapter, page);
-          reader.hideLinesBelow(y);
+          f.fill(l.x - 2, l.y - 1, l.w + 4, l.h + 2, 200);
+          reader.hideLinesOutside(from, to);
           reader.drawOpenPage(f.target());
           reader.endPage();
         });
@@ -189,7 +199,8 @@ int main(int argc, char** argv) {
     return 0;
   }
 
-  if (notes) {
+  if (notes || anchors) {
+    unsigned anchorsFound = 0, anchorsMissing = 0;
     unsigned opened = 0, failed = 0, multi = 0, most = 0, links = 0, places = 0;
     std::map<std::string, unsigned> why;
     std::set<std::string> done;
@@ -206,6 +217,18 @@ int main(int argc, char** argv) {
         for (const auto& l : ls) {
           ++links;
           if (!done.insert(l.first + "#" + l.second + (l.first.empty() ? std::to_string(c) : "")).second) continue;
+          if (anchors) {
+            // The page of the id in its chapter: must exist, and hold the id's text.
+            for (size_t t = 0; t < reader.chapterCount(); ++t) {
+              if (!l.first.empty() ? reader.chapterIndexOf(l.first.c_str()) != static_cast<int>(t) : t != c) continue;
+              reader.layoutChapter(t);
+              const int32_t at = reader.pageForAnchor(t, l.second.c_str());
+              if (at < 0) ++anchorsMissing;
+              else ++anchorsFound;
+              if (at >= 0) printf("  %s: page %d\n", l.second.c_str(), at + 1);
+            }
+            continue;
+          }
           const auto result = reader.openNote(c, l.first.c_str(), l.second.c_str(), noteBox(), &error);
           if (result == xo::Reader::NoteResult::NotANote) {
             ++places;
@@ -219,6 +242,10 @@ int main(int argc, char** argv) {
           }
         }
       }
+    }
+    if (anchors) {
+      printf("anchors: %u found, %u missing\n", anchorsFound, anchorsMissing);
+      return anchorsMissing > 0 ? 1 : 0;
     }
     printf("%s: %u links, %u notes opened (%u with more pages, at most %u), %u places, %u failed\n",
            book.substr(book.rfind('/') + 1).c_str(), links, opened, multi, most, places, failed);

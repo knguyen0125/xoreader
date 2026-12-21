@@ -155,6 +155,8 @@ while IFS= read -r book; do
   n=$((n + 1))
   build/xo/bin/xo-panel --notes --limit 60 --out "$P/$n" "$book" >"$P/$n.txt" 2>&1 &
 done <"$P/books.txt"
+build/xo/bin/xo-panel --anchors --out "$P/anchors" "$FEATURE" >"$P/anchors.txt" 2>&1 &
+build/xo/bin/xo-panel --anchors --limit 60 --out "$P/anchors2" "$(sed -n 1p "$P/books.txt")" >"$P/anchors2.txt" 2>&1 &
 for kind in html txt; do
   build/xo/bin/xo-panel --text "$ROOT/tests/panel/definition.$kind" --out "$P/$kind" "$FEATURE" >"$P/$kind.txt" 2>&1 &
 done
@@ -163,6 +165,10 @@ build/asan/bin/xo-panel --text "$ROOT/tests/panel/definition.html" --out "$P/asa
 wait
 cat "$P"/[0-9]*.txt | grep "links" | sed 's/^/   /'
 cat "$P"/[0-9]*.txt | grep "links" | grep -v " 0 failed" >/dev/null && fail=1
+for f in "$P/anchors.txt" "$P/anchors2.txt"; do
+  tail -1 "$f" | sed 's/^/   /'
+  grep -q "anchors: .* 0 missing" "$f" || fail=1
+done
 grep -q "AddressSanitizer\|runtime error" "$P"/asan*.txt && { echo "   memory checker: errors in $P/asan*.txt"; fail=1; }
 (cd "$P" && for kind in html txt; do for f in "$kind"/*.png; do echo "$kind$(basename "$f" .png) $(shasum -a 256 <"$f" | cut -c1-64)"; done; done) >"$P/text.sha256"
 if [ "$UPDATE_PANEL" = 1 ] || [ ! -f "$GOLD/panel.sha256" ]; then

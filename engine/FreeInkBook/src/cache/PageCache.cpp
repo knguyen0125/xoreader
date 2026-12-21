@@ -10,7 +10,9 @@ namespace book {
 
 namespace {
 
-constexpr uint16_t kFormatVersion = 4;  // v3: link records + anchor table
+constexpr uint16_t kFormatVersion = 5;  // v3: link records + anchor table; v5: anchor blocks between the pages
+// The first entry of the anchor table when there are blocks: this, then the offset of the last block.
+constexpr uint32_t kAnchorBlocks = 0xFFFFFFFFu;
 constexpr uint32_t kHeaderSize = 12;
 constexpr uint32_t kFooterSize = 24;  // v3: + anchors + totalChars
 // Partial (suspended-build) footer: the final footer's five u32 fields plus
@@ -118,8 +120,9 @@ bool PageCacheWriter::begin(CacheStorage& storage, const char* name, uint32_t ge
   arena_ = &arena;
   firstChunk_ = nullptr;
   curChunk_ = nullptr;
-  anchorHashes_ = arena.allocArray<uint32_t>(kMaxAnchors);
-  anchorChars_ = arena.allocArray<uint32_t>(kMaxAnchors);
+  anchorHashes_ = arena.allocArray<uint32_t>(kAnchorBlock);
+  anchorChars_ = arena.allocArray<uint32_t>(kAnchorBlock);
+  anchorBlockAt_ = 0;
   anchorCount_ = 0;
   buffer_ = static_cast<uint8_t*>(arena.alloc(kBufferSize, 1));
   buffered_ = 0;
@@ -227,11 +230,24 @@ bool PageCacheWriter::writeKerns(const PageTextRun& run) {
 }
 
 void PageCacheWriter::onAnchor(uint32_t idHash, uint32_t charStart) {
-  if (anchorCount_ < kMaxAnchors) {
-    anchorHashes_[anchorCount_] = idHash;
-    anchorChars_[anchorCount_] = charStart;
-    ++anchorCount_;
+  if (failed_) return;
+  // One entry stays free for the link to the blocks (writeIndexAndAnchors).
+  if (anchorCount_ == kAnchorBlock - 1) {
+    const uint32_t at = writeOffset_;
+    uint8_t rec[8] = {};
+    putU32(rec, anchorBlockAt_);
+    writeRaw(rec, sizeof(rec));
+    for (uint32_t a = 0; a < anchorCount_; ++a) {
+      putU32(rec, anchorHashes_[a]);
+      putU32(rec + 4, anchorChars_[a]);
+      writeRaw(rec, sizeof(rec));
+    }
+    anchorBlockAt_ = at;
+    anchorCount_ = 0;
   }
+  anchorHashes_[anchorCount_] = idHash;
+  anchorChars_[anchorCount_] = charStart;
+  ++anchorCount_;
 }
 
 bool PageCacheWriter::onPage(const Page& page) {
@@ -353,6 +369,14 @@ bool PageCacheWriter::writeIndexAndAnchors(uint32_t* indexOffsetOut, uint32_t* a
     putU32(rec + 4, chunk->charStarts[slot]);
     writeRaw(rec, sizeof(rec));
     if (slot == IndexChunk::kEntries - 1) chunk = chunk->next;
+  }
+  if (anchorBlockAt_ != 0) {  // the link goes first
+    memmove(anchorHashes_ + 1, anchorHashes_, anchorCount_ * sizeof(uint32_t));
+    memmove(anchorChars_ + 1, anchorChars_, anchorCount_ * sizeof(uint32_t));
+    anchorHashes_[0] = kAnchorBlocks;
+    anchorChars_[0] = anchorBlockAt_;
+    ++anchorCount_;
+    anchorBlockAt_ = 0;
   }
   *anchorOffsetOut = writeOffset_;
   for (uint32_t a = 0; a < anchorCount_ && !failed_; ++a) {
@@ -579,23 +603,49 @@ uint32_t PageCacheReader::charStart(uint32_t pageIndex) const {
   return pageIndex < pageCount_ && record(pageIndex, &offset, &start) ? start : 0;
 }
 
-bool PageCacheReader::charForAnchor(uint32_t idHash, uint32_t* charOut) const {
-  if (lazy_) {
-    for (uint32_t a = 0; a < anchorCount_; ++a) {
-      uint8_t rec[8];
-      if (!readFully(*storage_, name_, anchorOffset_ + a * 8, rec, sizeof(rec))) return false;
-      if (getU32(rec) == idHash) {
-        *charOut = getU32(rec + 4);
+// Looks for an id in `count` entries at `offset`. *before: the offset of the
+// last anchor block, when the entries start with the link to it.
+bool PageCacheReader::anchorIn(uint32_t offset, uint32_t count, uint32_t idHash, uint32_t* charOut,
+                               uint32_t* before) const {
+  uint8_t recs[256];
+  for (uint32_t a = 0; a < count;) {
+    const uint32_t n = count - a < sizeof(recs) / 8 ? count - a : static_cast<uint32_t>(sizeof(recs) / 8);
+    if (!readFully(*storage_, name_, offset + a * 8, recs, n * 8)) return false;
+    for (uint32_t k = 0; k < n; ++k) {
+      const uint32_t hash = getU32(recs + k * 8), value = getU32(recs + k * 8 + 4);
+      if (a + k == 0 && hash == kAnchorBlocks && before != nullptr) {
+        *before = value;
+      } else if (hash == idHash) {
+        *charOut = value;
         return true;
       }
     }
-    return false;
+    a += n;
   }
-  for (uint32_t a = 0; a < anchorCount_; ++a) {
-    if (anchorHashes_[a] == idHash) {
-      *charOut = anchorChars_[a];
-      return true;
+  return false;
+}
+
+bool PageCacheReader::charForAnchor(uint32_t idHash, uint32_t* charOut) const {
+  uint32_t block = 0;
+  if (lazy_) {
+    if (anchorIn(anchorOffset_, anchorCount_, idHash, charOut, &block)) return true;
+  } else {
+    for (uint32_t a = 0; a < anchorCount_; ++a) {
+      if (a == 0 && anchorHashes_[a] == kAnchorBlocks) {
+        block = anchorChars_[a];
+      } else if (anchorHashes_[a] == idHash) {
+        *charOut = anchorChars_[a];
+        return true;
+      }
     }
+  }
+  while (block != 0) {
+    uint8_t before[4];
+    if (!readFully(*storage_, name_, block, before, sizeof(before))) return false;
+    if (anchorIn(block + 8, PageCacheWriter::kAnchorBlock - 1, idHash, charOut, nullptr)) return true;
+    const uint32_t next = getU32(before);
+    if (next >= block) return false;  // a damaged file: blocks go back
+    block = next;
   }
   return false;
 }

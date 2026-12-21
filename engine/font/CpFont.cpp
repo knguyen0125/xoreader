@@ -89,6 +89,11 @@ struct CpFamily::LayoutTables {
   static constexpr int16_t kNoAdvance = INT16_MIN;
   static constexpr int16_t kMissing = INT16_MIN + 1;
   int16_t advances[kCount];
+  // The first codepoint of each kClassStep entries of the class tables in
+  // the file: a class that is not dense takes one read.
+  static constexpr uint32_t kClassStep = 168;  // 504 bytes
+  static constexpr uint32_t kClassSteps = 16;  // a longer table: a binary search in the file
+  uint16_t firstOf[2][kClassSteps];
 };
 
 // One style of one size file. The header fields are always present (12
@@ -206,8 +211,9 @@ struct CpFamily::SizeFile {
 // the X4); a book reads 3-4 sizes, the family has 12.
 constexpr uint32_t kMaxOpenFontFiles = 4;
 
-bool CpFamily::read(const SizeFile& f, uint32_t offset, void* dst, uint32_t len) {
+bool CpFamily::read(const SizeFile& f, uint32_t offset, void* dst, uint32_t len, Stats::Kind kind) {
   ++stats_.reads;
+  ++stats_.byKind[kind];
   f.lastRead = ++readClock_;
   if (!f.open) {
     f.open = true;
@@ -252,6 +258,109 @@ void CpFamily::endLayout() {
   std::vector<uint8_t>().swap(bitmapRing_);
   std::vector<BitmapSlot>().swap(bitmapIndex_);
   std::vector<uint8_t>().swap(bitmapScratch_);
+}
+
+namespace {
+constexpr uint32_t kCachesVersion = 1;
+
+struct CachesHeader {
+  char magic[4];
+  uint32_t version;
+  uint32_t fonts;    // the family's fingerprint
+  uint32_t sizes[4]; // of the parts, in bytes: a build with other sizes does not use the file
+  uint32_t count;    // layout tables, or glyphs
+};
+
+struct TablesHeader {
+  uint32_t file, style;
+};
+}  // namespace
+
+bool CpFamily::saveLayoutCaches(const WriteFn& write) {
+  if (glyphCache_.empty() || kernCache_.empty() || classCache_.empty() || drawOnly_) return false;
+  CachesHeader h{{'X', 'O', 'F', 'C'}, kCachesVersion, fingerprint_, {}, 0};
+  h.sizes[0] = static_cast<uint32_t>(glyphCache_.size() * sizeof(GlyphSlot));
+  h.sizes[1] = static_cast<uint32_t>(kernCache_.size() * sizeof(KernSlot));
+  h.sizes[2] = static_cast<uint32_t>(classCache_.size() * sizeof(ClassSlot));
+  h.sizes[3] = sizeof(LayoutTables);
+  for (const auto& f : files_) {
+    for (const Style& s : f->styles) h.count += s.layout ? 1 : 0;
+  }
+  bool ok = write(&h, sizeof(h)) && write(glyphCache_.data(), h.sizes[0]) && write(kernCache_.data(), h.sizes[1]) &&
+            write(classCache_.data(), h.sizes[2]);
+  for (const auto& f : files_) {
+    for (uint32_t k = 0; k < 4; ++k) {
+      if (!ok || !f->styles[k].layout) continue;
+      const TablesHeader t{f->id, k};
+      ok = write(&t, sizeof(t)) && write(f->styles[k].layout.get(), sizeof(LayoutTables));
+    }
+  }
+  if (ok) layoutReadsKept_ = layoutReads();
+  return ok;
+}
+
+bool CpFamily::loadLayoutCaches(const ReadFn& read) {
+  layoutReadsKept_ = layoutReads();
+  CachesHeader h;
+  if (!read(0, &h, sizeof(h)) || memcmp(h.magic, "XOFC", 4) != 0 || h.version != kCachesVersion ||
+      h.fonts != fingerprint_ || h.sizes[0] != kGlyphCacheSlots * sizeof(GlyphSlot) ||
+      h.sizes[1] != kKernCacheSlots * sizeof(KernSlot) || h.sizes[2] != kClassCacheSlots * sizeof(ClassSlot) ||
+      h.sizes[3] != sizeof(LayoutTables) || h.count > kMaxLoadedStyles) {
+    return false;
+  }
+  glyphCache_.resize(kGlyphCacheSlots);
+  kernCache_.resize(kKernCacheSlots);
+  classCache_.resize(kClassCacheSlots);
+  uint32_t at = sizeof(h);
+  bool ok = read(at, glyphCache_.data(), h.sizes[0]) && read(at + h.sizes[0], kernCache_.data(), h.sizes[1]) &&
+            read(at + h.sizes[0] + h.sizes[1], classCache_.data(), h.sizes[2]);
+  at += h.sizes[0] + h.sizes[1] + h.sizes[2];
+  for (uint32_t k = 0; k < h.count && ok; ++k) {
+    TablesHeader t;
+    ok = read(at, &t, sizeof(t)) && t.file < files_.size() && t.style < 4;
+    if (!ok) break;
+    std::unique_ptr<LayoutTables> tables(new (std::nothrow) LayoutTables);
+    if (!tables) break;  // short of memory: this style loads when it is needed
+    ok = read(at + sizeof(t), tables.get(), sizeof(LayoutTables));
+    if (ok) files_[t.file]->styles[t.style].layout = std::move(tables);
+    at += sizeof(t) + sizeof(LayoutTables);
+  }
+  if (!ok) {  // a damaged file: start with empty caches
+    std::vector<GlyphSlot>().swap(glyphCache_);
+    std::vector<KernSlot>().swap(kernCache_);
+    std::vector<ClassSlot>().swap(classCache_);
+    for (auto& f : files_) {
+      for (auto& s : f->styles) s.layout.reset();
+    }
+  }
+  return ok;
+}
+
+bool CpFamily::savePageGlyphs(const WriteFn& write) {
+  if (keptBuf_ == nullptr || pageIndex_ != nullptr) return false;
+  const uint32_t indexBytes = kPageSlots * sizeof(PageSlot);
+  const CachesHeader h{{'X', 'O', 'P', 'G'}, kCachesVersion, fingerprint_,
+                       {indexBytes, static_cast<uint32_t>(keptCap_), static_cast<uint32_t>(keptUsed_), pageStamp_}, keptKeys_};
+  if (!write(&h, sizeof(h)) || !write(keptBuf_, indexBytes + static_cast<uint32_t>(keptUsed_))) return false;
+  newPageGlyphs_ = 0;
+  return true;
+}
+
+bool CpFamily::loadPageGlyphs(uint8_t* buf, size_t cap, const ReadFn& read) {
+  const uint32_t indexBytes = kPageSlots * sizeof(PageSlot);
+  CachesHeader h;
+  if (!read(0, &h, sizeof(h)) || memcmp(h.magic, "XOPG", 4) != 0 || h.version != kCachesVersion ||
+      h.fonts != fingerprint_ || h.sizes[0] != indexBytes || h.sizes[1] != cap || cap < indexBytes ||
+      h.sizes[2] > cap - indexBytes || h.count >= kPageSlots || !read(sizeof(h), buf, indexBytes + h.sizes[2])) {
+    return false;
+  }
+  keptBuf_ = buf;
+  keptCap_ = cap;
+  keptUsed_ = h.sizes[2];
+  keptKeys_ = h.count;
+  pageStamp_ = static_cast<uint8_t>(h.sizes[3]);
+  newPageGlyphs_ = 0;
+  return true;
 }
 
 void CpFamily::releaseFiles() {
@@ -383,16 +492,16 @@ CpFamily::Style* CpFamily::layoutTables(const SizeFile& f, uint8_t style) {
     const uint32_t at = side == 0 ? s->kernLeftAt() : s->kernRightAt();
     const uint32_t count = side == 0 ? s->kernLeftCount : s->kernRightCount;
     uint8_t* dense = side == 0 ? l.left : l.right;
-    bool past = false;  // the table is sorted
-    for (uint32_t i = 0; i < count && !past; i += sizeof(chunk) / 3) {
+    static_assert(sizeof(chunk) == LayoutTables::kClassStep * 3, "one step per read");
+    for (uint16_t& first : l.firstOf[side]) first = 0xFFFF;
+    for (uint32_t i = 0; i < count; i += sizeof(chunk) / 3) {
       const uint32_t n = count - i < sizeof(chunk) / 3 ? count - i : static_cast<uint32_t>(sizeof(chunk) / 3);
       if (!read(f, at + i * 3, chunk, n * 3)) break;  // no kerning for the rest
+      const uint32_t step = i / LayoutTables::kClassStep;
+      if (step < LayoutTables::kClassSteps) l.firstOf[side][step] = rd16(chunk);
       for (uint32_t k = 0; k < n; ++k) {
-        const uint16_t cp = rd16(chunk + k * 3);
-        if (cp >= LayoutTables::kLast) {
-          past = true;
-          break;
-        }
+        const uint16_t cp = rd16(chunk + k * 3);  // the table is sorted
+        if (cp >= LayoutTables::kLast) break;
         const int32_t d = LayoutTables::denseIndex(cp);
         if (d >= 0) dense[d] = chunk[k * 3 + 2];
       }
@@ -471,7 +580,7 @@ const uint8_t* CpFamily::glyphRecord(const SizeFile& f, uint8_t style, uint32_t 
     nextRecordBlock_ = (nextRecordBlock_ + 1) % kRecordBlocks;
     uint32_t count = kRecordBlock;
     if (first + count > s->glyphCount) count = s->glyphCount - first;
-    b->valid = read(f, s->glyphsAt() + first * 16, b->data, count * 16);
+    b->valid = read(f, s->glyphsAt() + first * 16, b->data, count * 16, Stats::kRecords);
     b->key = blockKey;
     if (!b->valid) return nullptr;
   } else {
@@ -506,7 +615,7 @@ int8_t CpFamily::kern(const SizeFile& f, uint8_t style, uint32_t left, uint32_t 
   if (!kernRows_) kernRows_.reset(new (std::nothrow) KernRow[kKernRows]);
   int8_t v = 0;
   if (kernRows_ == nullptr) {
-    if (!read(f, s->matrixAt() + static_cast<uint32_t>(l - 1) * s->rightClasses + (r - 1), &v, 1)) v = 0;
+    if (!read(f, s->matrixAt() + static_cast<uint32_t>(l - 1) * s->rightClasses + (r - 1), &v, 1, Stats::kKerning)) v = 0;
   } else {
     const uint32_t rowKey = fileId << 16 | styleId << 8 | l;  // l >= 1: never 0
     KernRow* row = nullptr;
@@ -516,7 +625,7 @@ int8_t CpFamily::kern(const SizeFile& f, uint8_t style, uint32_t left, uint32_t 
     if (row == nullptr) {
       row = &kernRows_[nextKernRow_];
       nextKernRow_ = (nextKernRow_ + 1) % kKernRows;
-      row->key = read(f, s->matrixAt() + static_cast<uint32_t>(l - 1) * s->rightClasses, row->values, s->rightClasses)
+      row->key = read(f, s->matrixAt() + static_cast<uint32_t>(l - 1) * s->rightClasses, row->values, s->rightClasses, Stats::kKerning)
                      ? rowKey
                      : 0;
     }
@@ -554,15 +663,24 @@ uint8_t CpFamily::kernClass(const SizeFile& f, const Style& s, bool left, uint32
   const uint32_t at = left ? s.kernLeftAt() : s.kernRightAt();
   uint32_t lo = 0, hi = left ? s.kernLeftCount : s.kernRightCount;
   uint8_t e[504];  // 168 entries: the last part of the search in one read
+  if (hi <= LayoutTables::kClassStep * LayoutTables::kClassSteps) {
+    const uint16_t* firstOf = s.layout->firstOf[left ? 0 : 1];
+    const uint32_t steps = (hi + LayoutTables::kClassStep - 1) / LayoutTables::kClassStep;
+    uint32_t step = 0;
+    while (step + 1 < steps && firstOf[step + 1] <= cp) ++step;
+    if (steps == 0 || cp < firstOf[step]) return 0;
+    lo = step * LayoutTables::kClassStep;
+    hi = std::min(hi, lo + LayoutTables::kClassStep);
+  }
   while (hi - lo > sizeof(e) / 3) {
     const uint32_t mid = (lo + hi) / 2;
-    if (!read(f, at + mid * 3, e, 3)) return 0;
+    if (!read(f, at + mid * 3, e, 3, Stats::kClasses)) return 0;
     const uint16_t c = rd16(e);
     if (c < cp) lo = mid + 1;
     else hi = mid + 1;
     if (c == cp) lo = mid;
   }
-  if (hi > lo && !read(f, at + lo * 3, e, (hi - lo) * 3)) return 0;
+  if (hi > lo && !read(f, at + lo * 3, e, (hi - lo) * 3, Stats::kClasses)) return 0;
   for (uint32_t k = 0; k < hi - lo; ++k) {
     if (rd16(e + k * 3) == cp) {
       slot.cls = e[k * 3 + 2];
@@ -594,11 +712,11 @@ const uint8_t* CpFamily::bitmap(const SizeFile& f, uint8_t style, const uint8_t*
   ++stats_.bitmapMisses;
   if (len > kBitmapBytes / 4) {  // too big to cache: read into scratch
     bitmapScratch_.resize(len);
-    return read(f, s->bitmapsAt() + dataOffset, bitmapScratch_.data(), len) ? bitmapScratch_.data() : nullptr;
+    return read(f, s->bitmapsAt() + dataOffset, bitmapScratch_.data(), len, Stats::kBitmaps) ? bitmapScratch_.data() : nullptr;
   }
   if (ringHead_ % kBitmapBytes + len > kBitmapBytes) ringHead_ += kBitmapBytes - ringHead_ % kBitmapBytes;
   const uint32_t at = ringHead_ % kBitmapBytes;
-  if (!read(f, s->bitmapsAt() + dataOffset, bitmapRing_.data() + at, len)) return nullptr;
+  if (!read(f, s->bitmapsAt() + dataOffset, bitmapRing_.data() + at, len, Stats::kBitmaps)) return nullptr;
   slot.key = key;
   slot.start = ringHead_;
   slot.len = len;
@@ -621,14 +739,64 @@ const uint8_t* CpFamily::levelCoverage() { return kCoverage; }
 // record (width, height, advance, offsets), then the image packed at 2 bits
 // per pixel as in the file (4 times smaller than 8-bit coverage), so a page
 // of Vietnamese or other scripts fits. A stored glyph needs no font lookup.
-const uint8_t* CpFamily::findPageGlyph(uint32_t key) const {
+CpFamily::PageSlot* CpFamily::findPageSlot(uint32_t key) const {
   uint32_t i = mix(key) % kPageSlots;
   for (uint32_t probe = 0; probe < kPageSlots; ++probe, i = (i + 1) % kPageSlots) {
-    const PageSlot& ps = pageIndex_[i];
-    if (ps.key == key) return pageData_ + ps.offset * 2u;
+    PageSlot& ps = pageIndex_[i];
+    if (ps.key == key) return &ps;
     if (ps.key == 0) return nullptr;
   }
   return nullptr;
+}
+
+const uint8_t* CpFamily::findPageGlyph(uint32_t key) const {
+  const PageSlot* ps = findPageSlot(key);
+  return ps != nullptr ? pageData_ + ps->offset * 2u : nullptr;
+}
+
+namespace {
+// The bytes of a glyph in the page store: 8 of its record, then the image.
+uint32_t storedBytes(const uint8_t* glyph) {
+  return (8 + (static_cast<uint32_t>(glyph[0]) * glyph[1] + 3) / 4 + 1) & ~1u;
+}
+}  // namespace
+
+bool CpFamily::compactPageGlyphs() {
+  // The list of glyphs in the order of the data: in the caller's scratch.
+  if (wants_ == nullptr || wantsBytes_ < pageKeys_ * sizeof(PageSlot)) return false;
+  auto* list = reinterpret_cast<PageSlot*>(wants_);
+  uint32_t n = 0;
+  uint32_t bytesOf[256] = {};  // by number of uses
+  for (uint32_t i = 0; i < kPageSlots; ++i) {
+    if (pageIndex_[i].key == 0) continue;
+    list[n++] = pageIndex_[i];
+    bytesOf[pageIndex_[i].uses] += storedBytes(pageData_ + pageIndex_[i].offset * 2u);
+  }
+  // Keep every glyph with more than `least` uses, then some with `least`.
+  uint32_t room = static_cast<uint32_t>(pageCap_ / 2);
+  int least = 255;
+  while (least > 0 && bytesOf[least] <= room) room -= bytesOf[least--];
+  std::sort(list, list + n, [](const PageSlot& a, const PageSlot& b) { return a.offset < b.offset; });
+  memset(pageIndex_, 0, kPageSlots * sizeof(PageSlot));
+  uint32_t to = 0, kept = 0;
+  for (uint32_t k = 0; k < n; ++k) {
+    const uint8_t* from = pageData_ + list[k].offset * 2u;
+    const uint32_t bytes = storedBytes(from);
+    if (list[k].uses < least) continue;
+    if (list[k].uses == least) {
+      if (bytes > room || kept >= kPageSlots / 2) continue;
+      room -= bytes;
+    }
+    memmove(pageData_ + to, from, bytes);
+    uint32_t i = mix(list[k].key) % kPageSlots;
+    while (pageIndex_[i].key != 0) i = (i + 1) % kPageSlots;
+    pageIndex_[i] = {list[k].key, static_cast<uint16_t>(to / 2), static_cast<uint8_t>(list[k].uses / 2), 0};
+    to += bytes;
+    ++kept;
+  }
+  pageUsed_ = to;
+  pageKeys_ = kept;
+  return true;
 }
 
 // Room for a glyph in the store, with its record; the caller fills in the
@@ -640,6 +808,9 @@ bool CpFamily::addPageGlyph(uint32_t key, const uint8_t* record, uint8_t** image
   while (pageIndex_[i].key != 0) i = (i + 1) % kPageSlots;
   pageIndex_[i].key = key;
   pageIndex_[i].offset = static_cast<uint16_t>(pageUsed_ / 2);
+  pageIndex_[i].uses = 1;
+  pageIndex_[i].stamp = pageStamp_;
+  ++newPageGlyphs_;
   memcpy(pageData_ + pageUsed_, record, 8);
   *image = pageData_ + pageUsed_ + 8;
   pageUsed_ += (bytes + 1) & ~1u;
@@ -680,10 +851,15 @@ void CpFamily::beginPageGlyphs(uint8_t* buf, size_t cap, bool keep, uint8_t* wan
   pageDataCap_ = pageCap_;
   wants_ = wants;
   wantsBytes_ = wantsBytes;
-  if (keep && keptBuf_ == buf && keptCap_ == cap && keptUsed_ <= pageCap_ * 3 / 4 && keptKeys_ <= kPageSlots * 3 / 4) {
+  pageStamp_ = static_cast<uint8_t>(pageStamp_ % 255 + 1);  // 1-255
+  bool stays = keep && keptBuf_ == buf && keptCap_ == cap;
+  if (stays) {
     pageUsed_ = keptUsed_;
     pageKeys_ = keptKeys_;
-  } else {
+    // Room for the new glyphs of a page.
+    if (keptUsed_ > pageCap_ * 3 / 4 || keptKeys_ > kPageSlots * 3 / 4) stays = compactPageGlyphs();
+  }
+  if (!stays) {
     memset(pageIndex_, 0, indexBytes);
     pageUsed_ = 0;
     pageKeys_ = 0;
@@ -694,12 +870,14 @@ void CpFamily::beginPageGlyphs(uint8_t* buf, size_t cap, bool keep, uint8_t* wan
 
 void CpFamily::prewarmPage(const freeink::book::Page& page) {
   if (pageIndex_ == nullptr) return;
-  // Images to read: each has its place in the store already.
+  // The glyphs to read. First pass: their records; second: their images,
+  // each with its place in the store.
   struct Want {
-    uint32_t at;      // absolute file offset
-    uint32_t dest;    // in the page store
-    uint16_t len;     // packed bytes
+    uint32_t at;    // the glyph index, then the absolute file offset of the image
+    uint32_t dest;  // the glyph key, then the place in the page store
+    uint16_t len;   // packed bytes of the image
     uint8_t file;
+    uint8_t style;
   };
   size_t maxWants = 512;
   Want* wants = nullptr;
@@ -715,12 +893,12 @@ void CpFamily::prewarmPage(const freeink::book::Page& page) {
   }
   pageDataCap_ = dataCap;  // while the requests sit at the end of the store
   size_t n = 0;
-  for (uint16_t r = 0; r < page.runCount && n < maxWants; ++r) {
+  for (uint16_t r = 0; r < page.runCount; ++r) {
     const freeink::book::PageTextRun& run = page.runs[r];
     const SizeFile* f = pick(run.sizePx);
     if (f == nullptr) continue;
     const uint8_t style = resolveStyle(*f, run.styleFlags & 3);
-    for (uint32_t i = 0; i < run.len && n < maxWants;) {
+    for (uint32_t i = 0; i < run.len;) {
       const auto* u = reinterpret_cast<const uint8_t*>(run.text + i);
       uint32_t cp = u[0];
       uint32_t k = 1;
@@ -736,41 +914,72 @@ void CpFamily::prewarmPage(const freeink::book::Page& page) {
       }
       i += k;
       const uint32_t key = glyphKey(*f, style, cp);
-      if (findPageGlyph(key) != nullptr) continue;  // on this page already, or kept from an earlier one
-      const uint8_t* g = glyphRecord(*f, style, cp);
-      if (g == nullptr) continue;
-      const uint16_t len = rd16(g + 8);
-      const uint32_t dataOffset = rd32(g + 12);
-      const uint32_t size = static_cast<uint32_t>(g[0]) * g[1];
-      if (size > 0 && (len == 0 || (size + 3) / 4 != len)) continue;
-      uint8_t* image = nullptr;
-      if (!addPageGlyph(key, g, &image)) continue;
-      if (size == 0) continue;
-      wants[n++] = {f->styles[style].bitmapsAt() + dataOffset, static_cast<uint32_t>(image - pageData_), len, f->id};
+      if (PageSlot* slot = findPageSlot(key)) {  // kept from an earlier page
+        if (slot->stamp != pageStamp_) {
+          slot->stamp = pageStamp_;
+          if (slot->uses < 255) ++slot->uses;
+        }
+        continue;
+      }
+      if (n >= maxWants) continue;
+      bool listed = false;
+      for (size_t w = n; w > 0 && !listed; --w) listed = wants[w - 1].dest == key;
+      if (listed) continue;
+      Style* s = styleTables(*f, style);
+      const int32_t index = s != nullptr && !s->failed ? s->glyphIndex(cp) : -1;
+      if (index >= 0) wants[n++] = {static_cast<uint32_t>(index), key, 0, f->id, style};
     }
   }
+  const auto fileOf = [this](uint8_t id) { return files_[id].get(); };  // sorted by id (finish)
+  uint8_t chunk[2048];
+  // Records: in the order of the file, those less than 64 records (1 KB)
+  // apart with one read: that costs less than a second read.
+  std::sort(wants, wants + n, [](const Want& a, const Want& b) {
+    return a.file != b.file ? a.file < b.file : a.style != b.style ? a.style < b.style : a.at < b.at;
+  });
+  size_t images = 0;
+  for (size_t i = 0; i < n;) {
+    size_t j = i + 1;
+    while (j < n && wants[j].file == wants[i].file && wants[j].style == wants[i].style &&
+           wants[j].at - wants[j - 1].at < 64 && (wants[j].at - wants[i].at + 1) * 16 <= sizeof(chunk)) {
+      ++j;
+    }
+    const SizeFile* f = fileOf(wants[i].file);
+    const Style& s = f->styles[wants[i].style];
+    const uint32_t first = wants[i].at;
+    if (read(*f, s.glyphsAt() + first * 16, chunk, (wants[j - 1].at - first + 1) * 16, Stats::kRecords)) {
+      for (size_t w = i; w < j; ++w) {
+        const Want want = wants[w];
+        const uint8_t* g = chunk + (want.at - first) * 16;
+        const uint16_t len = rd16(g + 8);
+        const uint32_t size = static_cast<uint32_t>(g[0]) * g[1];
+        if (size > 0 && (len == 0 || (size + 3) / 4 != len)) continue;
+        uint8_t* image = nullptr;
+        if (!addPageGlyph(want.dest, g, &image) || size == 0) continue;
+        // images <= w: the entry is free.
+        wants[images++] = {s.bitmapsAt() + rd32(g + 12), static_cast<uint32_t>(image - pageData_), len, want.file, want.style};
+      }
+    }
+    i = j;
+  }
+  n = images;
+  // Images: the same, less than 1 KB apart and up to 2 KB.
   std::sort(wants, wants + n, [](const Want& a, const Want& b) {
     return a.file != b.file ? a.file < b.file : a.at < b.at;
   });
-  // Join images less than 256 bytes apart, up to 2 KB, into one read.
-  uint8_t chunk[2048];
   size_t i = 0;
   while (i < n) {
     size_t j = i + 1;
     while (j < n && wants[j].file == wants[i].file && wants[j].at >= wants[j - 1].at &&
-           wants[j].at < wants[j - 1].at + wants[j - 1].len + 256 &&
+           wants[j].at < wants[j - 1].at + wants[j - 1].len + 1024 &&
            wants[j].at + wants[j].len - wants[i].at <= sizeof(chunk)) {
       ++j;
     }
     const uint32_t start = wants[i].at;
     const uint32_t len = wants[j - 1].at + wants[j - 1].len - start;
-    const SizeFile* f = nullptr;
-    for (const auto& file : files_) {
-      if (file->id == wants[i].file) f = file.get();
-    }
     // A single image larger than the chunk goes straight to its place.
     uint8_t* to = len <= sizeof(chunk) ? chunk : pageData_ + wants[i].dest;
-    const bool ok = f != nullptr && read(*f, start, to, len);
+    const bool ok = read(*fileOf(wants[i].file), start, to, len, Stats::kBitmaps);
     if (!ok) keptBuf_ = nullptr;  // blank on this page; read again for the next one
     for (size_t w = i; w < j; ++w) {
       if (!ok) memset(pageData_ + wants[w].dest, 0, wants[w].len);

@@ -477,7 +477,8 @@ bool Reader::openPanelText(const std::string& xhtml, const PanelBox& box, std::s
 // glyphs of the page under the panel: the page index and the XML parser use
 // the heap here (a panel has few pages).
 bool Reader::layoutPanel(PanelSource& source, const char* href, bool bookStyle, const PanelBox& box, std::string* error) {
-  family_->beginLayout();
+  if (options_.leanMemory) loadLayoutFonts();
+  else family_->beginLayout();
   LayoutParams params = params_;
   params.pageWidth = box.width;
   params.pageHeight = box.height;
@@ -576,19 +577,31 @@ bool Reader::beginPanelPage(uint32_t page, int16_t top) {
   return true;
 }
 
-void Reader::hideLinesBelow(int16_t y) {
+Reader::PanelPlace Reader::placePanel(int16_t markTop, int16_t markBottom, int16_t areaTop, int16_t areaBottom,
+                                      int16_t maxHeight) {
+  PanelPlace p;
+  p.areaTop = areaTop;
+  p.areaBottom = areaBottom;
+  p.atTop = markTop + markBottom > areaTop + areaBottom;
+  // A gap at both sides of the rule.
+  const int space = (p.atTop ? markTop - areaTop : areaBottom - markBottom) - 2 * PanelPlace::kGap;
+  p.maxHeight = p.height = static_cast<int16_t>(std::min<int>(maxHeight, space));
+  return p;
+}
+
+void Reader::hideLinesOutside(int16_t from, int16_t to) {
   if (!pageOpen_) return;
   auto* runs = const_cast<PageTextRun*>(openPage_.runs);
   const uint16_t n = openPage_.runCount;
-  const auto cut = [y](const PageTextRun& r) { return r.baselineY + r.sizePx / 3 > y; };
   for (uint16_t i = 0; i < n; ++i) {
-    bool hide = cut(runs[i]);
-    // A superscript of a hidden line: smaller, a little above its baseline.
-    for (uint16_t k = 0; k < n && !hide; ++k) {
+    // The line of a superscript: larger text, with its baseline a little lower.
+    const PageTextRun* line = &runs[i];
+    for (uint16_t k = 0; k < n; ++k) {
       const int up = runs[k].baselineY - runs[i].baselineY;
-      hide = runs[k].sizePx > runs[i].sizePx && up > 0 && up < runs[k].sizePx * 3 / 4 && cut(runs[k]);
+      if (runs[k].sizePx > line->sizePx && up > 0 && up < runs[k].sizePx * 3 / 4) line = &runs[k];
     }
-    if (hide) runs[i].styleFlags |= kStyleInvisible;
+    const int top = line->baselineY - line->sizePx * 15 / 16, bottom = line->baselineY + line->sizePx / 3;
+    if (top < from || bottom > to) runs[i].styleFlags |= kStyleInvisible;
   }
 }
 
