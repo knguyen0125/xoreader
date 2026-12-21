@@ -324,9 +324,10 @@ uint32_t XoReaderBook::layoutChapter(size_t index, GfxRenderer& renderer) {
   const xo::ChapterInfo* infoPtr = nullptr;
   withFrameBufferScratch(renderer, *reader_, [&] { infoPtr = &reader_->layoutChapter(index); });
   const xo::ChapterInfo& info = *infoPtr;
-  LOG_INF("XO", "[LAYOUT] ch %u: %u pages in %u ms, layout peak %u B, status %d", static_cast<unsigned>(index),
-          static_cast<unsigned>(info.pages), static_cast<unsigned>(millis() - t0),
-          static_cast<unsigned>(info.layoutHighWater), static_cast<int>(info.status));
+  LOG_INF("XO", "[LAYOUT] ch %u: %u pages in %u ms, layout peak %u B (frame buffer), buffers %u B (work block), status %d",
+          static_cast<unsigned>(index), static_cast<unsigned>(info.pages), static_cast<unsigned>(millis() - t0),
+          static_cast<unsigned>(info.layoutHighWater), static_cast<unsigned>(info.bufferHighWater),
+          static_cast<int>(info.status));
   logHeap("after layout");
   logIo("layout", io0, fs0, fonts_->stats());
   return info.pages;
