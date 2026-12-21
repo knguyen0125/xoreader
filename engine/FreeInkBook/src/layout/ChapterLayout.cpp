@@ -960,7 +960,7 @@ class LayoutEngine : public XmlHandler {
       if (src == nullptr) src = attrLocal(atts, "href");  // SVG xlink:href
       if (src != nullptr && !stack_[stackTop_].displayNone) {
         flushParagraph();
-        placeImage(src);
+        placeImage(src, decl);
       }
     } else if (strcmp(local, "hr") == 0) {
       flushParagraph();
@@ -1413,7 +1413,7 @@ class LayoutEngine : public XmlHandler {
 
   // --- images ----------------------------------------------------------------
 
-  void placeImage(const char* src) {
+  void placeImage(const char* src, const CssDecl& decl) {
     const size_t marked = scratch_.mark();
     const char* resolved =
         zip_ != nullptr ? resolveHref(scratch_, chapterDir_, src, nullptr) : nullptr;
@@ -1451,6 +1451,28 @@ class LayoutEngine : public XmlHandler {
       w = w * contentH / h;
       h = contentH;
     }
+    // XOReader: CSS width in % (may scale up, as browsers do) and max-width
+    // in % (SE: the publisher logo is max-width 25 %), aspect kept.
+    if (decl.widthPct > 0) {
+      const int32_t target = contentW * decl.widthPct / 100;
+      if (target > 0 && target != w) {
+        int32_t nh = static_cast<int32_t>(static_cast<int64_t>(h) * target / w);
+        int32_t nw = target;
+        if (nh > contentH) {
+          nw = static_cast<int32_t>(static_cast<int64_t>(nw) * contentH / nh);
+          nh = contentH;
+        }
+        w = nw;
+        h = nh;
+      }
+    }
+    if (decl.maxWidthPct > 0) {
+      const int32_t cap = contentW * decl.maxWidthPct / 100;
+      if (cap > 0 && w > cap) {
+        h = static_cast<int32_t>(static_cast<int64_t>(h) * cap / w);
+        w = cap;
+      }
+    }
     if (w < 1) w = 1;
     if (h < 1) h = 1;
 
@@ -1459,7 +1481,11 @@ class LayoutEngine : public XmlHandler {
     // collapsed with a carried one; dropped at a page top.
     const int32_t pendingBefore = pendingSpaceBeforePx();
     int32_t before = pendingBefore > carryBeforePx_ ? pendingBefore : carryBeforePx_;
-    if (!hasContent) before = 0;
+    const int32_t ownTop = decl.marginTopPct > 0 ? params_.baseSizePx * decl.marginTopPct / 100 : 0;
+    if (ownTop > before) before = ownTop;
+    // Dropped at the top of a continued page; kept at the start of the
+    // chapter file (title page: margin-top 3em), as for paragraphs.
+    if (!hasContent && pageCount_ > 0) before = 0;
     if ((pageY_ + before + h > params_.pageHeight - params_.marginBottom || imageCount_ >= kMaxImagesPerPage) &&
         hasContent) {
       before = 0;
