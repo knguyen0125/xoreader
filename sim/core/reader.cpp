@@ -719,6 +719,9 @@ bool Reader::beginPage(size_t chapterIndex, uint32_t pageIndex) {
 #endif
   if (!openPage(chapterIndex, pageIndex, &openPage_, &openMark_)) return false;
   pageOpen_ = true;
+#if !defined(ARDUINO)
+  if (getenv("XO_PAGE_TRACE") != nullptr) fprintf(stderr, "[page] data %zu B\n", renderArena_.mark() - openMark_);
+#endif
 #if XO_ENGINE
   if (options_.keptGlyphStore > 0 && openPageHasImages()) {
     // The decode needs the whole work block: drop the kept glyphs and keep
@@ -738,7 +741,7 @@ bool Reader::beginPage(size_t chapterIndex, uint32_t pageIndex) {
   if (family_ != nullptr && keep) {
     // One-pass drawing: no draw list; the glyph store at the end of the
     // work block keeps glyphs from earlier pages.
-    constexpr size_t kWants = 512 * 16;
+    constexpr size_t kWants = 256 * 16;  // requests for glyphs not kept; more are read one by one
     auto* wants = static_cast<uint8_t*>(renderArena_.alloc(kWants, alignof(max_align_t)));
     family_->beginPageGlyphs(layoutBuf_.data() + workFront(), layoutBuf_.size() - workFront(), true, wants,
                              wants != nullptr ? kWants : 0);
