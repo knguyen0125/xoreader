@@ -126,7 +126,8 @@ Log tags: `[MEM]` heap, `[LAYOUT]` each chapter layout with its reason (`boot`, 
 16. **Edit scripts must assert that the old text occurs exactly once.** Unchecked edits once failed silently, and the old firmware was flashed.
 17. **A layout in idle time blocks presses.** The spike runs in one loop: a press waits until the layout ends, with nothing on screen. A layout prefetch of the next chapter caused "stuck" turns after each flash (cold caches). Lay out only on a press, behind the box.
 18. **Cold caches make the device feel slow after a flash.** A new `kLayoutRevision` or new extraction file names rebuild every chapter, and a restart empties the glyph cache (first pages draw 230–610 ms instead of under 100 ms). Judge speed with warm caches, and say which state a measurement used.
-19. **Fonts:** `.cpfont` files come from `scripts/build-cpfonts.sh` (needs the crosspoint-reader font pipeline). Ligatures and figure blocks come from `scripts/figure_blocks.py`. The fonts use autohinting and `--darken-aa`, so about 84 % of ink pixels are black.
+19. **Do not build a chapter in steps on the X4.** CrossPoint lays out a new chapter's first pages, then the rest in the background, pausing for presses. The X4 spike has no memory to keep a half-done build (it needs about 40-50 KB; the lowest free memory is about 33 KB), so every press restarted the build from the chapter start, and at a normal reading pace the box came back every 2 pages. `Reader::buildChapter` (stepwise, partial cache files) stays for later; the spike lays out whole chapters.
+20. **Fonts:** `.cpfont` files come from `scripts/build-cpfonts.sh` (needs the crosspoint-reader font pipeline). Ligatures and figure blocks come from `scripts/figure_blocks.py`. The fonts use autohinting and `--darken-aa`, so about 84 % of ink pixels are black.
 
 ## 7. Working agreements with the user
 

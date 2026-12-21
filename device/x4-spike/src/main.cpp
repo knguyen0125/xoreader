@@ -180,7 +180,10 @@ void ensureStepLaidOut(int dir, size_t fromChapter, uint32_t fromPage, const cha
   if (dir > 0) {
     if (fromPage + 1 < reader->chapter(fromChapter).pages) return;
     for (size_t c = fromChapter + 1; c < reader->chapterCount(); ++c) {
-      if (ensureLaidOut(c, why, 2).pages > 0) return;  // its first pages: the rest builds later
+      // The whole chapter: the X4 has no memory to pause and continue a
+      // build, so a stepwise build restarted at every press (a box every
+      // 2 pages). See CLAUDE.md pitfall 19.
+      if (ensureLaidOut(c, why).pages > 0) return;
     }
     return;
   }
@@ -480,7 +483,7 @@ bool step(int dir) {
     }
     if (reader->chapter(chapter).partial) return false;  // its next page is not built
     for (size_t c = chapter + 1; c < reader->chapterCount(); ++c) {
-      if (reader->buildChapter(c, 2, [] { return true; }).pages > 0) {
+      if (reader->layoutChapter(c).pages > 0) {
         chapter = c;
         page = 0;
         return true;
