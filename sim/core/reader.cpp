@@ -611,7 +611,8 @@ bool Reader::beginPage(size_t chapterIndex, uint32_t pageIndex) {
     drawList_.items = renderArena_.allocArray<DrawItem>(drawCap);
     drawList_.cap = drawList_.items != nullptr ? static_cast<uint16_t>(drawCap) : 0;
     drawList_.user = family_;
-    drawList_.stable = [](const uint8_t* px, void* user) { return static_cast<CpFamily*>(user)->inPageStore(px); };
+    drawList_.resolve = [](const uint8_t* px, void* user) { return static_cast<CpFamily*>(user)->packedFor(px); };
+    memcpy(drawList_.levelCoverage, CpFamily::levelCoverage(), 4);
     // The rest of the work block holds this page's glyph bitmaps.
     const size_t freeBytes = layoutBuf_.size() - renderArena_.mark();
     const size_t cap = freeBytes > 64 * 1024 ? 64 * 1024 : freeBytes;

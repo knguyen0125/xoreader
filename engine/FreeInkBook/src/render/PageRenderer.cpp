@@ -75,16 +75,56 @@ inline void setBit(const FrameTarget& t, int32_t x, int32_t y) {
 // rule and the rotation set up once per glyph. In portrait, a glyph row is
 // one panel column (px = y) and x runs down the panel rows (py = H-1-x), so
 // each pixel is one bit at a fixed mask, one panel row apart.
+// The X4 plane rule: coverage >> 4 must be in [lo, hi). Gray planes set
+// bits, the B/W plane clears them. False for other formats.
+inline bool x4PlaneRule(FrameFormat f, uint8_t& lo, uint8_t& hi, bool& setBits) {
+  switch (f) {
+    case FrameFormat::X4Bw: lo = 3; hi = 16; setBits = false; return true;
+    case FrameFormat::X4GrayLsb: lo = 6; hi = 10; setBits = true; return true;
+    case FrameFormat::X4GrayMsb: lo = 3; hi = 10; setBits = true; return true;
+    default: return false;
+  }
+}
+
+// XOReader: a packed 2-bit glyph (MSB first, rows packed together) into an
+// X4 plane, portrait rotation, like blitGlyphX4Portrait.
+inline bool blitPackedX4Portrait(const FrameTarget& t, const uint8_t* packed, int32_t w, int32_t h, int32_t x0,
+                                 int32_t y0, const uint8_t levelCoverage[4]) {
+  if (t.rotation != FrameRotation::Portrait) return false;
+  uint8_t lo, hi;
+  bool setBits;
+  if (!x4PlaneRule(t.format, lo, hi, setBits)) return false;
+  bool ink[4];
+  for (int l = 0; l < 4; ++l) {
+    const uint8_t c4 = levelCoverage[l] >> 4;
+    ink[l] = levelCoverage[l] != 0 && c4 >= lo && c4 < hi;
+  }
+  const int32_t lw = t.height;
+  const int32_t lh = t.width;
+  for (int32_t gy = 0; gy < h; ++gy) {
+    const int32_t y = y0 + gy;
+    if (y < 0 || y >= lh) continue;
+    const uint8_t mask = static_cast<uint8_t>(0x80u >> (y & 7));
+    int32_t gx = 0, gxEnd = w;
+    if (x0 < 0) gx = -x0;
+    if (x0 + gxEnd > lw) gxEnd = lw - x0;
+    uint8_t* dst = t.framebuffer + static_cast<int32_t>(t.height - 1 - (x0 + gx)) * t.widthBytes + (y >> 3);
+    uint32_t i = static_cast<uint32_t>(gy * w + gx);
+    for (; gx < gxEnd; ++gx, ++i, dst -= t.widthBytes) {
+      const uint8_t level = (packed[i >> 2] >> (6 - 2 * (i & 3))) & 3;
+      if (!ink[level]) continue;
+      if (setBits) *dst |= mask;
+      else *dst &= static_cast<uint8_t>(~mask);
+    }
+  }
+  return true;
+}
+
 inline bool blitGlyphX4Portrait(const FrameTarget& t, const GlyphBitmap& g, int32_t x0, int32_t y0) {
   if (t.rotation != FrameRotation::Portrait) return false;
   uint8_t lo, hi;  // coverage >> 4 must be in [lo, hi)
   bool setBits;    // gray planes set bits, the B/W plane clears them
-  switch (t.format) {
-    case FrameFormat::X4Bw: lo = 3; hi = 16; setBits = false; break;
-    case FrameFormat::X4GrayLsb: lo = 6; hi = 10; setBits = true; break;
-    case FrameFormat::X4GrayMsb: lo = 3; hi = 10; setBits = true; break;
-    default: return false;
-  }
+  if (!x4PlaneRule(t.format, lo, hi, setBits)) return false;
   const int32_t lw = t.height;  // logical width in portrait
   const int32_t lh = t.width;
   for (uint16_t gy = 0; gy < g.height; ++gy) {
@@ -223,15 +263,22 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
   uint32_t missing = 0;
   if (record != nullptr) {
     record->count = 0;
-    record->recording = record->items != nullptr && record->stable != nullptr;
+    record->recording = record->items != nullptr && record->resolve != nullptr;
     record->complete = false;
   }
   const auto add = [&](const uint8_t* pixels, int32_t x, int32_t y, int32_t w, int32_t h, int strikes) {
     if (record == nullptr || !record->recording) return;
-    if (record->count >= record->cap || h > 255 || w > 65535 ||
-        (pixels != nullptr && !record->stable(pixels, record->user))) {
+    if (pixels != nullptr && (w == 0 || h == 0)) return;  // a space: nothing to draw
+    if (record->count >= record->cap || h > 255 || w > 65535) {
       record->recording = false;
       return;
+    }
+    if (pixels != nullptr) {
+      pixels = record->resolve(pixels, record->user);
+      if (pixels == nullptr) {
+        record->recording = false;
+        return;
+      }
     }
     record->items[record->count++] = {pixels, static_cast<int16_t>(x), static_cast<int16_t>(y),
                                       static_cast<uint16_t>(w), static_cast<uint8_t>(h), static_cast<uint8_t>(strikes)};
@@ -298,15 +345,14 @@ void PageRenderer::replay(const DrawList& list, const FrameTarget& target) {
       }
       continue;
     }
-    GlyphBitmap g{};
-    g.pixels = it.pixels;
-    g.width = static_cast<uint16_t>(it.w);
-    g.height = static_cast<uint16_t>(it.h);
     for (int s = 0; s < it.strikes; ++s) {
-      if (blitGlyphX4Portrait(target, g, it.x + s, it.y)) continue;
+      if (blitPackedX4Portrait(target, it.pixels, it.w, it.h, it.x + s, it.y, list.levelCoverage)) continue;
       for (int32_t gy = 0; gy < it.h; ++gy) {
-        const uint8_t* row = it.pixels + gy * it.w;
-        for (int32_t gx = 0; gx < it.w; ++gx) inkPixel(target, it.x + gx + s, it.y + gy, row[gx]);
+        for (int32_t gx = 0; gx < it.w; ++gx) {
+          const uint32_t i = static_cast<uint32_t>(gy * it.w + gx);
+          const uint8_t level = (it.pixels[i >> 2] >> (6 - 2 * (i & 3))) & 3;
+          inkPixel(target, it.x + gx + s, it.y + gy, list.levelCoverage[level]);
+        }
       }
     }
   }

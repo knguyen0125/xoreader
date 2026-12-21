@@ -61,10 +61,12 @@ struct FrameTarget {
 
 // XOReader: a page's glyph draws, recorded in its first pass and replayed
 // in the others (the X4 draws a page 4 times), with no font lookups.
-// `stable` must say whether glyph pixels stay valid for the whole page
-// (they do in CpFont's page store); if one does not, no list is made.
+// `resolve` maps the pixels of the glyph just drawn to a copy that stays
+// valid for the whole page: CpFont's page store, which keeps each glyph
+// packed at 2 bits per pixel (levelCoverage gives the coverage of each
+// level). If it returns nullptr, no list is made.
 struct DrawItem {
-  const uint8_t* pixels;  // nullptr: a solid box (underline)
+  const uint8_t* pixels;  // packed 2-bit glyph; nullptr: a solid box (underline)
   int16_t x;
   int16_t y;
   uint16_t w;
@@ -77,8 +79,9 @@ struct DrawList {
   uint16_t count = 0;
   bool recording = false;
   bool complete = false;
-  bool (*stable)(const uint8_t* pixels, void* user) = nullptr;
+  const uint8_t* (*resolve)(const uint8_t* pixels, void* user) = nullptr;
   void* user = nullptr;
+  uint8_t levelCoverage[4] = {0, 85, 170, 255};
 };
 
 class PageRenderer {

@@ -74,6 +74,14 @@ class CpFamily {
   size_t pageStoreUsed() const { return pageUsed_; }
   size_t pageStoreCap() const { return pageCap_; }
   bool inPageStore(const uint8_t* p) const { return pageData_ != nullptr && p >= pageData_ && p < pageData_ + pageCap_; }
+  // The page store keeps glyphs packed at 2 bits per pixel. For the pixels
+  // of the glyph a face rasterized last, the packed copy in the store, or
+  // nullptr if it is not in the store.
+  const uint8_t* packedFor(const uint8_t* pixels) const { return pixels == lastPixels_ ? lastPacked_ : nullptr; }
+  static const uint8_t* levelCoverage();
+  // Used by the faces.
+  const uint8_t* lastPixels_ = nullptr;
+  const uint8_t* lastPacked_ = nullptr;
 
   struct Style;
   struct SizeFile;

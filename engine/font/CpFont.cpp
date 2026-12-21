@@ -299,26 +299,31 @@ void unpack2bit(const uint8_t* src, uint32_t count, uint8_t* dst) {
 }
 }  // namespace
 
-// The page store holds each glyph of the page unpacked to 8-bit coverage,
-// so every pass after the first draws it without reading or unpacking.
+const uint8_t* CpFamily::levelCoverage() { return kCoverage; }
+
+// The page store holds each glyph of the page packed at 2 bits per pixel,
+// as in the file (4 times smaller than 8-bit coverage), so a page of
+// Vietnamese or other scripts fits. Every pass after the first draws it
+// from the store through the draw list, with no font lookup.
 const uint8_t* CpFamily::pageGlyph(const SizeFile& f, uint8_t style, const uint8_t* record) {
   if (pageIndex_ == nullptr) return nullptr;
   const uint32_t size = static_cast<uint32_t>(record[0]) * record[1];
   if (size == 0) return nullptr;
+  const uint32_t bytes = (size + 3) / 4;
   const uint32_t key =
       mix(static_cast<uint32_t>(f.id) << 26 | static_cast<uint32_t>(resolveStyle(f, style)) << 24) ^ rd32(record + 12);
   uint32_t i = mix(key) % kPageSlots;
   for (uint32_t probe = 0; probe < kPageSlots; ++probe, i = (i + 1) % kPageSlots) {
     PageSlot& ps = pageIndex_[i];
     if (ps.len == 0) {
-      if (pageUsed_ + size > pageDataCap_) return nullptr;
+      if (pageUsed_ + bytes > pageDataCap_) return nullptr;
       const uint8_t* packed = bitmap(f, style, record);
       if (packed == nullptr) return nullptr;
-      unpack2bit(packed, size, pageData_ + pageUsed_);
+      memcpy(pageData_ + pageUsed_, packed, bytes);
       ps.key = key;
       ps.offset = static_cast<uint32_t>(pageUsed_);
       ps.len = static_cast<uint16_t>(size);
-      pageUsed_ += size;
+      pageUsed_ += bytes;
       return pageData_ + ps.offset;
     }
     if (ps.key == key && ps.len == size) {
@@ -422,12 +427,13 @@ void CpFamily::prewarmPage(const freeink::book::Page& page) {
         PageSlot& ps = pageIndex_[slot];
         const uint32_t size = static_cast<uint32_t>(wants[w].w) * wants[w].h;
         if (ps.len == 0) {
-          if (pageUsed_ + size > dataCap) break;
-          unpack2bit(chunk + (wants[w].at - start), size, pageData_ + pageUsed_);
+          const uint32_t bytes = (size + 3) / 4;
+          if (pageUsed_ + bytes > dataCap) break;
+          memcpy(pageData_ + pageUsed_, chunk + (wants[w].at - start), bytes);
           ps.key = wants[w].key;
           ps.offset = static_cast<uint32_t>(pageUsed_);
           ps.len = static_cast<uint16_t>(size);
-          pageUsed_ += size;
+          pageUsed_ += bytes;
           break;
         }
         if (ps.key == wants[w].key && ps.len == size) break;
@@ -495,15 +501,16 @@ class CpFamily::Face : public freeink::font::RasterFont {
     uint8_t record[16];
     memcpy(record, g, 16);  // the cache slot may move on the bitmap read
     const uint16_t w = record[0], h = record[1];
-    const uint8_t* ready = family_->pageGlyph(*f, style_, record);  // unpacked, from the page store
-    if (ready != nullptr) {
-      bitmap_.pixels = ready;
-    } else {
-      pixels_.assign(static_cast<size_t>(w) * h, 0);
-      const uint8_t* src = w && h ? family_->bitmap(*f, style_, record) : nullptr;
-      if (src != nullptr) unpack2bit(src, static_cast<uint32_t>(w) * h, pixels_.data());
-      bitmap_.pixels = pixels_.data();
-    }
+    // Packed, from the page store (then the draw list can keep it), else
+    // from the bitmap cache. Unpacked here for this one draw.
+    const uint8_t* packed = family_->pageGlyph(*f, style_, record);
+    const uint8_t* stored = packed;
+    if (packed == nullptr && w && h) packed = family_->bitmap(*f, style_, record);
+    pixels_.assign(static_cast<size_t>(w) * h, 0);
+    if (packed != nullptr) unpack2bit(packed, static_cast<uint32_t>(w) * h, pixels_.data());
+    bitmap_.pixels = pixels_.data();
+    family_->lastPixels_ = pixels_.data();
+    family_->lastPacked_ = stored;
     bitmap_.width = w;
     bitmap_.height = h;
     bitmap_.xoff = rds16(record + 4);
