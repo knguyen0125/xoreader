@@ -228,6 +228,14 @@ XoReaderBook* XoReaderBook::get(const std::string& epubPath, const Layout& layou
 
 void XoReaderBook::close() { gBook.reset(); }
 
+void XoReaderBook::deleteCache(const std::string& epubPath) {
+  gBook.reset();  // its files are open
+  char dirName[64];
+  snprintf(dirName, sizeof(dirName), "%s/%08x", kCacheRoot, static_cast<unsigned>(fnv1a(epubPath)));
+  const bool ok = Storage.removeDir(dirName);
+  LOG_INF("XO", "[CACHE] deleted %s: %s", dirName, ok ? "ok" : "failed");
+}
+
 XoReaderBook::~XoReaderBook() = default;
 
 bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRenderer& renderer) {

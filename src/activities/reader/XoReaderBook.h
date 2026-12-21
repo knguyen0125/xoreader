@@ -39,6 +39,9 @@ class XoReaderBook {
   static XoReaderBook* get(const std::string& epubPath, const Layout& layout, GfxRenderer& renderer);
   // Frees the open book (leaving the reader).
   static void close();
+  // Closes the book and deletes the engine's cache folder for `epubPath`
+  // (page layouts, unzipped chapters, CSS and images).
+  static void deleteCache(const std::string& epubPath);
 
   xo::Reader& reader() { return *reader_; }
   // True when chapter `index` needs no layout (in memory or in the cache).

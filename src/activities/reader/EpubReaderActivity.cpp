@@ -1411,6 +1411,10 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
           section.reset();
           epub->clearCache();
           epub->setupCacheDir();
+#if XO_ENGINE
+          // The XOReader engine's layouts and unzipped files too.
+          XoReaderBook::deleteCache(epub->getPath());
+#endif
           if (!saveProgress(backupSpine, backupPage, backupPageCount)) {
             LOG_ERR("ERS", "Failed to save progress before cache clear");
           }
