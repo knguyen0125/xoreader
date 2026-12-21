@@ -72,9 +72,9 @@ int main(int argc, char** argv) {
   int workKb = 0;  // --work KB: one block for layout and drawing, as on the X4
   // --crosspoint: the engine set-up of the CrossPoint firmware: book open and
   // layout in a lent block (the frame buffer there), a work block for
-  // drawing only, a book block sized to the book, a kept glyph store and
-  // the XML parser in the work block. Sizes for 8-byte pointers: lent 64 KB,
-  // work 48 KB (X4: 48 KB and 40 KB).
+  // drawing, a kept glyph store, and the lean mode (book data and
+  // stylesheet only during a layout). Sizes for 8-byte pointers: lent 64 KB,
+  // work 28 KB (X4: 48 KB and 24 KB).
   bool crosspoint = false;
   int x4LimitKb = 0;
   uint32_t planePages = 0;
@@ -125,7 +125,7 @@ int main(int argc, char** argv) {
     xo::ArenaBudget b = reader.budget();
     b.book = 0;
     b.layout = 0;
-    b.render = 48 * 1024;
+    b.render = 28 * 1024;  // X4: 24 KB
     b.sheet = 32 * 1024;
     b.index = 8 * 1024;
     reader.setBudget(b);
@@ -134,7 +134,8 @@ int main(int argc, char** argv) {
     const char* lentKb = getenv("XO_LENT_KB");  // the X4 lends 48 KB
     lent.assign(static_cast<size_t>(lentKb != nullptr ? atoi(lentKb) : 64) * 1024, 0);
     reader.setLayoutScratch(lent.data(), lent.size());
-    options.keptGlyphStore = 26 * 1024;
+    options.keptGlyphStore = 18 * 1024;
+    options.leanMemory = true;
   } else if (workKb > 0) {
     // As on the X4: one work block for layout and drawing.
     xo::ArenaBudget b = reader.budget();
@@ -163,21 +164,24 @@ int main(int argc, char** argv) {
       reader.buildChapter(c, 2, [] { return true; });
       reader.buildChapter(c, 0, [&asks] { return ++asks > 2; });
     }
+    // The href first: in the lean set-up the book data is released after a layout.
+    const std::string href = reader.chapter(c).href;
     const xo::ChapterInfo& info = reader.layoutChapter(c);
+    const xo::LayoutStats stats = reader.layoutStats();
     const bool ok = info.status == xo::BookStatus::Ok;
     ok ? ++okChapters : ++failedChapters;
     totalPages += info.pages;
-    totalMs += info.layoutMs;
-    if (info.layoutHighWater > layoutPeak) layoutPeak = info.layoutHighWater;
-    if (info.xmlPoolPeak > xmlPoolPeak) xmlPoolPeak = info.xmlPoolPeak;
-    if (info.xmlHeapPeak > xmlHeapPeak) xmlHeapPeak = info.xmlHeapPeak;
-    if (info.bufferHighWater > bufferPeak) bufferPeak = info.bufferHighWater;
+    totalMs += stats.layoutMs;
+    if (stats.layoutHighWater > layoutPeak) layoutPeak = stats.layoutHighWater;
+    if (stats.xmlPoolPeak > xmlPoolPeak) xmlPoolPeak = stats.xmlPoolPeak;
+    if (stats.xmlHeapPeak > xmlHeapPeak) xmlHeapPeak = stats.xmlHeapPeak;
+    if (stats.bufferHighWater > bufferPeak) bufferPeak = stats.bufferHighWater;
     char row[512];
     snprintf(row, sizeof(row),
              "%s\n    {\"index\": %zu, \"href\": \"%s\", \"status\": \"%s\", \"pages\": %u, "
              "\"layoutMs\": %.2f, \"layoutHighWater\": %zu}",
-             c ? "," : "", c, jsonEscape(info.href).c_str(), freeink::book::bookStatusName(info.status), info.pages,
-             info.layoutMs, info.layoutHighWater);
+             c ? "," : "", c, jsonEscape(href).c_str(), freeink::book::bookStatusName(info.status), info.pages,
+             stats.layoutMs, stats.layoutHighWater);
     chaptersJson += row;
     if (!png) continue;
     const uint32_t limit = maxPages < 0 ? info.pages : static_cast<uint32_t>(maxPages) < info.pages

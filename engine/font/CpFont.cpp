@@ -551,7 +551,7 @@ const uint8_t* CpFamily::pageGlyph(const SizeFile& f, uint8_t style, const uint8
       if (packed == nullptr) return nullptr;
       memcpy(pageData_ + pageUsed_, packed, bytes);
       ps.key = key;
-      ps.offset = static_cast<uint32_t>(pageUsed_);
+      ps.offset = static_cast<uint16_t>(pageUsed_);
       ps.len = static_cast<uint16_t>(size);
       pageUsed_ += bytes;
       ++pageKeys_;
@@ -574,7 +574,7 @@ void CpFamily::beginPageGlyphs(uint8_t* buf, size_t cap, bool keep, uint8_t* wan
   }
   pageIndex_ = reinterpret_cast<PageSlot*>(buf);
   pageData_ = buf + indexBytes;
-  pageCap_ = cap - indexBytes;
+  pageCap_ = cap - indexBytes < 0xFFFF ? cap - indexBytes : 0xFFFF;  // 16-bit offsets
   pageDataCap_ = pageCap_;
   wants_ = wants;
   wantsBytes_ = wantsBytes;
@@ -690,7 +690,7 @@ void CpFamily::prewarmPage(const freeink::book::Page& page) {
           if (pageUsed_ + bytes > dataCap) break;
           memcpy(pageData_ + pageUsed_, chunk + (wants[w].at - start), bytes);
           ps.key = wants[w].key;
-          ps.offset = static_cast<uint32_t>(pageUsed_);
+          ps.offset = static_cast<uint16_t>(pageUsed_);
           ps.len = static_cast<uint16_t>(size);
           pageUsed_ += bytes;
           ++pageKeys_;

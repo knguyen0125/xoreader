@@ -16,6 +16,7 @@
 # with a warning. Corpus renders use the X4 work block (--work 64) and the
 # first 2 pages of each chapter.
 set -e
+export LC_ALL=C  # the reference lists are sorted: the same order in every session
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 cd "$ROOT"
 CORPUS="${CORPUS:-$HOME/books}"
@@ -42,24 +43,28 @@ echo "   $probe"
 case "$probe" in *" 0 failed"*) ;; *) fail=1 ;; esac
 
 # render NAME EPUB [xo-render options]: renders into $OUT/renders/NAME and
-# appends "chapters pages" to $OUT/counts.tsv.
+# writes "NAME chapters pages" to $OUT/counts/NAME. Runs in the background.
 render() {
   name="$1"
   book="$2"
   shift 2
-  rm -rf "$OUT/r"
-  line="$(build/xo/bin/xo-render "$@" --out "$OUT/r" --cache "$OUT/r/cache" "$book" 2>/dev/null | grep "chapters (")"
-  src="$(find "$OUT/r" -name report.json -exec dirname {} \; | head -1)"
+  r="$OUT/r-$name"
+  line="$(build/xo/bin/xo-render "$@" --out "$r" --cache "$r/cache" "$book" 2>/dev/null | grep "chapters (")"
+  src="$(find "$r" -name report.json -exec dirname {} \; | head -1)"
   mkdir -p "$OUT/renders/$name"
   cp "$src"/*.png "$OUT/renders/$name/"
   counts="$(echo "$line" | sed -E 's/.*: ([0-9]+) chapters \(([0-9]+) ok, ([0-9]+) failed\), ([0-9]+) pages.*/\1 chapters, \3 failed, \4 pages/')"
-  printf '%s\t%s\n' "$name" "$counts" >>"$OUT/counts.tsv"
+  printf '%s\t%s\n' "$name" "$counts" >"$OUT/counts/$name"
+  rm -rf "$r"
 }
 
 echo "== renders"
+crossbooks=""
 [ -f "$FEATURE" ] || { echo "no feature book at $FEATURE (run tests/se-features/build.sh)" >&2; exit 1; }
-render feature "$FEATURE"
-render feature-aa "$FEATURE" --aa
+mkdir -p "$OUT/counts"
+names="feature feature-aa"
+render feature "$FEATURE" &
+render feature-aa "$FEATURE" --aa &
 while IFS= read -r rel; do
   case "$rel" in ''|'#'*) continue ;; esac
   book="$CORPUS/$rel"
@@ -68,8 +73,13 @@ while IFS= read -r rel; do
     continue
   fi
   name="$(basename "$rel" .epub | tr -c 'A-Za-z0-9_.-\n' '_' | cut -c1-48)"
-  render "corpus-$name" "$book" --work 64 --pages 2
+  names="$names corpus-$name"
+  render "corpus-$name" "$book" --work 64 --pages 2 &
+  crossbooks="$crossbooks$book
+"
 done <"$GOLD/corpus.txt"
+wait
+for name in $names; do cat "$OUT/counts/$name"; done >"$OUT/counts.tsv"
 (cd "$OUT/renders" && find . -name '*.png' | sort | xargs shasum -a 256) >"$OUT/pages.sha256"
 echo "   $(wc -l <"$OUT/pages.sha256" | tr -d ' ') pages rendered"
 
@@ -103,6 +113,16 @@ if [ -n "$changed" ]; then
   fail=1
 else
   echo "   all pages match"
+fi
+
+# The memory set-up of the CrossPoint firmware must give the same pages.
+echo "== CrossPoint set-up"
+rm -rf "$OUT/crosspoint.txt"
+echo "$crossbooks$FEATURE" | tr '\n' '\0' | xargs -0 scripts/check-crosspoint.sh --pages 2 >"$OUT/crosspoint.txt"
+if grep -v '^PASS' "$OUT/crosspoint.txt"; then
+  fail=1
+else
+  echo "   $(wc -l <"$OUT/crosspoint.txt" | tr -d ' ') books: every page the same as in the normal set-up"
 fi
 
 if [ "$fail" = 0 ]; then

@@ -913,6 +913,8 @@ class LayoutEngine : public XmlHandler {
     }
   }
 
+  ~LayoutEngine() { free(styleHeap_); }
+
   void setBufferArena(Arena* arena) { bufArena_ = arena; }
 
   bool init() {
@@ -986,8 +988,19 @@ class LayoutEngine : public XmlHandler {
         ++inStyle_;  // captured, not flowed
         if (!chapterCssTried_) {
           chapterCssTried_ = true;
+          const size_t before = scratch_.mark();
           styleText_ = static_cast<char*>(scratch_.alloc(kStyleTextCap, 1));
           chapterCssOk_ = styleText_ != nullptr && chapterBuilder_.begin(scratch_, CssOrigin::Book, 128, 256);
+          if (!chapterCssOk_) {
+            // No room in the scratch: a heap block, freed with the engine.
+            scratch_.release(before);
+            const size_t need = kStyleTextCap + 128 * sizeof(CssRule) + 256 * sizeof(CssCompound) + 256;
+            styleHeap_ = malloc(need);
+            styleArena_.init(styleHeap_, styleHeap_ != nullptr ? need : 0);
+            styleText_ = static_cast<char*>(styleArena_.alloc(kStyleTextCap, 1));
+            chapterBuilder_ = CssStylesheetBuilder{};
+            chapterCssOk_ = styleText_ != nullptr && chapterBuilder_.begin(styleArena_, CssOrigin::Book, 128, 256);
+          }
         }
       }
       return;
@@ -2388,6 +2401,8 @@ class LayoutEngine : public XmlHandler {
   int16_t pageY_ = 0;
   uint32_t pageCount_ = 0;
   char* styleText_ = nullptr;
+  void* styleHeap_ = nullptr;  // XOReader: the chapter sheet's block when the scratch is full
+  Arena styleArena_;
   uint32_t styleLen_ = 0;
   int inStyle_ = 0;
   bool chapterCssOk_ = false;

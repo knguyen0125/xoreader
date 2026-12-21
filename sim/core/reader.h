@@ -17,6 +17,7 @@
 #include <functional>
 #include <memory>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -60,6 +61,11 @@ struct Options {
   // pass: no draw list (no AA gray passes from it). 0: a store per page and
   // a draw list (the spike, host tools).
   size_t keptGlyphStore = 0;
+  // Keep the book data (container, OPF, TOC), the stylesheet and the page
+  // index block only while a chapter is laid out or an image is decoded;
+  // showing cached pages needs none of them. Needs setLayoutScratch() around
+  // layoutChapter() and beginPage(). For CrossPoint on the X4.
+  bool leanMemory = false;
   int16_t marginTop = -1;
   int16_t marginRight = -1;
   int16_t marginBottom = -1;
@@ -69,49 +75,71 @@ struct Options {
 // The user stylesheet text for `options` (empty for the baseline engine).
 std::string userStylesheetText(const Options& options);
 
-// A cache file name ("s0012-abcdef12.fibp" + "b") kept in the struct: a
-// std::string of this length goes to the heap (about 60 B per name with
-// the heap header; 65 chapters in Book N).
-struct CacheFileName {
-  char s[24] = {};
-  CacheFileName() = default;
-  CacheFileName(const char* v) { assign(v); }
-  CacheFileName(const std::string& v) { assign(v.c_str()); }
-  CacheFileName& operator=(const char* v) { assign(v); return *this; }
-  CacheFileName& operator=(const std::string& v) { assign(v.c_str()); return *this; }
-  const char* c_str() const { return s; }
-  bool operator==(const CacheFileName& o) const { return strcmp(s, o.s) == 0; }
-  bool operator!=(const CacheFileName& o) const { return !(*this == o); }
-  bool operator==(const std::string& o) const { return o == s; }
-  bool operator!=(const std::string& o) const { return o != s; }
-
- private:
-  void assign(const char* v) { snprintf(s, sizeof(s), "%s", v != nullptr ? v : ""); }
-};
-
+// One chapter (spine item). Small: a long book has hundreds.
 struct ChapterInfo {
-  const char* href = "";  // in the book block: valid while the book is open
-  bool laidOut = false;
-  BookStatus status = BookStatus::Ok;
+  const char* href = "";  // in the book block; "" while the book data is released (Options::leanMemory)
   uint32_t pages = 0;
-  double layoutMs = 0;
-  double extractMs = 0;  // XOReader: unzip of the chapter and its images to the cache
-  size_t layoutHighWater = 0;  // bytes of the layout arena used at peak
-  size_t bufferHighWater = 0;  // XOReader: layout buffers in the work block (with layout scratch)
-  size_t xmlPoolPeak = 0;      // XOReader: XML parser memory in the work block's pool
-  size_t xmlHeapPeak = 0;      // XOReader: XML parser memory on the heap (when the pool was full)
-  CacheFileName cacheName;     // the cache file with the best pages (one of baseName, baseName + "b")
-  CacheFileName baseName;
+  BookStatus status = BookStatus::Ok;
+  bool laidOut = false;
   // XOReader: stepwise layout. True when only the first `pages` pages exist
   // (a suspended build); buildChapter() lays out the rest.
   bool partial = false;
-  bool buildChecked = false;   // the cache files were looked at
+  bool buildChecked = false;  // the cache files were looked at
+  bool secondFile = false;    // the best pages are in the cache file with the "b" name
+};
+
+// What the last layoutChapter/buildChapter call did (all 0: from the cache).
+struct LayoutStats {
+  double layoutMs = 0;
+  double extractMs = 0;        // XOReader: unzip of the chapter and its images to the cache
+  double loadMs = 0;           // XOReader: reading the book data again (Options::leanMemory)
+  size_t layoutHighWater = 0;  // bytes of the layout arena used at peak
+  size_t bufferHighWater = 0;  // XOReader: layout buffers outside the layout arena
+  size_t xmlPoolPeak = 0;      // XOReader: XML parser memory in the work block's pool
+  size_t xmlHeapPeak = 0;      // XOReader: XML parser memory on the heap (when the pool was full)
 };
 
 struct Image {
   int width = 0;
   int height = 0;
   std::vector<uint8_t> gray;  // 0 = black, 255 = white
+};
+
+// One heap block for an arena. A failed allocation is an empty block (a
+// std::vector would abort a firmware built without exceptions).
+class MemBlock {
+ public:
+  MemBlock() = default;
+  ~MemBlock() { release(); }
+  MemBlock(const MemBlock&) = delete;
+  MemBlock& operator=(const MemBlock&) = delete;
+  bool allocate(size_t n) {
+    release();
+    p_ = static_cast<uint8_t*>(calloc(1, n));
+    size_ = p_ != nullptr ? n : 0;
+    return p_ != nullptr;
+  }
+  // Gives the end of the block back. False when the block had to move (what
+  // points into it is then wrong).
+  bool shrink(size_t n) {
+    auto* q = static_cast<uint8_t*>(realloc(p_, n));
+    if (q == nullptr) return true;  // still the old, larger block
+    const bool same = q == p_;
+    p_ = q;
+    size_ = n;
+    return same;
+  }
+  void release() {
+    free(p_);
+    p_ = nullptr;
+    size_ = 0;
+  }
+  uint8_t* data() const { return p_; }
+  size_t size() const { return size_; }
+
+ private:
+  uint8_t* p_ = nullptr;
+  size_t size_ = 0;
 };
 
 struct ArenaBudget {
@@ -186,6 +214,7 @@ class Reader {
   const freeink::book::BookMetadata& metadata() const { return book_.metadata(); }
   size_t chapterCount() const { return chapters_.size(); }
   const ChapterInfo& chapter(size_t index) const { return chapters_[index]; }
+  const LayoutStats& layoutStats() const { return stats_; }
   // Lays out the chapter into the page cache if it is not there yet.
   const ChapterInfo& layoutChapter(size_t index);
   // XOReader: lays out chapter `index` in steps of one page into a second
@@ -197,7 +226,7 @@ class Reader {
   // True when layoutChapter(index) needs no layout: done, or a cache file exists.
   bool chapterReady(size_t index) {
     const ChapterInfo& c = chapters_[index];
-    return c.laidOut || store_->exists(c.baseName.c_str()) || store_->exists((std::string(c.baseName.c_str()) + "b").c_str());
+    return c.laidOut || store_->exists(cacheName(index, false).c_str()) || store_->exists(cacheName(index, true).c_str());
   }
 
   // Calls `visit` for each page of the chapter, from the page cache.
@@ -223,6 +252,16 @@ class Reader {
 
  private:
   bool loadFonts(std::string* error);
+  // The book data and the stylesheet: loadBook reads them (the first time it
+  // also measures them), releaseBook frees them (Options::leanMemory).
+  bool loadBook(std::string* error);
+  void releaseBook();
+  bool bookLoaded_ = false;
+  size_t bookSize_ = 0;   // the measured size of the book block (0: not measured)
+  size_t sheetNeed_ = 0;  // the measured size of the stylesheet block
+  std::string language_;  // a copy: LayoutParams::language must outlive the book data
+  std::string cacheName(size_t index, bool second) const;
+  LayoutStats stats_;
 
 #if XO_ENGINE
   // XOReader: compressed chapters and images are extracted to the cache once
@@ -256,7 +295,9 @@ class Reader {
 
   Options options_;
   ArenaBudget budget_;
-  std::vector<uint8_t> bookBuf_, layoutBuf_, sheetBuf_, indexBuf_;
+  std::vector<uint8_t> layoutBuf_;
+  MemBlock bookBuf_, sheetBuf_, indexBuf_;
+  uint8_t indexSmall_[64];  // leanMemory: the lazy index reader keeps only a file name
   size_t sheetInBook_ = 0;  // bytes of the book block that hold the stylesheet
   Page openPage_{};
   size_t openMark_ = 0;
@@ -272,7 +313,9 @@ class Reader {
 #endif
   bool fits(size_t bytes) const { return allocCheck_ == nullptr || allocCheck_(bytes); }
   uint8_t* layoutScratch_ = nullptr;
+#if XO_ENGINE
   size_t xmlPoolSize_ = 0;
+#endif
   // Page index read from the file per lookup (no tables in the index block).
   bool lazyIndex() const { return layoutScratch_ != nullptr; }
   // Layout buffers in the work block: 26.5 KB on the X4 (4-byte pointers),
@@ -291,6 +334,7 @@ class Reader {
 #if XO_ENGINE
   // Images: each one decoded once into a 2-bit level file in the page cache.
   static void imageLevelsName(const freeink::book::PageImage& image, char* out, size_t cap);
+  bool imageLevelsReady(const freeink::book::PageImage& image);
   bool ensureImageLevels(const freeink::book::PageImage& image);
   void drawImageLevels(const freeink::book::PageImage& image, const freeink::book::FrameTarget& target);
 #endif  // layoutBuf_: layout and render

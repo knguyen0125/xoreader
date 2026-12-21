@@ -202,7 +202,7 @@ class CpFamily {
 
   struct PageSlot {
     uint32_t key;
-    uint32_t offset;  // in the page store
+    uint16_t offset;  // in the page store (at most 64 KB)
     uint16_t len;
   };
   static constexpr uint32_t kPageSlots = 512;
