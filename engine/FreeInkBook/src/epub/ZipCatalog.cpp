@@ -112,10 +112,12 @@ BookStatus ZipCatalog::locateCentralDirectory(BookSource& source, uint32_t* dirO
   const uint64_t maxBack = fileSize < kMaxCommentScan ? fileSize : kMaxCommentScan;
   uint64_t eocdPos = UINT64_MAX;
   uint64_t lowest = fileSize;  // lowest file offset scanned so far
-  uint8_t window[4096 + 3];
+  // 1 KB: a host firmware's task stack can be 8 KB (CrossPoint).
+  constexpr uint32_t kWindow = 1024;
+  uint8_t window[kWindow + 3];
   while (eocdPos == UINT64_MAX && (fileSize - lowest) < maxBack) {
     const uint64_t remain = maxBack - (fileSize - lowest);
-    const uint32_t chunk = remain < 4096 ? static_cast<uint32_t>(remain) : 4096;
+    const uint32_t chunk = remain < kWindow ? static_cast<uint32_t>(remain) : kWindow;
     const uint64_t off = lowest - chunk;
     const uint32_t overlap = (fileSize - lowest) < 3 ? static_cast<uint32_t>(fileSize - lowest) : 3;
     const uint32_t len = chunk + overlap;
