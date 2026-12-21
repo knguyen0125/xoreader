@@ -198,7 +198,11 @@ class ChapterLayoutSession {
   BookStatus begin(BookSource& bookSource, const ZipCatalog* zip, BookSource& chapterSource,
                    const ZipEntry& entry, const char* chapterHref, const LayoutParams& params,
                    Arena& scratch, PageSink& sink, Arena* parseScratch = nullptr,
-                   Arena* prescanScratch = nullptr);
+                   Arena* prescanScratch = nullptr, Arena* bufferScratch = nullptr);
+  // XOReader: `bufferScratch` (optional) holds the layout engine's fixed
+  // buffers (paragraph text, spans, runs, lines, page arena: about 29 KB in
+  // the small profile) in place of `scratch`. A host that lays out in a
+  // borrowed block passes its idle drawing block here.
 
   // Feeds the parse until at least `minNewPages` more pages were delivered to
   // the sink or the chapter ends (granularity is one input chunk, so it can

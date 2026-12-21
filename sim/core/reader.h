@@ -70,6 +70,7 @@ struct ChapterInfo {
   double layoutMs = 0;
   double extractMs = 0;  // XOReader: unzip of the chapter and its images to the cache
   size_t layoutHighWater = 0;  // bytes of the layout arena used at peak
+  size_t bufferHighWater = 0;  // XOReader: layout buffers in the work block (with layout scratch)
   std::string cacheName;       // the cache file with the best pages (one of baseName, baseName + "b")
   std::string baseName;
   // XOReader: stepwise layout. True when only the first `pages` pages exist

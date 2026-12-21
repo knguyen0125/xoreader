@@ -913,15 +913,18 @@ class LayoutEngine : public XmlHandler {
     }
   }
 
+  void setBufferArena(Arena* arena) { bufArena_ = arena; }
+
   bool init() {
-    parText_ = static_cast<char*>(scratch_.alloc(kParTextCap, 1));
-    breaks_ = static_cast<char*>(scratch_.alloc(kParTextCap, 1));
-    levels_ = static_cast<uint8_t*>(scratch_.alloc(kParTextCap, 1));
-    spans_ = scratch_.allocArray<Span>(kMaxSpans);
-    runs_ = scratch_.allocArray<PageTextRun>(kMaxRunsPerPage);
-    images_ = scratch_.allocArray<PageImage>(kMaxImagesPerPage);
-    links_ = scratch_.allocArray<PageLink>(kMaxLinksPerPage);
-    lines_ = scratch_.allocArray<LineRec>(kMaxLinesPerPar);
+    Arena& buf = bufArena_ != nullptr ? *bufArena_ : scratch_;
+    parText_ = static_cast<char*>(buf.alloc(kParTextCap, 1));
+    breaks_ = static_cast<char*>(buf.alloc(kParTextCap, 1));
+    levels_ = static_cast<uint8_t*>(buf.alloc(kParTextCap, 1));
+    spans_ = buf.allocArray<Span>(kMaxSpans);
+    runs_ = buf.allocArray<PageTextRun>(kMaxRunsPerPage);
+    images_ = buf.allocArray<PageImage>(kMaxImagesPerPage);
+    links_ = buf.allocArray<PageLink>(kMaxLinksPerPage);
+    lines_ = buf.allocArray<LineRec>(kMaxLinesPerPar);
     // Page-run text lives in its own sub-arena, NOT in `scratch_`: the XML
     // parse that drives this engine keeps its inflate window and parser
     // buffers live in `scratch_` for the whole chapter, and those are
@@ -943,7 +946,7 @@ class LayoutEngine : public XmlHandler {
         uaSheet_ = uaBuilder.finish();
       }
     }
-    void* pageBlock = scratch_.alloc(kPageArenaCap, alignof(max_align_t));
+    void* pageBlock = buf.alloc(kPageArenaCap, alignof(max_align_t));
     if (parText_ == nullptr || breaks_ == nullptr || levels_ == nullptr || spans_ == nullptr || runs_ == nullptr ||
         images_ == nullptr || links_ == nullptr || lines_ == nullptr || pageBlock == nullptr) {
       return false;
@@ -2351,6 +2354,7 @@ class LayoutEngine : public XmlHandler {
   const LayoutParams& params_;
   Arena& scratch_;
   Arena& parseArena_;  // inflate/XML state (== scratch_ unless the caller split)
+  Arena* bufArena_ = nullptr;  // XOReader: fixed buffers in place of scratch_ (optional)
   PageSink& sink_;
   char chapterDir_[512];
 
@@ -3154,7 +3158,7 @@ BookStatus ChapterLayoutSession::begin(BookSource& bookSource, const ZipCatalog*
                                        BookSource& chapterSource, const ZipEntry& entry,
                                        const char* chapterHref, const LayoutParams& params,
                                        Arena& scratch, PageSink& sink, Arena* parseScratch,
-                                       Arena* prescanScratch) {
+                                       Arena* prescanScratch, Arena* bufferScratch) {
   abort();
   if (params.font == nullptr || params.pageWidth <= 0 || params.pageHeight <= 0) {
     return BookStatus::Unsupported;
@@ -3221,6 +3225,7 @@ BookStatus ChapterLayoutSession::begin(BookSource& bookSource, const ZipCatalog*
   engine_ = engine;
   engine->setTableColumns(tableCols, tableCount);
   engine->setHasMarks(hasMarks, hasMarkCount, hasArgs, hasArgCount);
+  engine->setBufferArena(bufferScratch);
   const size_t afterEngineObject = scratch.mark();
   if (!engine->init()) {
     state_ = State::Failed;

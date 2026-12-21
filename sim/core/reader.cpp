@@ -538,7 +538,17 @@ const ChapterInfo& Reader::buildChapter(size_t index, uint32_t untilPages, const
   }
   const auto t0 = std::chrono::steady_clock::now();
   ChapterLayoutSession session;
+  // With layout scratch (CrossPoint's lent frame buffer), the idle work
+  // block holds the layout engine's fixed buffers: the scratch keeps room
+  // for a chapter <style> sheet and the parser.
+#if XO_ENGINE
+  if (layoutScratch_ != nullptr) renderArena_.reset();
+  BookStatus status =
+      session.begin(*src_, &book_.zip(), *src_, *entry, info.href.c_str(), params_, layoutArena_, writer, nullptr,
+                    nullptr, layoutScratch_ != nullptr ? &renderArena_ : nullptr);
+#else
   BookStatus status = session.begin(*src_, &book_.zip(), *src_, *entry, info.href.c_str(), params_, layoutArena_, writer);
+#endif
   bool stopped = false;
   while (status == BookStatus::Ok && !session.done()) {
     status = session.step(1);
@@ -565,7 +575,9 @@ const ChapterInfo& Reader::buildChapter(size_t index, uint32_t untilPages, const
   session.abort();
   info.layoutMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
   info.layoutHighWater = layoutArena_.highWater();
+  info.bufferHighWater = layoutScratch_ != nullptr ? renderArena_.highWater() : 0;
   layoutArena_.reset();
+  if (layoutScratch_ != nullptr) renderArena_.reset();
   if (saved) {
     if (info.laidOut && info.cacheName != target) store_->remove(info.cacheName.c_str());
     info.cacheName = target;
