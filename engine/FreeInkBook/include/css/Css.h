@@ -91,8 +91,10 @@ struct CssDecl {
 };
 
 // Not (XOReader): the next compound is a :not() argument; the same element
-// must not match it.
-enum class CssCombinator : uint8_t { None = 0, Descendant, Child, Adjacent, Sibling, Not };
+// must not match it. HasDesc, HasChild (XOReader): the next compound is a
+// :has() argument; a pre-pass over the chapter marks the elements with such
+// a descendant or child (CssElement::hasMask, CssContext::hasArgs).
+enum class CssCombinator : uint8_t { None = 0, Descendant, Child, Adjacent, Sibling, Not, HasDesc, HasChild };
 // Prefix, Suffix, Substring (XOReader): ^= $= *=; CssCompound::pad holds the
 // value length, and the element side keeps the first 16 characters of its
 // values (CssElement::Attr::head), so values up to 16 characters match.
@@ -156,6 +158,7 @@ struct CssElement {
   } attrs[kMaxAttrs] = {};
   char classHead[16] = {};        // XOReader: the class attribute's first 16 characters
   uint8_t classLen = 0;
+  uint32_t hasMask = 0;           // XOReader: bit k: the element has what CssContext::hasArgs[k] needs
 };
 
 // The open elements and their previous siblings.
@@ -167,7 +170,18 @@ struct CssContext {
   // of path[d] (k = 0 is the nearest); siblingCount[d] of them are valid.
   const CssElement* siblings = nullptr;
   const uint8_t* siblingCount = nullptr;
+  // XOReader: the :has() arguments (compounds in the stylesheets); bit k of
+  // CssElement::hasMask stands for hasArgs[k].
+  const CssCompound* const* hasArgs = nullptr;
+  uint8_t hasCount = 0;
 };
+
+// XOReader: collects the :has() arguments of `sheets` (at most `cap`):
+// out[k] is the argument compound, child[k] whether it is :has(> ...).
+uint8_t cssCollectHasArgs(const CssStylesheet* const* sheets, uint8_t sheetCount, const CssCompound** out,
+                          bool* child, uint8_t cap);
+// XOReader: one compound against one element, with no context.
+bool cssCompoundMatches(const CssCompound& c, const CssElement& e);
 
 // Accumulates rules from one or more CSS texts into one stylesheet.
 class CssStylesheetBuilder {

@@ -9,6 +9,8 @@
 // attributes. Memory remains O(paragraph + page).
 
 #include "layout/ChapterLayout.h"
+
+#include <algorithm>
 #include "text/MissingGlyph.h"
 
 #include <new>
@@ -638,6 +640,100 @@ struct TableInfo {
   uint16_t estLines;  // estimated text lines of all rows (each row: its tallest cell)
 };
 
+// XOReader: the CSS view of an element (tag, id, classes, attributes); the
+// layout and the :has() pre-pass build it the same way.
+void fillCssElement(CssElement& e, const char* local, const char** atts) {
+  e = CssElement{};
+  e.tag = cssHashLower(local, static_cast<uint32_t>(strlen(local)));
+    for (int i = 0; atts != nullptr && atts[i] != nullptr && atts[i + 1] != nullptr; i += 2) {
+    const char* name = atts[i];
+    for (const char* q = atts[i]; *q != '\0'; ++q) {
+      if (*q == ':' || *q == '|' || *q == ' ') name = q + 1;  // local name (expat: "ns name")
+    }
+    const char* value = atts[i + 1];
+    if (strcmp(name, "class") == 0) {
+      const size_t rawLen = strlen(value);
+      memcpy(e.classHead, value, rawLen < 16 ? rawLen : 16);
+      e.classLen = static_cast<uint8_t>(rawLen > 255 ? 255 : rawLen);
+      const char* v = value;
+      while (*v != '\0' && e.classCount < CssElement::kMaxClasses) {
+        while (*v == ' ' || *v == '\t' || *v == '\n') ++v;
+        const char* s = v;
+        while (*v != '\0' && *v != ' ' && *v != '\t' && *v != '\n') ++v;
+        if (v > s) e.classes[e.classCount++] = cssHash(s, static_cast<uint32_t>(v - s));
+      }
+    } else if (strcmp(name, "id") == 0) {
+      e.id = cssHash(value, static_cast<uint32_t>(strlen(value)));
+    } else if (e.attrCount < CssElement::kMaxAttrs && strcmp(name, "style") != 0 &&
+               strcmp(name, "href") != 0 && strcmp(name, "src") != 0 && strcmp(name, "alt") != 0 &&
+               strcmp(name, "title") != 0) {
+      CssElement::Attr& a = e.attrs[e.attrCount++];
+      a.name = cssHashLower(name, static_cast<uint32_t>(strlen(name)));
+      a.value = cssHash(value, static_cast<uint32_t>(strlen(value)));
+      const size_t rawLen = strlen(value);
+      memcpy(a.head, value, rawLen < 16 ? rawLen : 16);
+      a.len = static_cast<uint8_t>(rawLen > 255 ? 255 : rawLen);
+      const char* dash = strchr(value, '-');
+      a.dashPrefix = dash != nullptr ? cssHash(value, static_cast<uint32_t>(dash - value)) : 0;
+      const char* v = value;
+      for (uint8_t k = 0; k < CssElement::kMaxTokens && *v != '\0'; ++k) {
+        while (*v == ' ') ++v;
+        const char* s = v;
+        while (*v != '\0' && *v != ' ') ++v;
+        a.tokens[k] = v > s ? cssHash(s, static_cast<uint32_t>(v - s)) : 0;
+      }
+    }
+  }
+}
+
+// XOReader: the :has() pre-pass. It counts every element in document order
+// (as the layout does) and marks each element that has a descendant (or a
+// child) matching a :has() argument. The layout then looks the marks up by
+// element number.
+struct HasMark {
+  uint32_t ordinal;
+  uint32_t mask;
+};
+class HasCollector : public XmlHandler {
+ public:
+  HasCollector(const CssCompound* const* args, const bool* child, uint8_t count, HasMark* out, uint16_t cap)
+      : args_(args), child_(child), count_(count), out_(out), cap_(cap) {}
+  void onStartElement(const char* name, const char** atts) override {
+    ++ordinal_;
+    CssElement e;
+    fillCssElement(e, localName(name), atts);
+    for (uint8_t k = 0; k < count_; ++k) {
+      if (!cssCompoundMatches(*args_[k], e)) continue;
+      if (child_[k]) {
+        if (depth_ > 0) stack_[depth_ - 1].mask |= 1u << k;
+      } else {
+        for (uint8_t d = 0; d < depth_; ++d) stack_[d].mask |= 1u << k;
+      }
+    }
+    if (depth_ < kDepth) stack_[depth_] = {ordinal_, 0};
+    ++depth_;
+  }
+  void onEndElement(const char*) override {
+    if (depth_ == 0) return;
+    --depth_;
+    if (depth_ < kDepth && stack_[depth_].mask != 0 && n_ < cap_) out_[n_++] = stack_[depth_];
+  }
+  void onText(const char*, int) override {}
+  uint16_t count() const { return n_; }
+
+ private:
+  static constexpr uint8_t kDepth = 48;
+  const CssCompound* const* args_;
+  const bool* child_;
+  uint8_t count_;
+  HasMark* out_;
+  uint16_t cap_;
+  uint16_t n_ = 0;
+  uint32_t ordinal_ = 0;
+  uint8_t depth_ = 0;
+  HasMark stack_[kDepth];
+};
+
 class TableCollector : public XmlHandler {
  public:
   TableCollector(TableInfo* tables, uint16_t cap, BookFont* font, uint16_t sizePx, int32_t textWidth)
@@ -878,6 +974,7 @@ class LayoutEngine : public XmlHandler {
   // --- XmlHandler ----------------------------------------------------------
 
   void onStartElement(const char* name, const char** atts) override {
+    ++elemOrdinal_;  // XOReader: every element counts, as in the :has() pre-pass
     if (failed_ || stopParse) return;
     const char* local = localName(name);
     if (isSuppressedElement(local)) {
@@ -2379,6 +2476,28 @@ class LayoutEngine : public XmlHandler {
     tableCols_ = cols;
     tableColsCount_ = count;
   }
+  // XOReader: the :has() pre-pass results (sorted by element number).
+  void setHasMarks(const HasMark* marks, uint16_t count, const CssCompound* const* args, uint8_t argCount) {
+    hasMarks_ = marks;
+    hasMarkCount_ = count;
+    hasArgs_ = args;
+    hasArgCount_ = argCount;
+  }
+  uint32_t hasMaskFor(uint32_t ordinal) const {
+    uint32_t lo = 0, hi = hasMarkCount_;
+    while (lo < hi) {
+      const uint32_t mid = (lo + hi) / 2;
+      if (hasMarks_[mid].ordinal < ordinal) lo = mid + 1;
+      else if (hasMarks_[mid].ordinal > ordinal) hi = mid;
+      else return hasMarks_[mid].mask;
+    }
+    return 0;
+  }
+  const HasMark* hasMarks_ = nullptr;
+  uint16_t hasMarkCount_ = 0;
+  const CssCompound* const* hasArgs_ = nullptr;
+  uint8_t hasArgCount_ = 0;
+  uint32_t elemOrdinal_ = 0;  // element number in document order (as the :has() pre-pass counts)
 
  private:
   TableState* activeTable() {
@@ -2806,48 +2925,9 @@ class LayoutEngine : public XmlHandler {
     }
     const uint8_t d = cssDepth_;
     CssElement& e = cssPath_[d];
-    e = CssElement{};
-    e.tag = cssHashLower(local, static_cast<uint32_t>(strlen(local)));
+    fillCssElement(e, local, atts);
     e.firstChild = cssChildCount_[d] == 0 ? 1 : 0;
-    for (int i = 0; atts != nullptr && atts[i] != nullptr && atts[i + 1] != nullptr; i += 2) {
-      const char* name = atts[i];
-      for (const char* q = atts[i]; *q != '\0'; ++q) {
-        if (*q == ':' || *q == '|' || *q == ' ') name = q + 1;  // local name (expat: "ns name")
-      }
-      const char* value = atts[i + 1];
-      if (strcmp(name, "class") == 0) {
-        const size_t rawLen = strlen(value);
-        memcpy(e.classHead, value, rawLen < 16 ? rawLen : 16);
-        e.classLen = static_cast<uint8_t>(rawLen > 255 ? 255 : rawLen);
-        const char* v = value;
-        while (*v != '\0' && e.classCount < CssElement::kMaxClasses) {
-          while (*v == ' ' || *v == '\t' || *v == '\n') ++v;
-          const char* s = v;
-          while (*v != '\0' && *v != ' ' && *v != '\t' && *v != '\n') ++v;
-          if (v > s) e.classes[e.classCount++] = cssHash(s, static_cast<uint32_t>(v - s));
-        }
-      } else if (strcmp(name, "id") == 0) {
-        e.id = cssHash(value, static_cast<uint32_t>(strlen(value)));
-      } else if (e.attrCount < CssElement::kMaxAttrs && strcmp(name, "style") != 0 &&
-                 strcmp(name, "href") != 0 && strcmp(name, "src") != 0 && strcmp(name, "alt") != 0 &&
-                 strcmp(name, "title") != 0) {
-        CssElement::Attr& a = e.attrs[e.attrCount++];
-        a.name = cssHashLower(name, static_cast<uint32_t>(strlen(name)));
-        a.value = cssHash(value, static_cast<uint32_t>(strlen(value)));
-        const size_t rawLen = strlen(value);
-        memcpy(a.head, value, rawLen < 16 ? rawLen : 16);
-        a.len = static_cast<uint8_t>(rawLen > 255 ? 255 : rawLen);
-        const char* dash = strchr(value, '-');
-        a.dashPrefix = dash != nullptr ? cssHash(value, static_cast<uint32_t>(dash - value)) : 0;
-        const char* v = value;
-        for (uint8_t k = 0; k < CssElement::kMaxTokens && *v != '\0'; ++k) {
-          while (*v == ' ') ++v;
-          const char* s = v;
-          while (*v != '\0' && *v != ' ') ++v;
-          a.tokens[k] = v > s ? cssHash(s, static_cast<uint32_t>(v - s)) : 0;
-        }
-      }
-    }
+    e.hasMask = hasMaskFor(elemOrdinal_);  // XOReader: from the :has() pre-pass
     cssSibCount_[d + 1] = 0;
     cssChildCount_[d + 1] = 0;
     cssDepth_ = static_cast<uint8_t>(d + 1);
@@ -2878,6 +2958,8 @@ class LayoutEngine : public XmlHandler {
     ctx.depth = cssDepth_;
     ctx.siblings = cssSibs_;
     ctx.siblingCount = cssSibCount_;
+    ctx.hasArgs = hasArgs_;
+    ctx.hasCount = hasArgCount_;
     const CssStylesheet* sheets[4] = {&uaSheet_, params_.userStylesheet, params_.stylesheet,
                                       chapterSheet_.ruleCount > 0 ? &chapterSheet_ : nullptr};
     return cascadeFor(sheets, 4, ctx, inlineDecl);
@@ -3014,6 +3096,33 @@ BookStatus ChapterLayoutSession::begin(BookSource& bookSource, const ZipCatalog*
     }
   }
 
+  // XOReader: the :has() pre-pass, only when a stylesheet uses :has().
+  const CssCompound** hasArgs = nullptr;
+  uint8_t hasArgCount = 0;
+  HasMark* hasMarks = nullptr;
+  uint16_t hasMarkCount = 0;
+  {
+    const CssStylesheet* compiled = compiledBuiltInSheet();
+    const CssStylesheet* sheets[3] = {compiled, params.userStylesheet, params.stylesheet};
+    const CssCompound* found[32];
+    bool child[32];
+    const uint8_t n = cssCollectHasArgs(sheets, 3, found, child, 32);
+    if (n > 0) {
+      constexpr uint16_t kMaxHasMarks = 256;
+      hasArgs = scratch.allocArray<const CssCompound*>(n);
+      hasMarks = scratch.allocArray<HasMark>(kMaxHasMarks);
+      if (hasArgs != nullptr && hasMarks != nullptr) {
+        for (uint8_t k = 0; k < n; ++k) hasArgs[k] = found[k];
+        HasCollector collector(hasArgs, child, n, hasMarks, kMaxHasMarks);
+        XmlSax::parseEntry(chapterSource, entry, prescanArena, collector, /*filterHtmlEntities=*/true);
+        hasMarkCount = collector.count();
+        std::sort(hasMarks, hasMarks + hasMarkCount,
+                  [](const HasMark& x, const HasMark& y) { return x.ordinal < y.ordinal; });
+        hasArgCount = n;
+      }
+    }
+  }
+
   auto* counting =
       static_cast<CountingSink*>(scratch.alloc(sizeof(CountingSink), alignof(CountingSink)));
   auto* engine =
@@ -3025,6 +3134,7 @@ BookStatus ChapterLayoutSession::begin(BookSource& bookSource, const ZipCatalog*
   countingSink_ = counting;
   engine_ = engine;
   engine->setTableColumns(tableCols, tableCount);
+  engine->setHasMarks(hasMarks, hasMarkCount, hasArgs, hasArgCount);
   const size_t afterEngineObject = scratch.mark();
   if (!engine->init()) {
     state_ = State::Failed;

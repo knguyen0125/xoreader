@@ -417,8 +417,10 @@ bool isNameChar(char c) {
 
 // Parses one compound selector at `p`. Returns false if it uses a feature
 // that is not supported. `specificity` accumulates.
+// `argKind` (XOReader): 0 none, else the CssCombinator that joins the
+// compound to its :not() or :has() argument in `argOut`.
 bool parseCompound(const char*& p, const char* end, CssCompound* c, uint32_t* specificity,
-                   CssCompound* notOut = nullptr, bool* hasNot = nullptr) {
+                   CssCompound* argOut = nullptr, uint8_t* argKind = nullptr) {
   memset(c, 0, sizeof(*c));
   bool any = false;
   uint8_t classCount = 0;
@@ -518,16 +520,25 @@ bool parseCompound(const char*& p, const char* end, CssCompound* c, uint32_t* sp
       if (static_cast<uint32_t>(p - s) == 11 && strncmp(s, "first-child", 11) == 0) {
         c->firstChild = 1;
         *specificity += 1u << 8;
-      } else if (static_cast<uint32_t>(p - s) == 3 && strncmp(s, "not", 3) == 0 && p < end && *p == '(' &&
-                 notOut != nullptr && !*hasNot) {
-        // XOReader: :not(one simple compound); its specificity counts.
+      } else if (static_cast<uint32_t>(p - s) == 3 && (strncmp(s, "not", 3) == 0 || strncmp(s, "has", 3) == 0) &&
+                 p < end && *p == '(' && argOut != nullptr && *argKind == 0) {
+        // XOReader: :not(one simple compound), :has(compound) or
+        // :has(> compound); the argument's specificity counts.
+        const bool isNot = s[0] == 'n';
         ++p;
         while (p < end && isSpace(*p)) ++p;
-        if (!parseCompound(p, end, notOut, specificity)) return false;
+        bool child = false;
+        if (!isNot && p < end && *p == '>') {
+          child = true;
+          ++p;
+          while (p < end && isSpace(*p)) ++p;
+        }
+        if (!parseCompound(p, end, argOut, specificity)) return false;
         while (p < end && isSpace(*p)) ++p;
         if (p >= end || *p != ')') return false;
         ++p;
-        *hasNot = true;
+        *argKind = static_cast<uint8_t>(isNot ? CssCombinator::Not
+                                              : (child ? CssCombinator::HasChild : CssCombinator::HasDesc));
       } else {
         return false;
       }
@@ -631,6 +642,16 @@ bool matchAfter(const CssCompound* comps, uint8_t count, uint8_t ci, const CssCo
     case CssCombinator::Not:  // XOReader: the same element must not match the :not() argument
       return !compoundMatches(comps[next], elementAt(ctx, depth, sib)) &&
              matchAfter(comps, count, next, ctx, depth, sib);
+    case CssCombinator::HasDesc:
+    case CssCombinator::HasChild: {  // XOReader: the pre-pass marked the element
+      const CssElement& e = elementAt(ctx, depth, sib);
+      for (uint8_t k = 0; k < ctx.hasCount && k < 32; ++k) {
+        if (ctx.hasArgs[k] == &comps[next]) {
+          return (e.hasMask >> k & 1u) != 0 && matchAfter(comps, count, next, ctx, depth, sib);
+        }
+      }
+      return false;
+    }
     case CssCombinator::Child:
       return depth > 0 && matchFrom(comps, count, next, ctx, static_cast<uint8_t>(depth - 1), -1);
     case CssCombinator::Descendant:
@@ -658,6 +679,30 @@ bool matchAfter(const CssCompound* comps, uint8_t count, uint8_t ci, const CssCo
 }  // namespace
 
 uint32_t cssHashLower(const char* s, uint32_t len) { return hashLower(s, len); }
+
+bool cssCompoundMatches(const CssCompound& c, const CssElement& e) { return compoundMatches(c, e); }
+
+uint8_t cssCollectHasArgs(const CssStylesheet* const* sheets, uint8_t sheetCount, const CssCompound** out,
+                          bool* child, uint8_t cap) {
+  uint8_t n = 0;
+  for (uint8_t s = 0; s < sheetCount; ++s) {
+    const CssStylesheet* sheet = sheets[s];
+    if (sheet == nullptr) continue;
+    for (uint16_t r = 0; r < sheet->ruleCount; ++r) {
+      const CssRule& rule = sheet->rules[r];
+      for (uint8_t i = 0; i + 1 < rule.compoundCount; ++i) {
+        const CssCompound& c = sheet->compounds[rule.firstCompound + i];
+        if (c.combinator != CssCombinator::HasDesc && c.combinator != CssCombinator::HasChild) continue;
+        if (n < cap) {
+          out[n] = &sheet->compounds[rule.firstCompound + i + 1];
+          child[n] = c.combinator == CssCombinator::HasChild;
+          ++n;
+        }
+      }
+    }
+  }
+  return n;
+}
 
 uint32_t cssHash(const char* s, uint32_t len) {
   uint32_t hash = 2166136261u;
@@ -839,20 +884,20 @@ void CssStylesheetBuilder::addText(const char* css, uint32_t len) {
           }
           pending = CssCombinator::Descendant;
         }
-        CssCompound notArg;
-        bool hasNot = false;
+        CssCompound arg;
+        uint8_t argKind = 0;
         CssCompound owner;
-        if (count >= 7 || !parseCompound(p, end, &owner, &specificity, &notArg, &hasNot)) {
+        if (count >= 7 || !parseCompound(p, end, &owner, &specificity, &arg, &argKind)) {
           ok = false;
           break;
         }
-        if (hasNot) {
-          // XOReader: stored right to left, the :not() argument comes right
-          // after its owner, joined by CssCombinator::Not.
-          parsed[count] = notArg;
+        if (argKind != 0) {
+          // XOReader: stored right to left, the :not() or :has() argument
+          // comes right after its owner, joined by that combinator.
+          parsed[count] = arg;
           leftOf[count] = pending;
           ++count;
-          pending = CssCombinator::Not;
+          pending = static_cast<CssCombinator>(argKind);
         }
         parsed[count] = owner;
         leftOf[count] = pending;
