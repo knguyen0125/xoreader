@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Drive a CrossPoint-based firmware on the X4 over USB serial.
+
+Records the serial log, sends commands that are appended to a command file,
+and saves CMD:SCREENSHOT frames as PNG files (portrait, 480 x 800).
+
+Usage (PlatformIO Python, which has pyserial):
+  x4-drive.py --log out/x4-backup/drive.log --cmds out/x4-backup/drive.cmds \
+              --shots out/x4-backup/shots [--flash firmware.bin] [--minutes 40]
+
+Append lines to the command file while it runs, for example:
+  echo "CMD:KEY NEXT" >> out/x4-backup/drive.cmds
+  echo "CMD:SCREENSHOT" >> out/x4-backup/drive.cmds
+A line "SLEEP 2.5" waits 2.5 s before the next command.
+"""
+import argparse, glob, os, struct, subprocess, sys, time, zlib
+
+
+def write_png(path, width, height, rows):
+    def chunk(tag, data):
+        c = struct.pack(">I", len(data)) + tag + data
+        return c + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    raw = b"".join(b"\x00" + bytes(r) for r in rows)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0))
+    png += chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
+    open(path, "wb").write(png)
+
+
+def save_shot(buf, path):
+    # Panel frame: 800 x 480, 100 bytes a row, MSB first, 1 = white.
+    w, h = 800, 480
+    px = [[255 if buf[y * 100 + x // 8] & (0x80 >> (x % 8)) else 0 for x in range(w)] for y in range(h)]
+    # Portrait (as the reader shows it): rotate 90 degrees.
+    rows = [[px[h - 1 - y][x] for y in range(h)] for x in range(w)]
+    write_png(path, h, w, rows)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--log", required=True)
+    ap.add_argument("--cmds", required=True)
+    ap.add_argument("--shots", required=True)
+    ap.add_argument("--flash")
+    ap.add_argument("--minutes", type=float, default=40)
+    a = ap.parse_args()
+    import serial
+    os.makedirs(a.shots, exist_ok=True)
+    open(a.cmds, "a").close()
+    cmd_pos = os.path.getsize(a.cmds)
+    log = open(a.log, "ab")
+    if a.flash:
+        esptool = os.path.expanduser("~/.platformio/packages/tool-esptoolpy/esptool.py")
+        port = glob.glob("/dev/cu.usbmodem*")[0]
+        r = subprocess.run([sys.executable, esptool, "--chip", "esp32c3", "--port", port, "--no-stub",
+                            "write_flash", "0x10000", a.flash], capture_output=True, text=True)
+        ok = r.returncode == 0 and "verified" in r.stdout
+        log.write(b"[HOST] flash " + (b"ok" if ok else b"FAILED") + b"\n")
+        if not ok:
+            log.write((r.stdout[-800:] + r.stderr[-800:]).encode())
+        log.flush()
+    end = time.time() + a.minutes * 60
+    s = None
+    pending = b""
+    shot_n = len(glob.glob(os.path.join(a.shots, "*.png")))
+    wait_until = 0.0
+    while time.time() < end:
+        if s is None:
+            ps = glob.glob("/dev/cu.usbmodem*")
+            if not ps:
+                time.sleep(0.1)
+                continue
+            try:
+                s = serial.Serial(ps[0], 115200, timeout=0.2)
+            except Exception:
+                time.sleep(0.2)
+                continue
+        # Commands
+        if time.time() >= wait_until and os.path.getsize(a.cmds) > cmd_pos:
+            with open(a.cmds, "rb") as f:
+                f.seek(cmd_pos)
+                line = f.readline()
+            if line.endswith(b"\n"):
+                cmd_pos += len(line)
+                line = line.strip()
+                if line.startswith(b"SLEEP "):
+                    wait_until = time.time() + float(line[6:])
+                elif line:
+                    log.write(b"[HOST] send " + line + b"\n")
+                    log.flush()
+                    try:
+                        s.write(line + b"\n")
+                    except Exception:
+                        s = None
+                        continue
+        try:
+            b = s.read(4096)
+        except Exception:
+            s = None
+            continue
+        if not b:
+            continue
+        pending += b
+        # Screenshots: SCREENSHOT_START:<n>\n <n bytes> SCREENSHOT_END
+        while True:
+            i = pending.find(b"SCREENSHOT_START:")
+            if i < 0:
+                keep = max(0, len(pending) - 32)
+                log.write(pending[:keep])
+                pending = pending[keep:]
+                break
+            log.write(pending[:i])
+            nl = pending.find(b"\n", i)
+            if nl < 0:
+                pending = pending[i:]
+                break
+            n = int(pending[i + 17:nl])
+            if len(pending) < nl + 1 + n:
+                pending = pending[i:]
+                deadline = time.time() + 10
+                while len(pending) < (nl - i) + 1 + n and time.time() < deadline:
+                    pending += s.read(65536)
+                nl = pending.find(b"\n")
+                i = 0
+                if len(pending) < nl + 1 + n:
+                    log.write(b"[HOST] screenshot incomplete\n")
+                    pending = pending[nl + 1:]
+                    break
+            data = pending[nl + 1:nl + 1 + n]
+            pending = pending[nl + 1 + n:]
+            shot_n += 1
+            path = os.path.join(a.shots, "shot%03d.png" % shot_n)
+            save_shot(data, path)
+            log.write(("[HOST] screenshot %s\n" % path).encode())
+        log.flush()
+    log.write(pending)
+    log.close()
+
+
+if __name__ == "__main__":
+    main()

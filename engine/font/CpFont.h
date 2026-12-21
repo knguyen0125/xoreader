@@ -113,7 +113,7 @@ class CpFamily {
   // keeps about 149 KB free when a book opens; the spike 200 KB) trades
   // some file reads for about 16 KB.
 #ifdef XO_SMALL_FONT_CACHE
-  static constexpr uint32_t kGlyphCacheSlots = 384;
+  static constexpr uint32_t kGlyphCacheSlots = 256;
 #else
   static constexpr uint32_t kGlyphCacheSlots = 768;
 #endif
@@ -127,7 +127,7 @@ class CpFamily {
 
   // Kerning cache: two-way set-associative; key = file, style, class pair.
 #ifdef XO_SMALL_FONT_CACHE
-  static constexpr uint32_t kKernCacheSlots = 256;
+  static constexpr uint32_t kKernCacheSlots = 128;
 #else
   static constexpr uint32_t kKernCacheSlots = 512;
 #endif
@@ -139,7 +139,11 @@ class CpFamily {
   std::vector<KernSlot> kernCache_;
   // Kerning classes of codepoints outside the dense range (quotes, dashes,
   // small caps): two-way; key = file, style, side, codepoint.
+#ifdef XO_SMALL_FONT_CACHE
+  static constexpr uint32_t kClassCacheSlots = 128;
+#else
   static constexpr uint32_t kClassCacheSlots = 256;
+#endif
   struct ClassSlot {
     uint32_t key;
     uint32_t cp;
@@ -150,7 +154,7 @@ class CpFamily {
 
   // Bitmap cache: a ring of packed 2-bit bitmaps with a direct-mapped index.
 #ifdef XO_SMALL_FONT_CACHE
-  static constexpr uint32_t kBitmapBytes = 3 * 1024;
+  static constexpr uint32_t kBitmapBytes = 2 * 1024;
 #else
   static constexpr uint32_t kBitmapBytes = 6 * 1024;
 #endif
