@@ -106,6 +106,9 @@ class HalFile : public Print {
   bool seek64(uint64_t pos);
   bool seekCur(int64_t offset);
   bool seekSet(size_t offset);
+  // True when the file is stored in one piece. SdFat then marks it, and a
+  // seek is a computation instead of a walk along the cluster chain.
+  bool markContiguous();
   bool truncate(uint64_t length);
   int available() const;
   size_t position() const;

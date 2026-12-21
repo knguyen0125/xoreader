@@ -35,7 +35,11 @@ uint32_t fnv1a(const std::string& s) {
 
 class SdBookSource : public BookSource {
  public:
-  bool open(const std::string& path) { return Storage.openFileForRead("XO", path, file_); }
+  bool open(const std::string& path) {
+    if (!Storage.openFileForRead("XO", path, file_)) return false;
+    file_.markContiguous();  // fast seeks when stored in one piece
+    return true;
+  }
   int32_t readAt(uint64_t offset, void* dst, uint32_t len) override {
     if (!file_.seekSet(static_cast<size_t>(offset))) return -1;
     return file_.read(dst, len);
@@ -48,7 +52,12 @@ class SdBookSource : public BookSource {
 
 class SdFontFile : public xo::FontFileSource {
  public:
-  explicit SdFontFile(HalFile file) : file_(std::move(file)) {}
+  explicit SdFontFile(HalFile file) : file_(std::move(file)) {
+    // Fast seeks when stored in one piece (XOReader pitfall 20: the 34 MB
+    // CJK font files make every read walk the cluster chain otherwise).
+    contiguous_ = file_.markContiguous();
+  }
+  bool contiguous() const { return contiguous_; }
   int32_t readAt(uint32_t offset, void* dst, uint32_t len) override {
     if (!file_.seekSet(offset)) return -1;
     return file_.read(dst, len);
@@ -57,6 +66,7 @@ class SdFontFile : public xo::FontFileSource {
 
  private:
   HalFile file_;
+  bool contiguous_ = false;
 };
 
 // Page cache files of one book in one folder; one file is written at a time.
@@ -202,7 +212,9 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
       f.getName(name, sizeof(name));
       const size_t n = strlen(name);
       if (n < 8 || strcmp(name + n - 7, ".cpfont") != 0) continue;
-      if (fonts_->addFile(name, std::unique_ptr<xo::FontFileSource>(new SdFontFile(std::move(f))))) ++count;
+      auto* source = new SdFontFile(std::move(f));
+      if (!source->contiguous()) LOG_ERR("XO", "[FONT] %s is fragmented: reads are slow", name);
+      if (fonts_->addFile(name, std::unique_ptr<xo::FontFileSource>(source))) ++count;
     }
   }
   std::string error;
