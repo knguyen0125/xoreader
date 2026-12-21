@@ -1847,8 +1847,14 @@ class LayoutEngine : public XmlHandler {
       if (idx < lineCount_ && !stopParse) emitPage();
     }
 
-    advanceY(static_cast<int16_t>(static_cast<int32_t>(sizePx) * para_.spaceAfterPct *
-                                  params_.paragraphSpacingPct / 10000));
+    // XOReader: the bottom margin is carried, so it collapses with the next
+    // block's top margin (the larger wins, as in CSS) and is dropped at a
+    // page break. It was added at once, so margins added up (SE copyright
+    // page: 2 em between paragraphs instead of 1 em).
+    {
+      const int32_t after = static_cast<int32_t>(sizePx) * para_.spaceAfterPct * params_.paragraphSpacingPct / 10000;
+      if (after > carryBeforePx_) carryBeforePx_ = after;
+    }
     parCharBase_ += countChars(parText_, parLen_);
     parLen_ = 0;
     spanCount_ = 0;
