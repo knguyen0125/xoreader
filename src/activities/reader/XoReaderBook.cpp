@@ -238,7 +238,7 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
   budget.layout = 0;
   budget.render = 40 * 1024;
   budget.sheet = 32 * 1024;  // a cap: the sheet goes into the book block when it fits
-  budget.index = 4 * 1024;
+  budget.index = 8 * 1024;  // the page index of one chapter being laid out: 768 pages
   budget.glyph = 0;
   reader_->setBudget(budget);
   // Each large block must fit in one free heap piece (+1 KB), or the open
@@ -347,14 +347,19 @@ uint32_t XoReaderBook::layoutChapter(size_t index, GfxRenderer& renderer) {
 }
 
 bool XoReaderBook::drawPage(GfxRenderer& renderer, size_t index, uint32_t page) {
-  uint8_t* fb = renderer.getFrameBuffer();
-  if (fb == nullptr) return false;
-  // The X4 panel frame: 800 x 480, 1 bit per pixel; the page is portrait.
-  FrameTarget target{fb, 800, 480, 100, FrameFormat::X4Sharp, FrameRotation::Portrait};
+  if (renderer.getFrameBuffer() == nullptr) return false;
   const uint32_t t0 = millis();
   const IoStats io0 = gIo;
   const xo::CpFamily::Stats fs0 = fonts_->stats();
-  if (!reader_->beginPage(index, page)) return false;
+  // The page open decodes new images (once, to a file) in the lent frame
+  // buffer; then the buffer is cleared for the page.
+  bool opened = false;
+  withFrameBufferScratch(renderer, *reader_, [&] { opened = reader_->beginPage(index, page); });
+  if (!opened) return false;
+  renderer.clearScreen();
+  uint8_t* fb = renderer.getFrameBuffer();
+  // The X4 panel frame: 800 x 480, 1 bit per pixel; the page is portrait.
+  FrameTarget target{fb, 800, 480, 100, FrameFormat::X4Sharp, FrameRotation::Portrait};
   const auto status = reader_->drawOpenPage(target);
   const size_t storeUsed = fonts_->pageStoreUsed(), storeCap = fonts_->pageStoreCap();
   reader_->endPage();
