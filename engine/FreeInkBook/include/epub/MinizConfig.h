@@ -26,6 +26,26 @@
 #define mz_crc32 freeink_mz_crc32
 #define mz_adler32 freeink_mz_adler32
 #define mz_free freeink_mz_free
+// XOReader: every other public miniz symbol too, so the engine links next
+// to a host firmware's own miniz (CrossPoint renames its copy crosspoint_).
+#define mz_version freeink_mz_version
+#define mz_inflateInit2 freeink_mz_inflateInit2
+#define mz_inflateInit freeink_mz_inflateInit
+#define mz_inflateReset freeink_mz_inflateReset
+#define mz_inflateEnd freeink_mz_inflateEnd
+#define mz_inflate freeink_mz_inflate
+#define mz_error freeink_mz_error
+#define mz_uncompress2 freeink_mz_uncompress2
+#define mz_uncompress freeink_mz_uncompress
+#define tinfl_decompressor_alloc freeink_tinfl_decompressor_alloc
+#define tinfl_decompressor_free freeink_tinfl_decompressor_free
+#define miniz_def_alloc_func freeink_miniz_def_alloc_func
+#define miniz_def_free_func freeink_miniz_def_free_func
+#define miniz_def_realloc_func freeink_miniz_def_realloc_func
+#define mz_compressBound freeink_mz_compressBound
+#define mz_deflateBound freeink_mz_deflateBound
+#define mz_compress freeink_mz_compress
+#define mz_compress2 freeink_mz_compress2
 
 // Include the vendored miniz by relative path: ESP-IDF ships a ROM miniz.h
 // with the SAME include guard but a different (TINFL_LESS_MEMORY) struct
