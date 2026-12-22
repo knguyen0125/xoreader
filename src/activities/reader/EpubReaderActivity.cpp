@@ -3868,7 +3868,10 @@ bool EpubReaderActivity::openChapterXo(XoReaderBook& book) {
       want.id = pendingAnchor;
     }
     const uint32_t loans = renderer.frameBufferLoanCount();
-    if (!book.openChapter(renderer, spine, want, kXoBoxAfterMs)) {
+    // Behind a box, past the pages that exist or deep in a chapter: finish
+    // the chapter. A few more pages would bring the box back soon.
+    if (!opening || !book.openChapter(renderer, spine, want, kXoBoxAfterMs)) {
+      if (!opening || want.page > 40) want.all = true;
       if (xoDrawnSerial == book.serial()) {
         redrawPageXo(book, false);  // the page on the screen stays behind the box
       } else {
