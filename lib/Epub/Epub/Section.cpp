@@ -635,6 +635,9 @@ int Section::getTocIndexForPage(const int page) const {
 }
 
 uint16_t Section::estimatedTotalPages() const {
+#if XO_ENGINE
+  if (xoTotal_ > pageCount) return xoTotal_;
+#endif
   // Extrapolation from a suspended session's watermark trailer. A static snapshot, so no EMA
   // damping is needed. Also the best guess while a rebuild is running but hasn't laid out
   // enough pages yet to extrapolate from its own progress.

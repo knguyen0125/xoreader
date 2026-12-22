@@ -1,0 +1,200 @@
+#if XO_ENGINE
+
+#include "XoPrepareActivity.h"
+
+#include <Epub.h>
+#include <FsHelpers.h>
+#include <GfxRenderer.h>
+#include <HalStorage.h>
+#include <I18n.h>
+#include <Logging.h>
+#include <Memory.h>
+
+#include <cstdio>
+#include <optional>
+
+#include "CrossPointSettings.h"
+#include "EpubReaderActivity.h"
+#include "ReaderUtils.h"
+#include "RecentBooksStore.h"
+#include "components/UITheme.h"
+#include "fontIds.h"
+
+XoPrepareActivity::XoPrepareActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
+                                     std::shared_ptr<Epub> book)
+    : Activity("XoPrepare", renderer, mappedInput), overReader_(true), epub_(std::move(book)) {}
+
+XoPrepareActivity::XoPrepareActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
+                                     std::vector<std::string> paths)
+    : Activity("XoPrepare", renderer, mappedInput), overReader_(false), paths_(std::move(paths)) {}
+
+std::unique_ptr<XoPrepareActivity> XoPrepareActivity::forRecentBooks(GfxRenderer& renderer,
+                                                                     MappedInputManager& mappedInput) {
+  std::vector<std::string> paths;
+  for (const RecentBook& book : RECENT_BOOKS.getBooks()) {
+    if (FsHelpers::hasEpubExtension(book.path) && !RecentBooksStore::isMissing(book)) paths.push_back(book.path);
+  }
+  return std::unique_ptr<XoPrepareActivity>(new XoPrepareActivity(renderer, mappedInput, std::move(paths)));
+}
+
+void XoPrepareActivity::onEnter() {
+  Activity::onEnter();
+  if (overReader_) {
+    book_ = XoReaderBook::current();
+    if (book_ == nullptr) finished_ = true;
+  } else {
+    // The page size and the margins of the reader.
+    ReaderUtils::applyOrientation(renderer, SETTINGS.orientation);
+  }
+  requestUpdate();
+}
+
+void XoPrepareActivity::onExit() {
+  Activity::onExit();
+  closeBook();
+  if (!overReader_) renderer.setOrientation(GfxRenderer::Orientation::Portrait);
+}
+
+void XoPrepareActivity::closeBook() {
+  if (book_ != nullptr) book_->endPrepare();
+  book_ = nullptr;
+  if (!overReader_) {
+    XoReaderBook::close();
+    epub_.reset();
+  }
+}
+
+void XoPrepareActivity::loop() {
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back) ||
+      (finished_.load() && mappedInput.wasReleased(MappedInputManager::Button::Confirm))) {
+    stop_ = true;
+    if (overReader_) {
+      finish();
+    } else {
+      onGoHome(HomeMenuItem::PREPARE_BOOKS);
+    }
+    return;
+  }
+  if (!finished_.load() && !stop_.load() && !RenderLock::peek()) requestUpdate();
+}
+
+void XoPrepareActivity::render(RenderLock&&) {
+  if (stop_.load()) return;
+  if (finished_.load()) {
+    draw();
+    return;
+  }
+  if (!drawn_) {
+    draw();
+    return;
+  }
+  step();
+}
+
+bool XoPrepareActivity::openNextBook() {
+  while (opened_ < paths_.size() && !stop_.load()) {
+    bookIndex_ = opened_++;
+    const std::string& path = paths_[bookIndex_];
+    epub_ = std::shared_ptr<Epub>(makeUniqueNoThrow<Epub>(path, "/.crosspoint").release());
+    bool ok = false;
+    if (epub_) {
+      GfxRenderer::FrameBufferLoan loan(renderer);
+      ok = epub_->load(true, true);
+    }
+    if (ok) {
+      int top, right, bottom, left;
+      EpubReaderActivity::pageMargins(renderer, false, &top, &right, &bottom, &left);
+      book_ = EpubReaderActivity::openBookXo(path, renderer, top, right, bottom, left);
+    }
+    chapter_ = 0;
+    drawn_ = false;  // show its title
+    if (book_ != nullptr) return true;
+    LOG_ERR("XO", "[PREP] cannot open %s", path.c_str());
+    ++failed_;
+    closeBook();
+  }
+  return false;
+}
+
+void XoPrepareActivity::step() {
+  if (book_ == nullptr) {
+    if (overReader_ || !openNextBook()) {
+      finished_ = true;
+      draw();
+    }
+    return;
+  }
+  const auto stop = [this] { return stop_.load() || RenderLock::contended(); };
+  const int chapters = static_cast<int>(book_->reader().chapterCount());
+  // Chapters that are ready take no time: go to the next one with work.
+  while (chapter_ < chapters && !stop()) {
+    book_->chapter(static_cast<size_t>(chapter_));
+    if (!book_->reader().prepared(static_cast<size_t>(chapter_))) break;
+    ++chapter_;
+  }
+  if (stop()) return;
+  if (chapter_ >= chapters) {
+    LOG_INF("XO", "[PREP] book %u ready: %d chapters", static_cast<unsigned>(bookIndex_), chapters);
+    if (overReader_) {
+      book_->endPrepare();
+      finished_ = true;
+      draw();
+    } else {
+      closeBook();
+    }
+    return;
+  }
+  const size_t from = chapter_ > 0 ? epub_->getCumulativeSpineItemSize(chapter_ - 1) : 0;
+  const bool large = epub_->getCumulativeSpineItemSize(chapter_) - from > kLargeChapter;
+  if (millis() - drawnMs_ > (large ? kDrawEveryMs / 4 : kDrawEveryMs)) draw();
+  if (book_->prepareChapter(renderer, static_cast<size_t>(chapter_), stop)) ++chapter_;
+}
+
+void XoPrepareActivity::draw() {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const int width = renderer.getScreenWidth();
+  const int side = metrics.contentSidePadding;
+  const int line = renderer.getLineHeight(UI_10_FONT_ID) + metrics.verticalSpacing;
+  renderer.clearScreen();
+  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, width, metrics.headerHeight},
+                 overReader_ ? tr(STR_PREPARE_BOOK) : tr(STR_PREPARE_BOOKS));
+  int y = renderer.getScreenHeight() / 3;
+  char text[64];
+  if (finished_.load()) {
+    const bool none = !overReader_ && paths_.empty();
+    renderer.drawCenteredText(UI_12_FONT_ID, y, none ? tr(STR_PREPARE_NONE) : tr(STR_PREPARE_DONE), true,
+                              EpdFontFamily::BOLD);
+    if (failed_ > 0) {
+      snprintf(text, sizeof(text), tr(STR_PREPARE_FAILED), static_cast<int>(failed_));
+      renderer.drawCenteredText(UI_10_FONT_ID, y + 2 * line, text);
+    }
+  } else {
+    if (epub_) {
+      UITheme::drawCenteredWrappedText(renderer, Rect{side, y - 3 * line, width - 2 * side, 3 * line}, UI_12_FONT_ID,
+                                       epub_->getTitle().c_str(), 2, true, EpdFontFamily::BOLD);
+      y += line;
+      const int chapters = epub_->getSpineItemsCount();
+      snprintf(text, sizeof(text), tr(STR_PREPARE_CHAPTER_N), std::min(chapter_ + 1, chapters), chapters);
+      renderer.drawCenteredText(UI_10_FONT_ID, y, text);
+      y += line;
+      const size_t done = chapter_ > 0 ? epub_->getCumulativeSpineItemSize(chapter_ - 1) : 0;
+      GUI.drawProgressBar(renderer, Rect{side, y, width - 2 * side, metrics.progressBarHeight}, done,
+                          std::max<size_t>(epub_->getBookSize(), 1));
+      y += metrics.progressBarHeight + 3 * line;
+    }
+    if (!overReader_ && paths_.size() > 1) {
+      snprintf(text, sizeof(text), tr(STR_PREPARE_BOOK_N), static_cast<int>(bookIndex_ + 1),
+               static_cast<int>(paths_.size()));
+      renderer.drawCenteredText(UI_10_FONT_ID, y, text);
+      y += line;
+    }
+    renderer.drawCenteredText(UI_10_FONT_ID, y, tr(STR_PREPARE_NOTE));
+  }
+  const auto labels = mappedInput.mapLabels(finished_.load() ? tr(STR_BACK) : tr(STR_CANCEL), "", "", "");
+  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  renderer.displayBuffer();
+  drawn_ = true;
+  drawnMs_ = millis();
+}
+
+#endif  // XO_ENGINE

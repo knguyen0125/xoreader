@@ -21,6 +21,10 @@
 #include "ReaderToolbarUi.h"
 #include "components/OptionPopup.h"
 
+#if XO_ENGINE
+class XoReaderBook;
+#endif
+
 class EpubReaderActivity final : public ReaderActivity {
 #ifdef BOARD_HAS_PSRAM
   // Reused for this reader's lifetime; never consumes internal RAM.
@@ -242,10 +246,37 @@ class EpubReaderActivity final : public ReaderActivity {
 #if XO_ENGINE
   // XOReader POC: lays out and draws the current page with the XOReader
   // engine instead of Section/Page (renderBook's tail).
+  static XoReaderBook* openBookXo(const std::string& path, GfxRenderer& renderer, int marginTop, int marginRight,
+                                  int marginBottom, int marginLeft);
+  friend class XoPrepareActivity;  // the same margins and settings, thus the same page files
   void renderBookXo(int marginTop, int marginRight, int marginBottom, int marginLeft);
+  // Lays out what the page to show needs, behind the "Indexing" box only when
+  // it takes longer than kXoBoxAfterMs. False: the end of the book.
+  bool openChapterXo(XoReaderBook& book);
+  // The page on the screen, drawn into the frame buffer again (no refresh).
+  void redrawPageXo(XoReaderBook& book, bool statusBar);
+  // While the reader reads: completes this chapter and prepares the next ones
+  // (render task). prepareTickXo() asks for it in the main loop, and
+  // noteInputXo() stops it at the first contact of a button.
+  // False: the page to show is another one, so draw it instead.
+  bool prepareXo();
+  void setPagesXo(XoReaderBook& book);
+  void prepareTickXo();
+  void noteInputXo();
+  static constexpr uint32_t kXoBoxAfterMs = 1300;
+  static constexpr uint32_t kXoIdleMs = 700;
+  std::atomic<bool> xoPrepareRequested{false};
+  std::atomic<bool> xoPreparing{false};
+  std::atomic<bool> xoStop{false};
+  std::atomic<unsigned long> xoStoppedMs{0};
+  uint32_t xoDrawnSerial = 0;  // the book of the page on the screen (0: none)
+  int xoDrawnSpine = 0;
+  int xoDrawnPage = 0;
+  int xoPreparedSpine = -1;  // nothing is left to prepare from here
 #endif
   bool drawClippingHighlights(const Page& page, int fontId, int orientedMarginTop, int orientedMarginLeft) const;
   void renderStatusBar() const;
+  static void pageMargins(const GfxRenderer& renderer, bool autoTurn, int* top, int* right, int* bottom, int* left);
   void applyOrientation(uint8_t orientation);
   void applyInitialOrientation() override;
   // The orientation the current layout was built for. The control center's

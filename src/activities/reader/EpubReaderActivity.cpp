@@ -1,5 +1,6 @@
 #if XO_ENGINE
 #include "XoPanelActivity.h"
+#include "XoPrepareActivity.h"
 #include "XoReaderBook.h"
 #endif
 #include "EpubReaderActivity.h"
@@ -829,6 +830,9 @@ void EpubReaderActivity::loop() {
     return;
   }
 
+#if XO_ENGINE
+  noteInputXo();
+#endif
   rememberBookOnceRendered();
 
   // The radio stopped for a chapter build: once the render task has let go of the lock, that page
@@ -968,7 +972,12 @@ void EpubReaderActivity::loop() {
       return;
     }
 
-    if (RenderLock::peek()) {
+#if XO_ENGINE
+    const bool rendering = RenderLock::peek() && !xoPreparing.load();
+#else
+    const bool rendering = RenderLock::peek();
+#endif
+    if (rendering) {
       lastPageTurnTime = millis();
       return;
     }
@@ -1168,9 +1177,13 @@ void EpubReaderActivity::loop() {
   nextTriggered = nextTriggered || touch.next;
   if (!prevTriggered && !nextTriggered) {
     // Nothing to act on in this frame: build more of the chapter or prewarm ahead.
+#if XO_ENGINE
+    prepareTickXo();
+#else
     if (!backgroundBuildTick()) {
       idlePrewarmTick();
     }
+#endif
     return;
   }
 
@@ -1207,6 +1220,9 @@ void EpubReaderActivity::loop() {
   // While a chapter loads, presses can adjust turns carried over from the previous chapter.
   if (sectionLoaded ? turnGuardActive : pendingManualTurn != 0) {
     pendingManualTurn = queueTurn(pendingManualTurn, !prevTriggered);
+#if XO_ENGINE
+    noteInputXo();
+#endif
     pendingManualTurnTouch = touch.prev || touch.next;
     return;
   }
@@ -1432,6 +1448,13 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
       onGoHome();
       return;
     }
+#if XO_ENGINE
+    case EpubReaderMenuActivity::MenuAction::PREPARE_BOOK: {
+      auto prepare = makeUniqueNoThrow<XoPrepareActivity>(renderer, mappedInput, epub);
+      if (prepare) startActivityForResult(std::move(prepare), [this](const ActivityResult&) { requestUpdate(); });
+      break;
+    }
+#endif
     case EpubReaderMenuActivity::MenuAction::DELETE_CACHE: {
       {
         RenderLock lock;
@@ -1631,7 +1654,11 @@ bool EpubReaderActivity::pageTurnLocked(bool isForwardTurn) {
   bleturner::acknowledgeLinkNote();
   clearDeferredReposition();
   if (isForwardTurn) {
-    if (section->currentPage < section->pageCount - 1 || section->isBuilding()) {
+    bool more = section->currentPage < section->pageCount - 1 || section->isBuilding();
+#if XO_ENGINE
+    more = more || section->xoMoreToCome();
+#endif
+    if (more) {
       section->currentPage++;
       lastPageTurnTime = millis();
       return true;
@@ -1758,6 +1785,9 @@ void EpubReaderActivity::render(RenderLock&& lock) {
     loadFailurePopup.processRender(renderer, mappedInput);
     return;
   }
+#if XO_ENGINE
+  if (xoPrepareRequested.exchange(false) && prepareXo()) return;
+#endif
   ReaderActivity::render(std::move(lock));
 }
 
@@ -1799,6 +1829,26 @@ bool EpubReaderActivity::skipLoopDelay() {
   return overlay == Overlay::None && !buildHeapPaused && backgroundBuildWanted();
 }
 
+void EpubReaderActivity::pageMargins(const GfxRenderer& renderer, const bool autoTurn, int* top, int* right,
+                                     int* bottom, int* left) {
+  renderer.getOrientedViewableTRBL(top, right, bottom, left);
+  *top += SETTINGS.screenMargin;
+  *left += SETTINGS.screenMargin;
+  *right += SETTINGS.screenMargin;
+
+  const uint8_t statusBarHeight = UITheme::getReaderStatusBarHeight();
+
+  if (autoTurn && (statusBarHeight == 0 || statusBarHeight == UITheme::getInstance().getProgressBarHeight())) {
+    *bottom += SETTINGS.screenMargin + statusBarHeight + UITheme::getInstance().getMetrics().statusBarVerticalMargin;
+  } else {
+    // statusBarOffsetY lowers the status line toward the edge; the text follows it down.
+    const int statusLane = SETTINGS.statusBarSpec().textLaneVisible(true)
+                               ? std::max(0, statusBarHeight - UITheme::getStatusBarOffsetY(renderer))
+                               : statusBarHeight;
+    *bottom += SETTINGS.screenMargin + statusLane;
+  }
+}
+
 void EpubReaderActivity::renderBook() {
   currentPageLinks.clear();
   if (!epub) return;
@@ -1835,25 +1885,8 @@ void EpubReaderActivity::renderBook() {
   }
 
   int orientedMarginTop, orientedMarginRight, orientedMarginBottom, orientedMarginLeft;
-  renderer.getOrientedViewableTRBL(&orientedMarginTop, &orientedMarginRight, &orientedMarginBottom,
-                                   &orientedMarginLeft);
-  orientedMarginTop += SETTINGS.screenMargin;
-  orientedMarginLeft += SETTINGS.screenMargin;
-  orientedMarginRight += SETTINGS.screenMargin;
-
-  const uint8_t statusBarHeight = UITheme::getReaderStatusBarHeight();
-
-  if (automaticPageTurnActive &&
-      (statusBarHeight == 0 || statusBarHeight == UITheme::getInstance().getProgressBarHeight())) {
-    orientedMarginBottom +=
-        SETTINGS.screenMargin + statusBarHeight + UITheme::getInstance().getMetrics().statusBarVerticalMargin;
-  } else {
-    // statusBarOffsetY lowers the status line toward the edge; the text follows it down.
-    const int statusLane = SETTINGS.statusBarSpec().textLaneVisible(true)
-                               ? std::max(0, statusBarHeight - UITheme::getStatusBarOffsetY(renderer))
-                               : statusBarHeight;
-    orientedMarginBottom += SETTINGS.screenMargin + statusLane;
-  }
+  pageMargins(renderer, automaticPageTurnActive, &orientedMarginTop, &orientedMarginRight, &orientedMarginBottom,
+              &orientedMarginLeft);
 
   const uint16_t viewportWidth = renderer.getScreenWidth() - orientedMarginLeft - orientedMarginRight;
   const uint16_t viewportHeight = renderer.getScreenHeight() - orientedMarginTop - orientedMarginBottom;
@@ -3753,8 +3786,8 @@ CrossPointPosition EpubReaderActivity::getCurrentPosition() const {
 }
 
 #if XO_ENGINE
-void EpubReaderActivity::renderBookXo(const int marginTop, const int marginRight, const int marginBottom,
-                                      const int marginLeft) {
+XoReaderBook* EpubReaderActivity::openBookXo(const std::string& path, GfxRenderer& renderer, const int marginTop,
+                                             const int marginRight, const int marginBottom, const int marginLeft) {
   XoReaderBook::Layout layout;
   layout.sizePt = SETTINGS.fontPointSize > 0 ? SETTINGS.fontPointSize : 14;
   layout.marginTop = static_cast<int16_t>(marginTop);
@@ -3769,35 +3802,22 @@ void EpubReaderActivity::renderBookXo(const int marginTop, const int marginRight
   }
   // Line height: the book's CSS (POC; the reader setting comes later).
   layout.lineHeight = "book";
+  return XoReaderBook::get(path, layout, renderer);
+}
 
-  XoReaderBook* book = XoReaderBook::get(epub->getPath(), layout, renderer);
+void EpubReaderActivity::renderBookXo(const int marginTop, const int marginRight, const int marginBottom,
+                                      const int marginLeft) {
+  XoReaderBook* book = openBookXo(epub->getPath(), renderer, marginTop, marginRight, marginBottom, marginLeft);
   if (book == nullptr) {
     renderer.clearScreen();
     GUI.drawPopup(renderer, tr(STR_INDEX_FAILED));
     automaticPageTurnActive = false;
     return;
   }
-  if (!section) {
-    if (!book->chapterReady(static_cast<size_t>(currentSpineIndex))) {
-      GUI.drawPopup(renderer, tr(STR_INDEXING));
-      pagesUntilFullRefresh = 1;
-    }
-    const uint32_t pages = book->layoutChapter(static_cast<size_t>(currentSpineIndex), renderer);
-    section = std::unique_ptr<Section>(new Section(epub, currentSpineIndex, renderer));
-    section->pageCount = static_cast<uint16_t>(pages > 65535 ? 65535 : pages);
-    if (pendingPageJump.has_value()) {
-      section->currentPage = *pendingPageJump;  // UINT16_MAX: the chapter's last page
-      pendingPageJump.reset();
-    } else {
-      section->currentPage = nextPageNumber < 0 ? 0 : nextPageNumber;
-      if (!pendingAnchor.empty()) {
-        const int32_t page = book->pageForAnchor(static_cast<size_t>(currentSpineIndex), pendingAnchor);
-        if (page >= 0) section->currentPage = static_cast<int>(page);
-        LOG_INF("XO", "anchor %s: page %d", pendingAnchor.c_str(), static_cast<int>(page));
-      }
-    }
-    pendingOffsetJump.reset();
-    pendingAnchor.clear();
+  if (xoDrawnSerial != book->serial()) xoPreparedSpine = -1;  // another book, or other settings
+  if (!openChapterXo(*book)) {
+    requestUpdate();  // the page after the last one: the end of the book
+    return;
   }
   if (section->pageCount == 0) {
     // An empty chapter (for example only an image the engine skips): show a
@@ -3810,21 +3830,148 @@ void EpubReaderActivity::renderBookXo(const int marginTop, const int marginRight
   if (section->currentPage >= section->pageCount) section->currentPage = section->pageCount - 1;
   if (section->currentPage < 0) section->currentPage = 0;
 
-  renderer.clearScreen();
-  if (!book->drawPage(renderer, static_cast<size_t>(currentSpineIndex), static_cast<uint32_t>(section->currentPage))) {
-    LOG_ERR("ERS", "XOReader could not draw ch %d p %d", currentSpineIndex, section->currentPage);
-  }
-  renderStatusBar();
+  xoDrawnSerial = book->serial();
+  xoDrawnSpine = currentSpineIndex;
+  xoDrawnPage = section->currentPage;
+  redrawPageXo(*book, true);
   ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
   lastRenderCompleteMs = millis();
   markPageRendered();
 
   if (currentSpineIndex != lastSavedSpineIndex || section->currentPage != lastSavedPage) {
-    if (saveProgress(currentSpineIndex, section->currentPage, section->pageCount)) {
+    const uint16_t total = section->estimatedTotalPages();
+    if (saveProgress(currentSpineIndex, section->currentPage, total)) {
       lastSavedSpineIndex = currentSpineIndex;
       lastSavedPage = section->currentPage;
-      lastSavedPageCount = section->pageCount;
+      lastSavedPageCount = total;
     }
   }
+}
+
+bool EpubReaderActivity::openChapterXo(XoReaderBook& book) {
+  constexpr uint16_t kLastPage = std::numeric_limits<uint16_t>::max();
+  for (;;) {
+    const size_t spine = static_cast<size_t>(currentSpineIndex);
+    const bool opening = !section;
+    if (!opening && section->currentPage < static_cast<int>(section->pageCount)) return true;
+    if (!opening && !section->xoMoreToCome()) return true;
+
+    XoReaderBook::Want want;
+    if (!opening) {
+      want.page = static_cast<uint32_t>(section->currentPage);
+    } else if (pendingPageJump.has_value()) {
+      want.all = *pendingPageJump == kLastPage;
+      want.page = *pendingPageJump;
+    } else {
+      want.all = pendingPercentJump;
+      want.page = nextPageNumber < 0 ? 0 : static_cast<uint32_t>(nextPageNumber);
+      want.id = pendingAnchor;
+    }
+    const uint32_t loans = renderer.frameBufferLoanCount();
+    if (!book.openChapter(renderer, spine, want, kXoBoxAfterMs)) {
+      if (xoDrawnSerial == book.serial()) {
+        redrawPageXo(book, false);  // the page on the screen stays behind the box
+      } else {
+        renderer.clearScreen();
+      }
+      GUI.drawPopup(renderer, tr(STR_INDEXING));
+      pagesUntilFullRefresh = 1;
+      book.openChapter(renderer, spine, want, 0);
+    }
+    if (renderer.frameBufferLoanCount() != loans) pageBufferStale = true;
+
+    if (opening) section = std::unique_ptr<Section>(new Section(epub, currentSpineIndex, renderer));
+    setPagesXo(book);
+    if (opening) {
+      section->currentPage = static_cast<int>(want.page);  // kLastPage: the caller takes the last one
+      if (!want.id.empty()) {
+        const int32_t page = book.pageForAnchor(spine, want.id);
+        if (page >= 0) section->currentPage = static_cast<int>(page);
+        LOG_INF("XO", "anchor %s: page %d", want.id.c_str(), static_cast<int>(page));
+      } else if (!pendingPageJump.has_value() && pendingPercentJump) {
+        section->currentPage = static_cast<int>(pendingSpineProgress * static_cast<float>(section->pageCount));
+      }
+      pendingPageJump.reset();
+      pendingPercentJump = false;
+      pendingOffsetJump.reset();
+      pendingAnchor.clear();
+      return true;
+    }
+    if (section->currentPage < static_cast<int>(section->pageCount)) return true;
+    if (book.chapter(spine).partial) return true;  // the layout failed: the last page there is
+    // The estimate was too high: the page turned to is the next chapter's.
+    ++currentSpineIndex;
+    nextPageNumber = 0;
+    section.reset();
+    if (currentSpineIndex >= epub->getSpineItemsCount()) return false;
+  }
+}
+
+void EpubReaderActivity::redrawPageXo(XoReaderBook& book, const bool statusBar) {
+  renderer.clearScreen();
+  if (!book.drawPage(renderer, static_cast<size_t>(xoDrawnSpine), static_cast<uint32_t>(xoDrawnPage))) {
+    LOG_ERR("ERS", "XOReader could not draw ch %d p %d", xoDrawnSpine, xoDrawnPage);
+  }
+  if (statusBar) renderStatusBar();
+  pageBufferStale = false;
+}
+
+void EpubReaderActivity::noteInputXo() {
+  if (!xoPreparing.load()) return;
+  if (buttonContactClosed() || anyButtonPressed() || pendingManualTurn != 0) xoStop = true;
+}
+
+void EpubReaderActivity::prepareTickXo() {
+  if (!section || overlay != Overlay::None || lastRenderCompleteMs == 0 || xoPreparing.load() ||
+      xoPrepareRequested.load() || isAtEndOfBook() || bleturner::holdsHeap()) {
+    return;
+  }
+  if (xoPreparedSpine == currentSpineIndex && !section->xoMoreToCome() && !pageBufferStale) return;
+  const unsigned long now = millis();
+  if (now - lastRenderCompleteMs < kXoIdleMs || now - xoStoppedMs.load() < kXoIdleMs) return;
+  if (buttonContactClosed() || anyButtonPressed() || pendingManualTurn != 0 || RenderLock::peek()) return;
+  xoStop = false;
+  xoPrepareRequested = true;
+  requestUpdate();
+}
+
+void EpubReaderActivity::setPagesXo(XoReaderBook& book) {
+  const xo::ChapterInfo& info = book.chapter(static_cast<size_t>(currentSpineIndex));
+  const bool more = info.partial && info.status == xo::BookStatus::Ok;
+  section->setXoPages(info.pages, more ? std::max(info.totalPages, info.pages + 1) : 0);
+}
+
+bool EpubReaderActivity::prepareXo() {
+  XoReaderBook* book = XoReaderBook::current();
+  // Only behind the page that is on the screen.
+  if (book == nullptr || !section || overlay != Overlay::None || xoDrawnSerial != book->serial() ||
+      xoDrawnSpine != currentSpineIndex || xoDrawnPage != section->currentPage) {
+    return false;
+  }
+  settleOverlayRefresh();
+  xoPreparing = true;
+  bool usedScreen = false;
+  const bool done = book->prepareAhead(
+      renderer, static_cast<size_t>(currentSpineIndex), [this] { return xoStop.load() || RenderLock::contended(); },
+      &usedScreen);
+  setPagesXo(*book);
+  if (done) {
+    xoPreparedSpine = currentSpineIndex;
+  } else {
+    xoStoppedMs = millis();
+  }
+  if (usedScreen) pageBufferStale = true;
+  // The page goes back into the frame buffer, for what is painted over it
+  // (toolbar, message, screenshot). Not when a button is down: its action
+  // comes first, and a page turn draws the next page anyway.
+  if (pageBufferStale) {
+    if (xoStop.load()) {
+      renderer.clearScreen();
+    } else {
+      redrawPageXo(*book, true);
+    }
+  }
+  xoPreparing = false;
+  return true;
 }
 #endif

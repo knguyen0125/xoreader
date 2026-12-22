@@ -102,6 +102,9 @@ void EpubReaderMenuActivity::buildMenuItems(std::vector<MenuItem>& items, const 
   if (canSync) {
     items.push_back({MenuAction::SYNC, StrId::STR_SYNC_PROGRESS});
   }
+#if XO_ENGINE
+  items.push_back({MenuAction::PREPARE_BOOK, StrId::STR_PREPARE_BOOK});
+#endif
   items.push_back({MenuAction::DELETE_CACHE, StrId::STR_DELETE_CACHE});
   items.push_back({MenuAction::TEXT_SETTINGS, StrId::STR_TEXT_SETTINGS});
 }

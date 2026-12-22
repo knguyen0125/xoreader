@@ -18,7 +18,7 @@
 class Activity;    // forward declaration
 class RenderLock;  // forward declaration
 
-enum class HomeMenuItem { NONE, FILE_BROWSER, LIBRARY, PLUGINS, OPDS_BROWSER, FILE_TRANSFER, SETTINGS_MENU };
+enum class HomeMenuItem { NONE, FILE_BROWSER, LIBRARY, PLUGINS, OPDS_BROWSER, FILE_TRANSFER, SETTINGS_MENU, PREPARE_BOOKS };
 
 /**
  * ActivityManager
@@ -82,6 +82,10 @@ class ActivityManager {
 
   // Will replace currentActivity and drop all activities on stack
   void replaceActivity(std::unique_ptr<Activity>&& newActivity);
+#if XO_ENGINE
+  // The name of the open screen ("" while it changes). Main loop only.
+  std::string screenName() const;
+#endif
 
   // goTo... functions are convenient wrapper for replaceActivity()
   void goToFileTransfer();

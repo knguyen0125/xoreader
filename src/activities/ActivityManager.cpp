@@ -535,12 +535,24 @@ void ActivityManager::requestUpdateAndWait() {
 
 // RenderLock
 
+static std::atomic<int> renderLockWaiters{0};
+
 RenderLock::RenderLock(Mode mode) {
+  if (mode == Mode::Blocking) renderLockWaiters.fetch_add(1);
   isLocked = xSemaphoreTake(activityManager.renderingMutex, mode == Mode::Try ? 0 : portMAX_DELAY) == pdTRUE;
+  if (mode == Mode::Blocking) renderLockWaiters.fetch_sub(1);
   assert((mode == Mode::Try || isLocked) && "Blocking render lock acquisition failed");
 }
 
 RenderLock::RenderLock(Activity&) : RenderLock(Mode::Blocking) {}
+
+#if XO_ENGINE
+std::string ActivityManager::screenName() const {
+  return currentActivity && pendingAction == PendingAction::None ? currentActivity->name : std::string();
+}
+#endif
+
+bool RenderLock::contended() { return renderLockWaiters.load() > 0; }
 
 RenderLock::~RenderLock() {
   if (isLocked) {

@@ -16,4 +16,7 @@ class RenderLock {
   bool ownsLock() const { return isLocked; }
   void unlock();
   static bool peek();
+  // True while a task waits in a blocking RenderLock: long work in the render
+  // task that can go on later (XOReader's chapter preparation) stops then.
+  static bool contended();
 };

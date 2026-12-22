@@ -7,6 +7,7 @@
 #if XO_ENGINE
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -47,11 +48,36 @@ class XoReaderBook {
   static void deleteCache(const std::string& epubPath);
 
   xo::Reader& reader() { return *reader_; }
-  // True when chapter `index` needs no layout (in memory or in the cache).
-  bool chapterReady(size_t index) { return reader_->chapterReady(index); }
-  // Lays out chapter `index` in the lent frame buffer: the screen content is
-  // lost, so the caller draws the page next.
-  uint32_t layoutChapter(size_t index, GfxRenderer& renderer);
+  // Differs for each book and each layout setting opened.
+  uint32_t serial() const { return serial_; }
+
+  // All of these use the lent frame buffer: the screen content is lost, so
+  // the caller draws the page next.
+  //
+  // What must exist of a chapter before its page can show.
+  struct Want {
+    uint32_t page = 0;
+    std::string id;    // not empty: the page with this element instead
+    bool all = false;  // the whole chapter (its last page, a percentage)
+  };
+  // Lays out as much of chapter `index` as `want` needs. A short chapter is
+  // laid out completely; of a long one, the rest comes in prepareAhead().
+  // False: `limitMs` passed and `want` is not there yet; show the user a
+  // box, then call again with 0 (no limit).
+  bool openChapter(GfxRenderer& renderer, size_t index, const Want& want, uint32_t limitMs);
+  const xo::ChapterInfo& chapter(size_t index) { return reader_->findChapter(index); }
+
+  // Completes chapter `current`, then lays out the next kChaptersAhead ones,
+  // with their images. `stop` is asked all the time; after it says yes, the
+  // work ends in a moment and the next call goes on with it. True: nothing
+  // is left to do. `usedScreen`: the frame buffer was used.
+  static constexpr size_t kChaptersAhead = 4;
+  // The same for one chapter at a time (XoPrepareActivity): the book data
+  // stays in memory until endPrepare(); draw no page of the book in between.
+  // False: stopped.
+  bool prepareChapter(GfxRenderer& renderer, size_t index, const std::function<bool()>& stop);
+  void endPrepare();
+  bool prepareAhead(GfxRenderer& renderer, size_t current, const std::function<bool()>& stop, bool* usedScreen);
   // Frees the engine's rebuildable font memory (style tables, open font
   // files); they load again on use. For features that need memory for a
   // while (endnotes, dictionary), and before a layout when memory is low.
@@ -105,6 +131,10 @@ class XoReaderBook {
  private:
   XoReaderBook() = default;
   bool open(const std::string& epubPath, const Layout& layout, GfxRenderer& renderer);
+
+  void logLayout(const char* what, size_t index, uint32_t t0) const;
+  uint32_t serial_ = 0;
+  bool preparing_ = false;
 
   struct Files;
   std::unique_ptr<Files> files_;

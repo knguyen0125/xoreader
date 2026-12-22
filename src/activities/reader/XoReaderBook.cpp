@@ -277,6 +277,8 @@ XoReaderBook::~XoReaderBook() {
 bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRenderer& renderer) {
   path_ = epubPath;
   layout_ = layout;
+  static uint32_t serials = 0;
+  serial_ = ++serials;
   logHeap("before open");
   files_.reset(new (std::nothrow) Files());
   fonts_.reset(new (std::nothrow) xo::CpFamily());
@@ -396,28 +398,104 @@ void XoReaderBook::trimMemory() {
   logHeap("font memory trimmed");
 }
 
-uint32_t XoReaderBook::layoutChapter(size_t index, GfxRenderer& renderer) {
-  // As CrossPoint before a chapter build: when free memory is low, unload
-  // the font tables first (a layout loads up to 6, 2.6 KB each).
-  constexpr size_t kLayoutMinFree = 48 * 1024;
+void XoReaderBook::logLayout(const char* what, const size_t index, const uint32_t t0) const {
+  const xo::ChapterInfo& info = reader_->chapter(index);
+  const xo::LayoutStats& st = reader_->layoutStats();
+  LOG_INF("XO", "[%s] ch %u: %u%s pages in %u ms (book data %u, unzip %u, layout %u ms)%s, peak %u B (frame buffer), own "
+          "buffers %u B, XML pool %u B + heap %u B, status %d",
+          what, static_cast<unsigned>(index), static_cast<unsigned>(info.pages), info.partial ? "+" : "",
+          static_cast<unsigned>(millis() - t0), static_cast<unsigned>(st.loadMs), static_cast<unsigned>(st.extractMs),
+          static_cast<unsigned>(st.layoutMs), reader_->interrupted() ? " stopped" : "",
+          static_cast<unsigned>(st.layoutHighWater), static_cast<unsigned>(st.bufferHighWater),
+          static_cast<unsigned>(st.xmlPoolPeak), static_cast<unsigned>(st.xmlHeapPeak), static_cast<int>(info.status));
+}
+
+namespace {
+// As CrossPoint before a chapter build: when free memory is low, unload the
+// font tables first (a layout loads up to 6, 2.6 KB each).
+constexpr size_t kLayoutMinFree = 48 * 1024;
+// A layout that takes longer than this ends as soon as the page to show
+// exists; the rest is laid out while the reader reads.
+constexpr uint32_t kEnoughMs = 800;
+// About the time of a page and of the start of a layout, to know before a
+// layout that it takes too long.
+constexpr uint32_t kPageMs = 40;
+constexpr uint32_t kStartMs = 350;
+}  // namespace
+
+bool XoReaderBook::openChapter(GfxRenderer& renderer, const size_t index, const Want& want, const uint32_t limitMs) {
+  const auto have = [&] {
+    const xo::ChapterInfo& c = reader_->findChapter(index);
+    if (!c.laidOut) return false;
+    if (!c.partial) return true;
+    if (want.all) return false;
+    if (!want.id.empty()) return reader_->pageForAnchor(index, want.id.c_str()) >= 0;
+    return c.pages > want.page;
+  };
+  if (have()) return true;
+  const bool toPage = !want.all && want.id.empty();
+  if (limitMs > 0 && toPage && kStartMs + want.page * kPageMs > limitMs) return false;
   if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < kLayoutMinFree) trimMemory();
   const uint32_t t0 = millis();
   const IoStats io0 = gIo;
   const xo::CpFamily::Stats fs0 = fonts_->stats();
-  const xo::ChapterInfo* infoPtr = nullptr;
-  withFrameBufferScratch(renderer, *reader_, [&] { infoPtr = &reader_->layoutChapter(index); });
-  const xo::ChapterInfo& info = *infoPtr;
-  const xo::LayoutStats& st = reader_->layoutStats();
-  LOG_INF("XO", "[LAYOUT] ch %u: %u pages in %u ms (book data %u, unzip %u, layout %u ms), peak %u B (frame buffer), own "
-          "buffers %u B, XML pool %u B + heap %u B, status %d",
-          static_cast<unsigned>(index), static_cast<unsigned>(info.pages), static_cast<unsigned>(millis() - t0),
-          static_cast<unsigned>(st.loadMs), static_cast<unsigned>(st.extractMs), static_cast<unsigned>(st.layoutMs),
-          static_cast<unsigned>(st.layoutHighWater), static_cast<unsigned>(st.bufferHighWater),
-          static_cast<unsigned>(st.xmlPoolPeak), static_cast<unsigned>(st.xmlHeapPeak),
-          static_cast<int>(info.status));
+  reader_->setInterrupt([&] {
+    const uint32_t ms = millis() - t0;
+    return (limitMs > 0 && ms > limitMs) || (toPage && ms > kEnoughMs && reader_->buildingPages() > want.page + 1);
+  });
+  withFrameBufferScratch(renderer, *reader_, [&] {
+    if (toPage || want.all) {
+      reader_->layoutChapter(index);
+    } else {
+      reader_->buildToAnchor(index, want.id.c_str(), 4);
+    }
+  });
+  reader_->setInterrupt({});
+  logLayout("LAYOUT", index, t0);
   logHeap("after layout");
   logIo("layout", io0, fs0, fonts_->stats());
-  return info.pages;
+  return have();
+}
+
+bool XoReaderBook::prepareChapter(GfxRenderer& renderer, const size_t index, const std::function<bool()>& stop) {
+  reader_->findChapter(index);
+  if (reader_->prepared(index)) return true;
+  if (!preparing_) {
+    if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < kLayoutMinFree) trimMemory();
+    reader_->beginPrepare();
+    preparing_ = true;
+  }
+  const uint32_t t0 = millis();
+  uint32_t asked = 0;  // the time of the first "yes": how long the work takes to end
+  bool done = true;
+  withFrameBufferScratch(renderer, *reader_, [&] {
+    done = reader_->prepareChapter(index, [&] {
+      if (asked == 0 && stop()) asked = millis();
+      return asked != 0;
+    }) != xo::Reader::Prepared::Stopped;
+  });
+  logLayout("PREP", index, t0);
+  if (!done) LOG_INF("XO", "[PREP] stopped %u ms after the question", static_cast<unsigned>(millis() - asked));
+  return done;
+}
+
+void XoReaderBook::endPrepare() {
+  if (!preparing_) return;
+  preparing_ = false;
+  const uint32_t t0 = millis();
+  reader_->endPrepare();
+  LOG_INF("XO", "[PREP] end: %u ms", static_cast<unsigned>(millis() - t0));
+  logHeap("after preparation");
+}
+
+bool XoReaderBook::prepareAhead(GfxRenderer& renderer, const size_t current, const std::function<bool()>& stop,
+                                bool* usedScreen) {
+  bool done = true;
+  const size_t end = std::min(reader_->chapterCount(), current + 1 + kChaptersAhead);
+  for (size_t i = current; i < end && done; ++i) done = prepareChapter(renderer, i, stop);
+  *usedScreen = preparing_;
+  endPrepare();
+  return done;
 }
 
 bool XoReaderBook::drawPage(GfxRenderer& renderer, size_t index, uint32_t page) {

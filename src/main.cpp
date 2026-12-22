@@ -1091,6 +1091,10 @@ void loop() {
         remoteActed |= accepted;
         logSerial.print(accepted ? "KEY_OK\n" : "KEY_ERR\n");
 #if XO_ENGINE
+      } else if (cmd == "SCREEN") {
+        // CMD:SCREEN: the name of the open screen, so that a test script
+        // sends its keys only where they belong.
+        logSerial.printf("SCREEN_IS %s\n", activityManager.screenName().c_str());
       } else if (cmd.startsWith("LS ")) {
         // CMD:LS path: the names and sizes in a folder.
         const String path = cmd.substring(3);
