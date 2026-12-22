@@ -980,7 +980,7 @@ bool Reader::startBuild(size_t index) {
   //   A chapter that needs more scratch gets a block of its own for them.
   // - else: the buffers are in the idle work block, then the XML parser.
   xmlPoolSize_ = 0;
-  const size_t reserve = options_.leanMemory ? renderArena_.mark() : kLayoutBufferReserve;
+  const size_t reserve = options_.leanMemory ? renderArena_.mark() : layoutBufferReserve();
   if (layoutScratch_ != nullptr && layoutBuf_.size() > reserve + 4096) {
     const size_t n = layoutBuf_.size() - reserve - 16;
     void* pool = renderArena_.alloc(n, alignof(max_align_t));
@@ -995,8 +995,8 @@ bool Reader::startBuild(size_t index) {
   BookStatus status = b.session.begin(*src_, &book_, *src_, b.entry, b.href.c_str(), params_, layoutArena_, b.writer,
                                       nullptr, nullptr,
                                       layoutScratch_ != nullptr && !options_.leanMemory ? &renderArena_ : nullptr);
-  if (status == BookStatus::OutOfMemory && options_.leanMemory && fits(kLayoutBufferReserve) &&
-      b.ownBuffers.allocate(kLayoutBufferReserve)) {
+  if (status == BookStatus::OutOfMemory && options_.leanMemory && fits(layoutBufferReserve()) &&
+      b.ownBuffers.allocate(layoutBufferReserve())) {
     b.session.abort();
     initLayoutArena();
     b.ownArena.init(b.ownBuffers.data(), b.ownBuffers.size());

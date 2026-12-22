@@ -551,6 +551,12 @@ typedef int(XMLCALL *XML_UnknownEncodingHandler)(void *encodingHandlerData,
                                                  const XML_Char *name,
                                                  XML_Encoding *info);
 
+/* XOReader: for the chapters of books. An element like <img> needs no end, an
+   end tag closes the elements in it that are still open, and an end tag
+   without a start does nothing. */
+XMLPARSEAPI(void)
+XO_SetLenient(XML_Parser parser, int lenient);
+
 XMLPARSEAPI(void)
 XML_SetElementHandler(XML_Parser parser, XML_StartElementHandler start,
                       XML_EndElementHandler end);

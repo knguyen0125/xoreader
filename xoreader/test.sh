@@ -49,6 +49,8 @@ fi
 
 # The memory checker finds writes outside a block, which a normal host run
 # survives and the X4 does not.
+# css21.epub runs with the X4's lent size: the layout's tables do not fit
+# beside the engine then (64-bit pointers), so they get a block of their own.
 # It runs beside the renders; its result is read before the panel tests, which
 # use its build.
 memory_checker() {
@@ -56,13 +58,15 @@ memory_checker() {
 if BUILD_NAME=asan XO_EXTRA_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=address" scripts/build.sh >"$ROOT/out/asan-build.txt" 2>&1; then
   if build/asan/bin/xo-render --crosspoint --pages 3 --out out/asan --cache "out/asan/cache-$$" "$FEATURE" >out/asan.txt 2>&1 \
     && build/asan/bin/xo-render --crosspoint --interrupt 7 --pages 3 --out out/asan --cache "out/asan/cache2-$$" "$FEATURE" >>out/asan.txt 2>&1 \
+    && python3 -I tests/css21/make.py out/asan-css21.epub \
+    && XO_LENT=48000 build/asan/bin/xo-render --crosspoint --out out/asan --cache "out/asan/cache3-$$" out/asan-css21.epub >>out/asan.txt 2>&1 \
     && ! grep -q "ERROR: AddressSanitizer\|runtime error" out/asan.txt; then
     echo "   clean"
   else
     grep -m4 "ERROR: AddressSanitizer\|runtime error" out/asan.txt | sed 's/^/   /'
     bad=1
   fi
-  rm -rf "out/asan/cache-$$" "out/asan/cache2-$$"
+  rm -rf "out/asan/cache-$$" "out/asan/cache2-$$" "out/asan/cache3-$$"
 else
   echo "   the build failed: out/asan-build.txt"
   bad=1

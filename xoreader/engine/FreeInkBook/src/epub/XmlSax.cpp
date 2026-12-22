@@ -172,6 +172,7 @@ BookStatus XmlSaxSession::open(BookSource& source, const ZipEntry& entry, Arena&
   XML_SetUserData(parser, &handler);
   XML_SetElementHandler(parser, startElement, endElement);
   XML_SetCharacterDataHandler(parser, characterData);
+  XO_SetLenient(parser, filterHtmlEntities);  // chapters: HTML habits of some books
   parser_ = parser;
   return BookStatus::Ok;
 }

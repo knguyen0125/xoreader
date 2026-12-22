@@ -49,10 +49,10 @@ namespace {
 // index) must fit a single allocation on ESP32-C3-class heaps where ~110 KB
 // contiguous is the practical ceiling. Every KB here is a KB of books that
 // do or don't open.
-constexpr uint32_t kParTextCap = 3072;  // x3 buffers (text/breaks/levels); long paragraphs segment-flush
+constexpr uint32_t kParTextCap = 2048;  // x3 buffers (text/breaks/levels); a longer paragraph goes to the page in parts
 constexpr uint16_t kMaxSpans = 96;
 constexpr uint16_t kMaxRunsPerPage = 304;
-constexpr uint16_t kMaxLinesPerPar = 176;
+constexpr uint16_t kMaxLinesPerPar = 112;
 constexpr uint32_t kPageArenaCap = 7 * 1024;
 constexpr uint8_t kMaxElemDepth = 16;
 constexpr uint16_t kMaxImagesPerPage = 40;  // XOReader: 8 + 32 for table lines
@@ -864,6 +864,12 @@ class LayoutEngine : public XmlHandler {
     free(words_);
   }
 
+  // What init() takes from the buffer arena.
+  static constexpr size_t bufferBytes() {
+    return kParTextCap * 3 + sizeof(Span) * kMaxSpans + sizeof(PageTextRun) * kMaxRunsPerPage + sizeof(PageImage) * kMaxImagesPerPage +
+           sizeof(PageLink) * kMaxLinksPerPage + sizeof(LineRec) * kMaxLinesPerPar + kPageArenaCap + 10 * alignof(max_align_t);
+  }
+
   void setBufferArena(Arena* arena) { bufArena_ = arena; }
   void* styleHeap() const { return styleHeap_; }
   void* styleSheetHeap() const { return styleSheetHeap_; }
@@ -1348,9 +1354,9 @@ class LayoutEngine : public XmlHandler {
   };
 
   struct LineRec {
-    uint32_t start;
-    uint32_t end;
-    int32_t naturalWidth;  // includes the hyphen when kLineHyphen is set
+    uint16_t start;
+    uint16_t end;
+    int16_t naturalWidth;  // includes the hyphen when kLineHyphen is set
     int16_t above, below;  // XOReader: more height for images in the line
     int16_t left, right;   // XOReader: beside a float
     uint16_t spaceCount;   // adjustable spaces (Latin justification)
@@ -2671,8 +2677,8 @@ class LayoutEngine : public XmlHandler {
   void recordLine(uint32_t start, uint32_t end, uint8_t flags, int32_t width16) {
     while (end > start && (parText_[end - 1] == ' ' || parText_[end - 1] == '\n')) --end;
     LineRec& rec = lines_[lineCount_++];
-    rec.start = start;
-    rec.end = end;
+    rec.start = static_cast<uint16_t>(start);
+    rec.end = static_cast<uint16_t>(end);
     rec.flags = flags;
     rec.spaceCount = 0;
     rec.cjkGaps = 0;
@@ -2699,7 +2705,8 @@ class LayoutEngine : public XmlHandler {
       }
       prev = cp;
     }
-    rec.naturalWidth = width16 != kMeasure ? round16(width16) : measureRange(start, end);
+    const int32_t width = width16 != kMeasure ? round16(width16) : measureRange(start, end);
+    rec.naturalWidth = static_cast<int16_t>(width < INT16_MAX ? width : INT16_MAX);
 #if defined(XO_CHECK_WIDTHS)
     if (rec.naturalWidth != measureRange(start, end)) {
       fprintf(stderr, "[width] line %u-%u: %d, measured %d\n", start, end, rec.naturalWidth, measureRange(start, end));
@@ -2707,7 +2714,7 @@ class LayoutEngine : public XmlHandler {
 #endif
     if (flags & kLineHyphen) {
       const Span& span = spanAt(end > start ? end - 1 : start);
-      rec.naturalWidth += params_.font->advance('-', spanSizePx(span), span.flags);
+      rec.naturalWidth = static_cast<int16_t>(rec.naturalWidth + params_.font->advance('-', spanSizePx(span), span.flags));
     }
   }
 
@@ -4664,6 +4671,13 @@ class ChapterLayoutSession::CountingSink : public PageSink {
   PageSink& inner_;
   uint32_t pages_ = 0;
 };
+
+size_t ChapterLayoutSession::bufferBytes() { return LayoutEngine::bufferBytes(); }
+#if FREEINK_BOOK_PROFILE == FREEINK_BOOK_PROFILE_SMALL
+// The X4 has 48,000 B for a layout. Tables, images, :has() and <style> of a
+// chapter take up to 6 KB more (a chapter with all of them: a second block).
+static_assert(sizeof(void*) != 4 || sizeof(LayoutEngine) + LayoutEngine::bufferBytes() <= 42 * 1024, "a layout needs too much memory");
+#endif
 
 BookStatus ChapterLayoutSession::begin(BookSource& bookSource, const ZipCatalog* zip,
                                        BookSource& chapterSource, const ZipEntry& entry,

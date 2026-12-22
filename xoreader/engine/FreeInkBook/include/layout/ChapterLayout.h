@@ -253,8 +253,9 @@ class ChapterLayoutSession {
                    const ZipEntry& entry, const char* chapterHref, const LayoutParams& params,
                    Arena& scratch, PageSink& sink, Arena* parseScratch = nullptr,
                    Arena* prescanScratch = nullptr, Arena* bufferScratch = nullptr);
+  static size_t bufferBytes();  // XOReader: what `bufferScratch` needs
   // XOReader: `bufferScratch` (optional) holds the layout engine's fixed
-  // buffers (paragraph text, spans, runs, lines, page arena: about 29 KB in
+  // buffers (paragraph text, spans, runs, lines, page arena: about 25 KB in
   // the small profile) in place of `scratch`. A host that lays out in a
   // borrowed block passes its idle drawing block here.
 

@@ -540,7 +540,7 @@ bool Reader::layoutPanel(PanelSource& source, const char* href, bool bookStyle, 
   Arena ownArena;
   const ZipCatalog* zip = bookStyle ? &book_ : nullptr;
   BookStatus status = session.begin(*src_, zip, source, entry, href, params, layoutArena_, writer);
-  if (status == BookStatus::OutOfMemory && fits(kLayoutBufferReserve) && ownBuffers.allocate(kLayoutBufferReserve)) {
+  if (status == BookStatus::OutOfMemory && fits(layoutBufferReserve()) && ownBuffers.allocate(layoutBufferReserve())) {
     session.abort();
     initLayoutArena();
     ownArena.init(ownBuffers.data(), ownBuffers.size());

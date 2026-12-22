@@ -528,9 +528,8 @@ class Reader {
   size_t xmlPoolSize_ = 0;
   // Page index read from the file per lookup (no tables in the index block).
   bool lazyIndex() const { return layoutScratch_ != nullptr || options_.leanMemory; }
-  // Layout buffers in the work block: 26.5 KB on the X4 (4-byte pointers),
-  // about 29 KB on a 64-bit host.
-  static constexpr size_t kLayoutBufferReserve = (sizeof(void*) == 4 ? 28 : 34) * 1024;
+  // The layout engine's buffers, when they are not in the lent block.
+  static size_t layoutBufferReserve() { return freeink::book::ChapterLayoutSession::bufferBytes(); }
   size_t layoutScratchSize_ = 0;
   void initLayoutArena();
   // The part of the work block for page data, images and the draw list

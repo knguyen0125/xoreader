@@ -173,17 +173,27 @@ CHAPTERS["long"] = ("h1 { font-size: 2.6em; text-align: center; margin: .5em 0 }
 <p>The next paragraph.</p>
 """ + "\n".join('<p id="n%d">Note %d.</p>' % (i, i) for i in range(1, 121)))
 
+CHAPTERS["damaged"] = ("", """
+<p class="x">Expected: a chapter that is not good XML shows, with all its text.</p>
+<p>A line<br>and the next line, with <b>bold text</b></b> and a tag too many.</p>
+<div><p>An image without an end: <img src="parts.png" alt=""></p></div></div>
+<p class="x">Expected: normal text, not bold: <i>an italic word</p>
+<p>The last paragraph.</p>
+""")
+
 BASE = """
 body { text-align: justify } p { margin: 0; text-indent: 1em } p.x { margin: 1em 0 .3em 0; text-indent: 0; font-style: italic; text-align: left }
 """
 
 
-def png(w, h):
+def png(w, h, part_size=1 << 20):
     """A gray box with a black border."""
     rows = b"".join(b"\0" + bytes(0 if x < 2 or y < 2 or x >= w - 2 or y >= h - 2 else 170 for x in range(w)) for y in range(h))
     part = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+    packed = zlib.compress(rows, 0 if part_size < 1 << 20 else -1)
+    data = b"".join(part(b"IDAT", packed[k:k + part_size]) for k in range(0, len(packed), part_size))
     head = part(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 0, 0, 0, 0))
-    return b"\x89PNG\r\n\x1a\n" + head + part(b"IDAT", zlib.compress(rows)) + part(b"IEND", b"")
+    return b"\x89PNG\r\n\x1a\n" + head + data + part(b"IEND", b"")
 
 
 def main():
@@ -202,6 +212,8 @@ def main():
     for name, w, h in (("small", 12, 16), ("tall", 20, 40), ("wide", 120, 60)):
         entries.append((name + ".png", png(w, h)))
         items.append('<item id="%s.png" href="%s.png" media-type="image/png"/>' % (name, name))
+    entries.append(("parts.png", png(150, 100, 61)))  # many small parts, which reads of 1 KB cut
+    items.append('<item id="parts.png" href="parts.png" media-type="image/png"/>')
     entries.append(("c.opf",
                     '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="u"><metadata '
                     'xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="u">css21</dc:identifier><dc:title>CSS 2.1</dc:title>'

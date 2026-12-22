@@ -242,17 +242,22 @@ BookStatus renderPng(BookSource& source, const ZipEntry& entry, const PageImage&
   pngle_set_draw_callback(pngle, pngDrawCallback);
 
   status = BookStatus::Ok;
+  uint32_t kept = 0;  // bytes that the decoder left: the start of a chunk's header or checksum
   for (;;) {
-    const int32_t n = reader.read(readBuf, kRead);
+    const int32_t n = reader.read(readBuf + kept, kRead - kept);
     if (n < 0) {
       status = BookStatus::IoError;
       break;
     }
     if (n == 0) break;
-    if (pngle_feed(pngle, readBuf, static_cast<size_t>(n)) < 0) {
+    const uint32_t have = kept + static_cast<uint32_t>(n);
+    const int used = pngle_feed(pngle, readBuf, have);
+    if (used < 0 || (used == 0 && have == kRead)) {
       status = BookStatus::ParseError;
       break;
     }
+    kept = have - static_cast<uint32_t>(used);
+    if (kept > 0) memmove(readBuf, readBuf + used, kept);
     if (state.unsupported) {
       status = BookStatus::Unsupported;
       break;
