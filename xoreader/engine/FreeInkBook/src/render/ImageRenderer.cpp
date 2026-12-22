@@ -940,7 +940,7 @@ BookStatus renderJpegProgressive(BookSource& source, const ZipEntry& entry,
             if (!ok) return pj.ioError ? BookStatus::IoError : BookStatus::ParseError;
             pred[ci] += diff;
             if (ci == 0) {  // luma: DC * quant is 8x the block average (level-shifted)
-              const int32_t dc = (pred[ci] << al) * static_cast<int32_t>(q0);
+              const int32_t dc = pred[ci] * (1 << al) * static_cast<int32_t>(q0);
               int32_t gray = 128 + dc / 8;
               if (gray < 0) gray = 0;
               if (gray > 255) gray = 255;

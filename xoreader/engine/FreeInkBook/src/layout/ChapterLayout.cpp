@@ -1006,7 +1006,13 @@ class LayoutEngine : public XmlHandler {
                                           chapterSheet_.ruleCount > 0 ? &chapterSheet_ : nullptr};
         generated_ = cssGeneratedText(sheets, 4);
       }
-      const CssDecl bodyDecl = cssCascade(nullptr);
+      CssDecl bodyDecl = cssCascade(nullptr, false);
+      // Side margins in % on <body> (10 % in all Project Gutenberg books) are
+      // for the window of a browser. This page has its own margins.
+      for (int16_t* v : {&bodyDecl.marginLeftPct, &bodyDecl.marginRightPct, &bodyDecl.paddingLeftPct, &bodyDecl.paddingRightPct}) {
+        if (*v >= kCssOfWidth) *v = 0;
+      }
+      bodyDecl = withWidths(bodyDecl);
       pushState(bodyDecl, true);
       latchParagraphFromStack();
       return;
@@ -1041,6 +1047,15 @@ class LayoutEngine : public XmlHandler {
       tableStart(local, decl, atts);
     }
     if (strcmp(local, "thead") == 0) theadStart();
+    if (strcmp(local, "col") == 0 && tableDepth_ > 0 && tableDepth_ <= kMaxTables) {
+      TableState& t = tables_[tableDepth_ - 1];
+      const char* width = attrLocal(atts, "width");
+      const int pct = width != nullptr && strchr(width, '%') != nullptr ? atoi(width) : decl.widthPct;
+      const int columns = atoi(attrLocal(atts, "span") != nullptr ? attrLocal(atts, "span") : "1");
+      for (int k = 0; k < (columns < 1 ? 1 : columns) && t.colCount < 8; ++k) {
+        t.colPct[t.colCount++] = static_cast<uint8_t>(pct > 0 && pct < 100 ? pct : 0);
+      }
+    }
     if (tracked) {
       cssBottomPx_[cssDepth_ - 1] =
           decl.marginBottomPct > 0
@@ -1506,12 +1521,19 @@ class LayoutEngine : public XmlHandler {
         right = parent.rightInsetPx + extra;
       }
       // The text keeps a width of 8 em: margins of a wide screen cut the
-      // words on a small one. Both sides get smaller in the same way. (In a
-      // table, the columns decide: a quarter of the page.)
+      // words on a small one. Both sides get smaller in the same way. In a
+      // table cell, the text keeps the width of the column's longest word.
       const int32_t parentSum = parent.insetPx + parent.rightInsetPx;
-      int32_t least = inTableRows() ? 0 : params_.baseSizePx * 8;
-      if (least > content) least = content;
+      int32_t least = params_.baseSizePx * 8;
       if (least < content / 4) least = content / 4;
+      if (inTableRows() && tableDepth_ <= kMaxTables) {
+        const TableState& t = tables_[tableDepth_ - 1];
+        const int32_t em = sizePxForPct(next.sizePct);
+        // A little more: the letters come from the nearest font file.
+        const int32_t word = t.cell < t.cols ? minContentPx(*tableInfo_[tableDepth_ - 1], t.cell, em) + em / 4 : 0;
+        least = word < content - parentSum ? word : content - parentSum;
+      }
+      if (least > content) least = content;
       const int32_t most = parentSum > content - least ? parentSum : content - least;
       if (left + right > most) {
         const int32_t ownLeft = left - parent.insetPx, ownRight = right - parent.rightInsetPx;
@@ -3920,6 +3942,8 @@ class LayoutEngine : public XmlHandler {
     uint8_t down[8];     // XOReader: rows that a cell from above still covers, this one included
     uint8_t span;        // colspan of the open cell
     uint8_t held;        // columns that a cell from above covers in this row
+    uint8_t colPct[8];   // the widths of <col>, in %
+    uint8_t colCount;
     uint16_t skip;       // column edges inside a cell of this row
     // Borders (collapsed): table box, column edges, the current row's lines.
     uint8_t box[4];      // table top, right, bottom, left
@@ -4101,7 +4125,8 @@ class LayoutEngine : public XmlHandler {
     const int32_t padL = decl.paddingLeftPct > 0 ? sizePx * decl.paddingLeftPct / 100 : 0;
     const int32_t padR = decl.paddingRightPct > 0 ? sizePx * decl.paddingRightPct / 100 : 0;
     for (uint8_t k = c; !t->fixed && k < c + span; ++k) {
-      fixColumn(*t, k, decl.widthPct < 90 ? decl.widthPct / span : 0, padL + padR, sizePx);  // 90 % and more: no help
+      // A cell with 90 % and more: no help.
+      fixColumn(*t, k, decl.widthPct > 0 && decl.widthPct < 90 ? decl.widthPct / span : 0, padL + padR, sizePx);
     }
     ElemState& s = stack_[stackTop_];
     if (s.align == TextAlign::Justify) s.align = TextAlign::Left;  // a column is too narrow for even gaps
@@ -4291,6 +4316,10 @@ class LayoutEngine : public XmlHandler {
       if (w < minW) w = minW;
     } else if (sumMax <= left) {
       w = maxW;
+    } else if (c < 8 && t.colPct[c] > 0 && sumMin < left) {
+      // <col width>: many tools write equal ones, so the words come first.
+      w = t.avail * t.colPct[c] / 100;
+      if (w < minW) w = minW;
     } else if (sumMin >= left) {
       // Too narrow for the longest words: only the widest columns give
       // space, down to one common width.
@@ -4575,7 +4604,7 @@ class LayoutEngine : public XmlHandler {
     return withWidths(cascadeFor(sheets, 4, ctx, nullptr, pseudo));
   }
 
-  CssDecl cssCascade(const CssDecl* inlineDecl) {
+  CssDecl cssCascade(const CssDecl* inlineDecl, bool widths = true) {
     CssContext ctx;
     ctx.path = cssPath_;
     ctx.depth = cssDepth_;
@@ -4585,7 +4614,8 @@ class LayoutEngine : public XmlHandler {
     ctx.hasCount = hasArgCount_;
     const CssStylesheet* sheets[4] = {&uaSheet_, params_.userStylesheet, params_.stylesheet,
                                       chapterSheet_.ruleCount > 0 ? &chapterSheet_ : nullptr};
-    return withWidths(cascadeFor(sheets, 4, ctx, inlineDecl));
+    const CssDecl d = cascadeFor(sheets, 4, ctx, inlineDecl);
+    return widths ? withWidths(d) : d;
   }
   // Margins and padding in % of the container's width, as % of em (kCssOfWidth).
   CssDecl withWidths(CssDecl d) const {
