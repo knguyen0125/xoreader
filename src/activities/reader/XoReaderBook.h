@@ -96,7 +96,8 @@ class XoReaderBook {
   // The same for one chapter at a time (XoPrepareActivity): the book data
   // stays in memory until endPrepare(); draw no page of the book in between.
   // False: stopped.
-  bool prepareChapter(GfxRenderer& renderer, size_t index, const std::function<bool()>& stop);
+  // images = false: only the text.
+  bool prepareChapter(GfxRenderer& renderer, size_t index, const std::function<bool()>& stop, bool images = true);
   void endPrepare();
   bool prepareAhead(GfxRenderer& renderer, size_t current, const std::function<bool()>& stop, bool* usedScreen);
   // Frees the engine's rebuildable font memory (style tables, open font

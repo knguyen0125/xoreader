@@ -323,6 +323,79 @@ elif ! diff "$GOLD/panel.sha256" "$P/text.sha256" >/dev/null; then
   fail=1
 fi
 
+# A book with many files (tests/many-files): its lists must stay small, its
+# notes must open, large pages must keep the glyph store, and with little
+# memory for font tables the pages are the same or are not made at all.
+echo "== book with many files"
+MANY="$OUT/many"
+mkdir -p "$MANY"
+python3 -I tests/many-files/make.py "$MANY/many-files.epub"
+many() {  # NAME TABLES [options]
+  name="$1"
+  tables="$2"
+  shift 2
+  XO_PAGE_TRACE=1 XO_FONT_TABLES="$tables" build/xo/bin/xo-render "$@" --size 9 --pages 3 --out "$MANY/$name" \
+    --cache "$MANY/$name-cache" "$MANY/many-files.epub" >"$MANY/$name.txt" 2>&1 || true
+}
+many normal 99 --work 64 &
+many lean 99 --crosspoint &
+many one-table 1 --crosspoint &
+many no-table 0 --crosspoint &
+build/xo/bin/xo-panel --notes --out "$MANY/notes" "$MANY/many-files.epub" >"$MANY/notes.txt" 2>&1 &
+wait
+book="$(grep -o 'book [0-9]*' "$MANY/lean.txt" | head -1 | cut -d' ' -f2)"
+own="$(grep -c 'in its own block' "$MANY/lean.txt" || true)"
+echo "   book data ${book:-unknown} B, $own large pages, $(sed 's/.*: //' "$MANY/notes.txt" | tail -1)"
+[ "${book:-99999}" -lt 2000 ] || { echo "   the book data is too large (limit 2000 B)"; fail=1; }
+[ "$own" -gt 0 ] && ! grep -q 'in the whole block' "$MANY/lean.txt" || { echo "   large pages lose the glyph store"; fail=1; }
+grep -q '130 notes opened.* 0 failed' "$MANY/notes.txt" || { echo "   notes do not open"; fail=1; }
+for name in lean one-table; do
+  diff -rq "$MANY/normal" "$MANY/$name" 2>&1 | grep '\.png' | head -3 >"$MANY/$name-diff.txt" || true
+  [ -s "$MANY/$name-diff.txt" ] && { echo "   $name: pages differ"; cat "$MANY/$name-diff.txt"; fail=1; }
+done
+# The index of the book (sim/core/book_index.h): 3,500 files, sorted at
+# once and in parts (the same bytes); and damaged index files, which must be
+# made again: no chapter may fail.
+python3 -I tests/many-files/make.py "$MANY/3500-files.epub" 860 2640
+index() {  # NAME FILES BOOK: renders with the cache that is there, writes the page count
+  XO_INDEX_FILES="$2" build/asan/bin/xo-render --crosspoint --no-png --pages 0 --out "$MANY/$1" --cache "$MANY/$1-cache" \
+    "$MANY/$3.epub" 2>&1 | grep -oE '[0-9]+ chapters.*[0-9]+ pages|(AddressSan|runtime error).*' >"$MANY/$1.txt" || true
+}
+damage() {  # NAME FILE OFFSET: changes 4 bytes ("" cuts the file in half)
+  index "$1" 65535 many-files
+  f="$(find "$MANY/$1-cache" -name "$2")"
+  python3 -I - "$f" "$3" <<'PY'
+import sys
+name, at = sys.argv[1:]
+data = bytearray(open(name, "rb").read())
+if at:
+    data[int(at):int(at) + 4] = b"\x5a\xa5\x5a\xa5"
+else:
+    del data[len(data) // 2:]
+open(name, "wb").write(data)
+PY
+  find "$MANY/$1-cache" -name 's0*' -delete
+  index "$1" 65535 many-files
+}
+index files-all 65535 3500-files &
+index files-parts 300 3500-files &
+damage zip-hash zip.bin 1000 &
+damage zip-place zip.bin 1004 &
+damage zip-cut zip.bin "" &
+damage book-hash book.bin 100 &
+damage book-cut book.bin "" &
+wait
+for name in files-all files-parts; do
+  grep -q '^861 chapters (861 ok, 0 failed)' "$MANY/$name.txt" || { echo "   $name: $(cat "$MANY/$name.txt")"; fail=1; }
+done
+cmp "$(find "$MANY/files-all-cache" -name zip.bin)" "$(find "$MANY/files-parts-cache" -name zip.bin)" || fail=1
+for name in zip-hash zip-place zip-cut book-hash book-cut; do
+  grep -q '^131 chapters (131 ok, 0 failed)' "$MANY/$name.txt" || { echo "   $name: $(cat "$MANY/$name.txt")"; fail=1; }
+done
+echo "   index: 3,500 files, 5 kinds of damage"
+grep -q '(0 ok, 131 failed)' "$MANY/no-table.txt" && [ -z "$(find "$MANY/no-table-cache" -name 's0*')" ] ||
+  { echo "   pages without kerning were saved"; fail=1; }
+
 if [ "$fail" = 0 ]; then
   echo "== PASS"
 else

@@ -97,7 +97,7 @@ int main(int argc, char** argv) {
   options.marginTop = options.marginBottom = 20;
   xo::Reader reader;
   xo::ArenaBudget b = reader.budget();
-  b.book = b.layout = 0;
+  b.layout = 0;
   b.render = 28 * 1024;
   b.sheet = 32 * 1024;
   b.index = 8 * 1024;

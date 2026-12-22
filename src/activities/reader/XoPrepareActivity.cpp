@@ -108,6 +108,7 @@ bool XoPrepareActivity::openNextBook() {
       book_ = EpubReaderActivity::openBookXo(path, renderer, top, right, bottom, left);
     }
     chapter_ = 0;
+    images_ = false;
     working_ = false;
     if (book_ != nullptr) return true;
     LOG_ERR("XO", "[PREP] cannot open %s", path.c_str());
@@ -130,10 +131,17 @@ void XoPrepareActivity::step() {
   // Chapters that are ready take no time: go to the next one with work.
   while (chapter_ < chapters && !stop()) {
     book_->chapter(static_cast<size_t>(chapter_));
-    if (!book_->reader().prepared(static_cast<size_t>(chapter_))) break;
+    const auto c = static_cast<size_t>(chapter_);
+    if (!(images_ ? book_->reader().prepared(c) : book_->reader().textPrepared(c))) break;
     ++chapter_;
   }
   if (stop()) return;
+  if (chapter_ >= chapters && !images_) {
+    images_ = true;  // Cancel from here on loses only images
+    chapter_ = 0;
+    if (working_) drawn_ = false;
+    return;
+  }
   if (chapter_ >= chapters) {
     LOG_INF("XO", "[PREP] book %u ready: %d chapters", static_cast<unsigned>(bookIndex_), chapters);
     if (overReader_) {
@@ -154,7 +162,7 @@ void XoPrepareActivity::step() {
   const size_t from = chapter_ > 0 ? epub_->getCumulativeSpineItemSize(chapter_ - 1) : 0;
   const bool large = epub_->getCumulativeSpineItemSize(chapter_) - from > kLargeChapter;
   if (millis() - drawnMs_ > (large ? kDrawEveryMs / 4 : kDrawEveryMs)) draw();
-  if (book_->prepareChapter(renderer, static_cast<size_t>(chapter_), stop)) ++chapter_;
+  if (book_->prepareChapter(renderer, static_cast<size_t>(chapter_), stop, images_)) ++chapter_;
 }
 
 void XoPrepareActivity::draw() {
@@ -187,7 +195,8 @@ void XoPrepareActivity::draw() {
                                        epub_->getTitle().c_str(), 2, true, EpdFontFamily::BOLD);
       y += line;
       const int chapters = epub_->getSpineItemsCount();
-      snprintf(text, sizeof(text), tr(STR_PREPARE_CHAPTER_N), std::min(chapter_ + 1, chapters), chapters);
+      snprintf(text, sizeof(text), images_ ? tr(STR_PREPARE_IMAGES_N) : tr(STR_PREPARE_CHAPTER_N),
+               std::min(chapter_ + 1, chapters), chapters);
       renderer.drawCenteredText(UI_10_FONT_ID, y, text);
       y += line;
       const size_t done = chapter_ > 0 ? epub_->getCumulativeSpineItemSize(chapter_ - 1) : 0;

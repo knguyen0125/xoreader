@@ -129,27 +129,34 @@ class SdCacheStorage : public CacheStorage {
   }
   bool exists(const char* name) override { return Storage.exists(path(name).c_str()); }
   bool remove(const char* name) override {
-    closeRead();
+    closeRead(name);
     return Storage.remove(path(name).c_str());
   }
   int64_t fileSize(const char* name) override {
+    if (ReadFile* open = opened(name)) return static_cast<int64_t>(open->file.fileSize());
     HalFile f = Storage.open(path(name).c_str(), O_RDONLY);
     return f ? static_cast<int64_t>(f.fileSize()) : -1;
   }
   int32_t readAt(const char* name, uint32_t offset, void* dst, uint32_t len) override {
     IoTimer t(gIo.cacheRead);
-    if (readName_ != name || !readFile_) {
-      readFile_ = Storage.open(path(name).c_str(), O_RDONLY);
-      readName_ = name;
+    ReadFile* r = opened(name);
+    if (r == nullptr) {
+      r = &reads_[0];
+      for (ReadFile& other : reads_) {
+        if (other.lastUse < r->lastUse) r = &other;
+      }
+      r->close();
+      r->file = Storage.open(path(name).c_str(), O_RDONLY);
       LOG_DBG("XO", "[MEM] reading %s: free %u", name,
               static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
-      if (!readFile_) return -1;
+      if (!r->file) return -1;
+      r->name = name;
     }
-    if (!readFile_.seekSet(offset)) return -1;
-    return readFile_.read(dst, len);
+    r->lastUse = ++useClock_;
+    if (!r->file.seekSet(offset)) return -1;
+    return r->file.read(dst, len);
   }
   bool beginWrite(const char* name) override {
-    closeRead();
     writeName_ = name;
     for (const char* tmp : {"write.tmp", "write2.tmp"}) {  // the second one if the first cannot be written
       tmpName_ = tmp;
@@ -175,6 +182,7 @@ class SdCacheStorage : public CacheStorage {
             static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
     writeFile_.flush();
     if (!writeFile_.close()) return false;
+    closeRead(writeName_.c_str());  // the old file with this name
     const std::string to = path(writeName_.c_str()), from = path(tmpName_);
     Storage.remove(to.c_str());
     if (Storage.rename(from.c_str(), to.c_str())) return true;
@@ -210,16 +218,34 @@ class SdCacheStorage : public CacheStorage {
     return static_cast<bool>(swapFile_);
   }
   std::string path(const char* name) const { return dir_ + "/" + name; }
-  // HalFile asserts on close() when it was never opened.
-  void closeRead() {
-    if (readFile_) readFile_.close();
-    readName_.clear();
+  // The files read last stay open (about 0.6 KB each): the book's index, a
+  // page file and an unzipped file. To open one again means a search by name,
+  // which takes 100 ms in a folder with 750 files.
+  struct ReadFile {
+    HalFile file;
+    std::string name;
+    uint32_t lastUse = 0;
+    void close() {
+      if (file) file.close();  // HalFile asserts on close() when it was never opened
+      file = HalFile();
+      name.clear();
+      lastUse = 0;
+    }
+  };
+  ReadFile* opened(const char* name) {
+    for (ReadFile& r : reads_) {
+      if (r.file && r.name == name) return &r;
+    }
+    return nullptr;
   }
+  void closeRead(const char* name) {
+    if (ReadFile* r = opened(name)) r->close();
+  }
+  ReadFile reads_[3];
+  uint32_t useClock_ = 0;
   std::string dir_;
-  std::string readName_;
   std::string writeName_;
   const char* tmpName_ = "";
-  HalFile readFile_;
   HalFile writeFile_;
   HalFile swapFile_;
 };
@@ -349,10 +375,9 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
   // while a page is drawn, the page index and the XML parser during a
   // layout. The book data and the stylesheet (20-35 KB, sized to the book)
   // live only during an open, a layout or an image decode.
-  budget.book = 0;
   budget.layout = 0;
   budget.render = 24 * 1024;
-  budget.sheet = 32 * 1024;  // a cap: the sheet goes into the book block when it fits
+  budget.sheet = 32 * 1024;  // a cap
   budget.index = 8 * 1024;   // the page index of one chapter being laid out: 768 pages
   budget.glyph = 0;
   reader_->setBudget(budget);
@@ -559,9 +584,10 @@ int32_t XoReaderBook::pageForText(const size_t index, const Want& want) {
   return page < 0 && c.laidOut && !c.partial ? static_cast<int32_t>(c.pages) - 1 : page;
 }
 
-bool XoReaderBook::prepareChapter(GfxRenderer& renderer, const size_t index, const std::function<bool()>& stop) {
+bool XoReaderBook::prepareChapter(GfxRenderer& renderer, const size_t index, const std::function<bool()>& stop,
+                                  const bool images) {
   reader_->findChapter(index);
-  if (reader_->prepared(index)) return true;
+  if (images ? reader_->prepared(index) : reader_->textPrepared(index)) return true;
   if (!preparing_) {
     releaseUiGlyphs(renderer);
     if (!reader_->paused() && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < kLayoutMinFree) trimMemory();
@@ -574,10 +600,13 @@ bool XoReaderBook::prepareChapter(GfxRenderer& renderer, const size_t index, con
   uint32_t asked = 0;  // the time of the first "yes": how long the work takes to end
   bool done = true;
   withFrameBufferScratch(renderer, *reader_, [&] {
-    done = reader_->prepareChapter(index, [&] {
-      if (asked == 0 && stop()) asked = millis();
-      return asked != 0;
-    }) != xo::Reader::Prepared::Stopped;
+    done = reader_->prepareChapter(
+               index,
+               [&] {
+                 if (asked == 0 && stop()) asked = millis();
+                 return asked != 0;
+               },
+               images) != xo::Reader::Prepared::Stopped;
   });
   logLayout("PREP", index, t0);
   if (gIo.swapIn.count + gIo.swapOut.count > io0.swapIn.count + io0.swapOut.count) {

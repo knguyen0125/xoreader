@@ -363,6 +363,145 @@ BookStatus parsePackage(BookSource& source, const ZipEntry& entry, const char* o
 }
 
 // ---------------------------------------------------------------------------
+// XOReader: the reading order alone
+
+namespace {
+
+class OrderHandler : public XmlHandler {
+ public:
+  OrderHandler(Arena& arena, const char* opfDir) : arena_(arena), opfDir_(opfDir) {}
+
+  void onStartElement(const char* name, const char** atts) override {
+    if (localIs(name, "manifest")) {
+      ++inManifest_;
+    } else if (localIs(name, "spine")) {
+      ++inSpine_;
+    } else if (inManifest_ > 0 && localIs(name, "item")) {
+      const char* id = attrLocal(atts, "id");
+      const char* href = attrLocal(atts, "href");
+      const char* mediaType = attrLocal(atts, "media-type");
+      if (id == nullptr || href == nullptr) return;
+      const bool isCss = mediaType != nullptr && strcmp(mediaType, "text/css") == 0;
+      if (paths == nullptr) {
+        cssCount += isCss ? 1 : 0;
+        return;
+      }
+      // An id's first item counts, as in parsePackage.
+      const uint32_t idHash = ZipCatalog::hashPath(id);
+      bool inOrder = false;
+      for (size_t s = 0; s < spineUsed && !inOrder; ++s) inOrder = ids[s] == idHash && !found[s];
+      if (!inOrder && !isCss) return;
+      const size_t mark = arena_.mark();
+      const char* path = resolveHref(arena_, opfDir_, href, nullptr);
+      if (path == nullptr) {
+        outOfMemory = true;
+        return;
+      }
+      const uint32_t hash = ZipCatalog::hashPath(path);
+      arena_.release(mark);
+      for (size_t s = 0; s < spineUsed && inOrder; ++s) {
+        if (ids[s] != idHash || found[s]) continue;
+        paths[s] = hash;
+        found[s] = true;
+      }
+      if (isCss && cssUsed < cssCount) css[cssUsed++] = hash;
+    } else if (paths == nullptr && inSpine_ > 0 && localIs(name, "itemref") && spineUsed < spineCap) {
+      const char* idref = attrLocal(atts, "idref");
+      if (idref != nullptr) ids[spineUsed++] = ZipCatalog::hashPath(idref);
+    }
+  }
+
+  void onEndElement(const char* name) override {
+    if (localIs(name, "manifest")) {
+      if (inManifest_ > 0) --inManifest_;
+    } else if (localIs(name, "spine")) {
+      if (inSpine_ > 0) --inSpine_;
+    }
+  }
+
+  // First pass: ids, spineUsed and cssCount. Second pass (paths is set): the others.
+  uint32_t* ids = nullptr;
+  size_t spineCap = 0;
+  size_t spineUsed = 0;
+  uint32_t* paths = nullptr;
+  bool* found = nullptr;
+  uint32_t* css = nullptr;
+  size_t cssCount = 0;
+  size_t cssUsed = 0;
+  bool outOfMemory = false;
+
+ private:
+  Arena& arena_;
+  const char* opfDir_;
+  int inManifest_ = 0;
+  int inSpine_ = 0;
+};
+
+}  // namespace
+
+BookStatus readReadingOrder(BookSource& source, const ZipCatalog& zip, Arena& bookArena, Arena& scratch,
+                            ReadingOrder* out) {
+  // A copy: an entry of a catalog on the SD card is valid for a few lookups only.
+  if (const ZipEntry* found = zip.find("META-INF/encryption.xml")) {
+    const ZipEntry encryption = *found;
+    xmlutil::EncryptionScan scan;
+    const size_t mark = scratch.mark();
+    const BookStatus status = XmlSax::parseEntry(source, encryption, scratch, scan);
+    scratch.release(mark);
+    if (status != BookStatus::Ok || scan.contentEncrypted) return BookStatus::Encrypted;
+  }
+  const ZipEntry* found = zip.find("META-INF/container.xml");
+  if (found == nullptr) return BookStatus::NotEpub;
+  const ZipEntry container = *found;
+  const char* opfPath = nullptr;
+  BookStatus status = parseContainer(source, container, bookArena, scratch, &opfPath);
+  if (status != BookStatus::Ok) return status;
+  found = zip.find(opfPath);
+  if (found == nullptr) return BookStatus::NotEpub;
+  const ZipEntry opf = *found;
+  char opfDir[kMaxPath];
+  if (!dirName(opfPath, opfDir, sizeof(opfDir))) return BookStatus::Unsupported;
+
+  PackageHandler counter(PackageHandler::Mode::Count, bookArena, opfDir);
+  status = XmlSax::parseEntry(source, opf, scratch, counter);
+  if (status != BookStatus::Ok) return status;
+  if (counter.outOfMemory) return BookStatus::OutOfMemory;
+  if (counter.manifestCount == 0 || counter.spineCount == 0) return BookStatus::NotEpub;
+
+  OrderHandler order(bookArena, opfDir);
+  order.ids = bookArena.allocArray<uint32_t>(counter.spineCount);
+  if (order.ids == nullptr) return BookStatus::OutOfMemory;
+  order.spineCap = counter.spineCount;
+  status = XmlSax::parseEntry(source, opf, scratch, order);
+  if (status != BookStatus::Ok) return status;
+
+  OrderHandler fill(bookArena, opfDir);
+  fill.ids = order.ids;
+  fill.spineUsed = order.spineUsed;
+  fill.cssCount = order.cssCount;
+  fill.paths = bookArena.allocArray<uint32_t>(order.spineUsed + 1);
+  fill.found = bookArena.allocArray<bool>(order.spineUsed + 1);
+  fill.css = bookArena.allocArray<uint32_t>(order.cssCount + 1);
+  if (fill.paths == nullptr || fill.found == nullptr || fill.css == nullptr) return BookStatus::OutOfMemory;
+  status = XmlSax::parseEntry(source, opf, scratch, fill);
+  if (status != BookStatus::Ok) return status;
+  if (fill.outOfMemory) return BookStatus::OutOfMemory;
+
+  // References without an item are dropped.
+  size_t count = 0;
+  for (size_t s = 0; s < fill.spineUsed; ++s) {
+    if (fill.found[s]) fill.paths[count++] = fill.paths[s];
+  }
+  if (count == 0) return BookStatus::NotEpub;
+  out->metadata = counter.metadata;
+  out->spine = fill.paths;
+  out->spineCount = count;
+  out->css = fill.css;
+  out->cssCount = fill.cssUsed;
+  return BookStatus::Ok;
+}
+
+// ---------------------------------------------------------------------------
 // EPUB 3 nav document
 
 namespace {

@@ -153,7 +153,7 @@ int main(int argc, char** argv) {
     SDL_RenderCopy(renderer, texture, nullptr, nullptr);
     SDL_RenderPresent(renderer);
     char title[256];
-    snprintf(title, sizeof(title), "%s  |  chapter %zu/%zu  page %u/%u  |  %u pt", reader.metadata().title,
+    snprintf(title, sizeof(title), "%s  |  chapter %zu/%zu  page %u/%u  |  %u pt", reader.book().title(),
              pos.chapter + 1, reader.chapterCount(), pos.page + 1, reader.layoutChapter(pos.chapter).pages,
              reader.options().sizePt);
     SDL_SetWindowTitle(window, title);

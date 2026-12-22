@@ -47,6 +47,19 @@ BookStatus parseNcxToc(BookSource& source, const ZipEntry& entry, const char* do
                        Arena& bookArena, Arena& scratch, TocEntry** entriesOut,
                        size_t* countOut);
 
+// XOReader: what reading needs of a book, for an index file: the files of the
+// reading order and the CSS files, as ZipCatalog::hashPath of their names. No
+// manifest and no table of contents. Checks for encryption, as Book::open.
+struct ReadingOrder {
+  BookMetadata metadata;
+  uint32_t* spine = nullptr;
+  size_t spineCount = 0;
+  uint32_t* css = nullptr;  // in the order of the manifest
+  size_t cssCount = 0;
+};
+BookStatus readReadingOrder(BookSource& source, const ZipCatalog& zip, Arena& bookArena, Arena& scratch,
+                            ReadingOrder* out);
+
 // Path helpers shared by the parsers (exposed for tests).
 //
 // resolveHref percent-decodes `href`, resolves it against `baseDir` handling

@@ -426,30 +426,34 @@ Reader::NoteResult Reader::openNote(size_t chapterIndex, const char* file, const
     }
   } lean{options_.leanMemory ? this : nullptr};
   if (!loadBook(error)) return NoteResult::Failed;
-  const char* path = file[0] != 0 ? file : chapters_[chapterIndex].href;
-  const ZipEntry* entry = book_.zip().find(path);
-  if (entry == nullptr) {
-    *error = std::string("no file ") + path;
+  const ZipEntry* found = file[0] != 0 ? book_.find(file) : book_.spineEntry(chapterIndex);
+  if (found == nullptr) {
+    *error = std::string("no file ") + file;
     return NoteResult::Failed;
   }
-  if (!isExtracted(*entry) && !extractEntry(*entry)) {
+  // Copies: the index keeps an entry for a few lookups only.
+  const std::string href = found->name;
+  const char* path = href.c_str();
+  ZipEntry entry = *found;
+  entry.name = path;
+  if (!isExtracted(entry) && !extractEntry(entry)) {
     *error = "cannot unzip the note file";
     return NoteResult::Failed;
   }
   uint32_t from = 0, to = 0;
   char index[48];
   noteIndexName(path, index, sizeof(index));
-  const NoteResult found = ensureNoteIndex(*entry, index) ? findNote(*entry, index, id, &from, &to) : NoteResult::Failed;
-  if (found != NoteResult::Opened) {
-    *error = std::string(found == NoteResult::NotANote ? "not a note: " : "no note ") + id;
-    return found;
+  const NoteResult result = ensureNoteIndex(entry, index) ? findNote(entry, index, id, &from, &to) : NoteResult::Failed;
+  if (result != NoteResult::Opened) {
+    *error = std::string(result == NoteResult::NotANote ? "not a note: " : "no note ") + id;
+    return result;
   }
   PanelSource source;
   source.prefix = "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\"><body><div>";
   source.suffix = "</div></body></html>";
   source.store = store_;
   char name[48];
-  extractName(*entry, name, sizeof(name));
+  extractName(entry, name, sizeof(name));
   source.file = name;
   source.from = from;
   source.length = to - from;
@@ -534,7 +538,7 @@ bool Reader::layoutPanel(PanelSource& source, const char* href, bool bookStyle, 
   ChapterLayoutSession session;
   MemBlock ownBuffers;
   Arena ownArena;
-  const ZipCatalog* zip = bookStyle ? &book_.zip() : nullptr;
+  const ZipCatalog* zip = bookStyle ? &book_ : nullptr;
   BookStatus status = session.begin(*src_, zip, source, entry, href, params, layoutArena_, writer);
   if (status == BookStatus::OutOfMemory && fits(kLayoutBufferReserve) && ownBuffers.allocate(kLayoutBufferReserve)) {
     session.abort();
@@ -543,6 +547,7 @@ bool Reader::layoutPanel(PanelSource& source, const char* href, bool bookStyle, 
     status = session.begin(*src_, zip, source, entry, href, params, layoutArena_, writer, nullptr, nullptr, &ownArena);
   }
   while (status == BookStatus::Ok && !session.done()) status = session.step(8);
+  if (family_->tablesMissing()) status = BookStatus::OutOfMemory;
   const uint32_t pages = session.pagesEmitted();
   writer.setTotalChars(session.totalChars());
   bool ok = status == BookStatus::Ok && pages > 0;
