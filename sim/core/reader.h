@@ -87,6 +87,7 @@ struct ChapterInfo {
   bool buildChecked = false;  // the cache files were looked at
   bool secondFile = false;    // the best pages are in the cache file with the "b" name
   bool imagesReady = false;   // every image of its pages is decoded, or it has none (prepareChapter)
+  uint8_t scanFlags = 0;      // what the chapter contains (ChapterScan), 0: not known yet
   uint32_t totalPages = 0;    // partial: an estimate of the pages of the whole chapter; else = pages
 };
 
@@ -453,7 +454,7 @@ class Reader {
   void extractName(const freeink::book::ZipEntry& entry, char* out, size_t cap) const;
   bool isExtracted(const freeink::book::ZipEntry& entry);
   bool extractEntry(const freeink::book::ZipEntry& entry, freeink::book::ChapterScan* scan = nullptr);
-  void extractChapterFiles(const ChapterInfo& info, const freeink::book::ZipEntry& entry);
+  void extractChapterFiles(ChapterInfo& info, const freeink::book::ZipEntry& entry);
   struct PanelSource;
   void noteIndexName(const char* path, char* out, size_t cap) const;
   bool ensureNoteIndex(const freeink::book::ZipEntry& entry, const char* index);

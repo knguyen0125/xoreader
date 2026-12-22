@@ -164,11 +164,11 @@ bool Reader::extractEntry(const ZipEntry& entry, ChapterScan* scan) {
 
 // Extracts the chapter, then each compressed image it refers to, so that
 // layout (and later drawing) reads them with no inflate state.
-void Reader::extractChapterFiles(const ChapterInfo& info, const ZipEntry& entry) {
+void Reader::extractChapterFiles(ChapterInfo& info, const ZipEntry& entry) {
   constexpr uint8_t kDeflate = 8;
   // What the chapter contains: found while it is unzipped, else in one pass.
   ChapterScan scan;
-  params_.chapterFlags = 0;
+  params_.chapterFlags = info.scanFlags;  // from an earlier, stopped layout
   if (entry.method == kDeflate && !isExtracted(entry) && extractEntry(entry, &scan)) {
     params_.chapterFlags = ChapterScan::kKnown | scan.flags;
   }
@@ -177,6 +177,7 @@ void Reader::extractChapterFiles(const ChapterInfo& info, const ZipEntry& entry)
     params_.chapterFlags = ChapterLayout::scanChapter(*src_, entry, layoutArena_);
     layoutArena_.reset();
   }
+  if (!interrupted_) info.scanFlags = params_.chapterFlags;
   if ((params_.chapterFlags & ChapterScan::kImages) == 0) return;
   std::vector<uint32_t> hashes;
   ChapterLayout::collectImages(

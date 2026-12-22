@@ -22,7 +22,8 @@ opened File Transfer and "Join Network" on the X4.
 import argparse, glob, os, struct, subprocess, sys, time, zlib
 
 
-SCREENS = {b"Home", b"EpubReader", b"EpubReaderMenu", b"EpubReaderChapterSelection", b"XoPanel", b"XoPrepare"}
+SCREENS = {b"Home", b"EpubReader", b"EpubReaderMenu", b"EpubReaderChapterSelection", b"XoPanel", b"XoPrepare",
+           b"Library"}
 
 
 def write_png(path, width, height, rows):

@@ -4,7 +4,7 @@ This file tells a new agent (or person) what XOReader is, what is done, how to b
 
 **Rule: keep this file current.** When a change adds a feature, a measurement, a pitfall or an open task, update the matching section in the same commit. Update the "Last updated" line.
 
-Last updated: 2026-12-22 (final read counts, lowest free memory corrected).
+Last updated: 2026-12-22 (chapters prepared ahead, Prepare Book, image decode memory).
 
 ## 1. What XOReader is
 
@@ -64,7 +64,7 @@ XOReader is a custom firmware for Xteink-class e-readers that focuses on typogra
 | a definition panel shows | 105,100 |
 | a chapter layout runs (lowest moment, short) | 34,200 to 43,400 (290-page note chapter: 34,160) |
 | a note is laid out (lowest moment, short) | 40,300 |
-| an image is decoded (lowest moment, short) | 34,400 |
+| chapters are prepared, images decoded too (lowest moment, short) | 50,500 (Book N and Book V; 24,000-34,400 before the PNG decoder got its place in the lent block) |
 
 Page draw: median about 60 ms, 30-55 ms for text pages with warm glyphs. An image page takes 2.5 s the first time.
 
@@ -92,6 +92,16 @@ Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the no
 | Files | `ready.bin` in the book's cache folder: which chapters are prepared. |
 | Host test | `xo-render --crosspoint --interrupt SEED`: random stops; `test.sh` runs it on 11 books. |
 
+| Measured on the X4 (empty cache) | Time |
+|---|---|
+| Next chapter, prepared | a page turn: draw 50-85 ms + 0.5 s refresh, no box |
+| Jump to a chapter that is not ready (47 pages) | first page after 0.86 s of layout, no box |
+| Jump to the 467-page note chapter of Book V | first page after 1.4 s of layout, no box (was 21 s behind a box); the rest in 21 s while the page shows |
+| Background work stops after a press | 0-62 ms, 129 ms at most |
+| Prepare Book, Book N (65 chapters, 11 of them laid out before) | 97 s |
+
+A restored tag of the state before this work: `v0.1.0-night-100kb` in both repositories; its firmware is `out/x4-backup/xoreader-v0.1.0-night-100kb.bin`.
+
 **Few SD reads.** `scripts/count-reads.sh BOOK.epub...` counts font reads by kind with the X4's cache sizes. Two files in the cache folder keep what earlier work read: `fonts.bin` (kerning, class, record and advance caches, from layout to layout) and `glyphs.bin` (the glyph store, over a layout and a restart). The glyph store drops its least used glyphs when it is nearly full.
 
 | Font reads (host, X4 cache sizes) | Before | Now |
@@ -105,13 +115,15 @@ Drive the X4 from the Mac: `scripts/x4-drive.py` flashes, records and sends line
 
 ### Device state now
 
-The X4 runs the CrossPoint POC (`xoreader-firmware`, `pio run -e xoreader`, commit `c5cd07ff`). To go back to the spike, flash `device/x4-spike/.pio/build/x4/firmware.bin`; to CrossPoint 2.1.0, `out/x4-backup/crosspoint-2.1.0-x3-x4.bin`.
+The X4 runs the CrossPoint POC (`xoreader-firmware`, `pio run -e xoreader`, branch `xoreader-engine`). To go back to the spike, flash `device/x4-spike/.pio/build/x4/firmware.bin`; to CrossPoint 2.1.0, `out/x4-backup/crosspoint-2.1.0-x3-x4.bin`.
 
 ### To-do (in priority order)
 
 New after the night of 2026-12-22:
 
-- **The lowest free memory during a layout** has a short dip of 11-20 KB below the known blocks (34-43 KB free). Find the block. An image decode also falls to 34 KB.
+- **The lowest free memory during a layout** had a short dip of 11-20 KB below the known blocks (34-43 KB free). Not seen in the preparation runs (50.5 KB at the lowest). Measure again, then find the block or remove this item.
+- **Battery use of the background work** is not measured.
+- **A press deep in a very long chapter** that is not complete shows the box once and finishes the chapter (up to 21 s). It happens only when pages turn faster than the background work.
 - **"Book data" costs 200-350 ms before each new chapter** (OPF, TOC, ZIP list and stylesheet are read again). Idea: keep the parsed stylesheet in a cache file.
 - **Test Up and Down in the word selection by hand.** The serial test keys have only Next and Previous.
 - **The menu shows "Create Clipping", which does nothing with the engine yet.**
