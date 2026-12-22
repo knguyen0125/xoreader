@@ -1,13 +1,10 @@
-# Corpus books for ./test.sh, relative to $CORPUS (default ~/books).
-# Chosen for coverage: SE books, raw :has(), calibre line-height, Vietnamese,
-# large books, and a book whose compressed CSS once lost rules at 64 KB.
-(a book of the local collection)
-(a book of the local collection)
-(a book of the local collection)
-(a book of the local collection)
-(a book of the local collection)
-(a book of the local collection)
-(a book of the local collection)
-(a book of the local collection)
-(a book of the local collection)
-(a book of the local collection)
+# The corpus of ./test.sh is a list of EPUB files on the tester's own disk.
+# The books and their names are not in git. To use the references of this
+# folder, write the paths into corpus.local.txt (git ignores it), one absolute
+# path for each line, always in the same sequence: line 1 is corpus-01.
+#
+# Chosen for coverage: 1-3 books with much CSS and :has(), 4 and 7 line-height
+# of calibre, 5 Vietnamese with many endnotes, 8 a very large book, 10 a book
+# whose compressed CSS once lost rules at 64 KB.
+#
+# Other books: ./test.sh --update writes new references for them.

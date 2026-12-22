@@ -2,6 +2,8 @@
 
 This file tells a new agent (or person) what XOReader is, what is done, how to build and test it, and the pitfalls found so far.
 
+**Rule: this repository is public.** Names of books, private links, text or pictures of books do not go into files or commit messages. Use the names Book V, Book N and so on; `xoreader/NOTES.local.md` (not in git) says which books they are.
+
 **Rule: keep this file current.** When a change adds a feature, a measurement, a pitfall or an open task, update the matching section in the same commit. Update the "Last updated" line.
 
 Last updated: 2026-12-22 (source positions, clippings, landscape, Noto Sans as the default font, text files).
@@ -33,7 +35,7 @@ Paths below are relative to `xoreader/`, but `src/...`, `lib/...` and `platformi
 | Firmware part | `src/activities/reader/Xo*.{h,cpp}`, `EpubReaderActivity.cpp` (`renderBookXo`, `prepareXo`), `env:xoreader` in `platformio.ini` |
 | Font build (scripts only; it downloads the sources) | `fonts/` (`fonts/README.md`) |
 | Decisions (ADRs) | `decisions/` |
-| Report of the night of 2026-12-22 (memory, speed, endnotes, dictionary), for people | (private page) |
+| Report of the night of 2026-12-22 (memory, speed, endnotes, dictionary), for people | link in `xoreader/NOTES.local.md` |
 | Test books | `tests/se-probe/` (28 CSS checks), `tests/se-features/` (feature book with a checklist) |
 | X4 flash backups and device logs | `out/x4-backup/` (not in git) |
 
@@ -211,7 +213,7 @@ Older items:
 
 ## 3. Build and test (host)
 
-**Run `xoreader/test.sh` before every commit that touches `xoreader/`.** It builds the host tools, checks that the engine uses no CrossPoint header, checks `BuiltInSheet.inc`, runs the CSS probe, and compares 1,385 rendered pages (the feature book with and without AA and with three sets of text settings, plus 10 corpus books at `--work 64`) and the page counts with `tests/golden`. It also checks the place of each word in the source, and the frame in landscape and upside down (`xo-render --turn`). About 45 s; independent parts run at the same time. After an intended change: look at the new pages in `out/test/changed/` (the old feature book pages are in `tests/golden/feature/`), then run `./test.sh --update` and commit the new references with the change. The corpus books are listed in `tests/golden/corpus.txt` (not in git; `$CORPUS`, default `~/books`).
+**Run `xoreader/test.sh` before every commit that touches `xoreader/`.** It builds the host tools, checks that the engine uses no CrossPoint header, checks `BuiltInSheet.inc`, runs the CSS probe, and compares 1,385 rendered pages (the feature book with and without AA and with three sets of text settings, plus 10 corpus books at `--work 64`) and the page counts with `tests/golden`. It also checks the place of each word in the source, and the frame in landscape and upside down (`xo-render --turn`). About 45 s; independent parts run at the same time. After an intended change: look at the new pages in `out/test/changed/` (the old feature book pages are in `tests/golden/feature/`), then run `./test.sh --update` and commit the new references with the change. The corpus books and their names are not in git: `tests/golden/corpus.local.txt` lists them on Human's Mac (`tests/golden/corpus.txt` explains it). Without the list, only the feature book is tested.
 
 
 ```sh
@@ -225,7 +227,7 @@ XO_STORE_TRACE=1 build/xo/bin/xo-render --work 64 --check-x4-planes ...  # glyph
 XO_MEM_TRACE=1 build/xo/bin/xo-render ...             # layout block split: engine object, init buffers, parser
 ```
 
-The corpus is in `~/books` (303 EPUB files). A layout change must give the same pages at `--work 64` and `--work 100` on the corpus.
+A layout change must give the same pages at `--work 64` and `--work 100` on the whole corpus (303 EPUB files; the folder is in `xoreader/NOTES.local.md`).
 
 ## 4. X4 device
 
@@ -234,7 +236,7 @@ Warning: Flash only the app at 0x10000. Do not erase or write other regions. The
 | Item | Value |
 |---|---|
 | Device | Xteink X4: ESP32-C3, 16 MB flash, SSD1677 800×480. No unlocker needed. |
-| Port | `/dev/cu.usbmodem*` (was `/dev/cu.usbmodem1`) |
+| Port | `/dev/cu.usbmodem*` |
 | Full flash backup (verified) | `out/x4-backup/witch-reader-full-2026-12-20.bin` |
 | CrossPoint 2.1.0 app (baseline) | `out/x4-backup/crosspoint-2.1.0-x3-x4.bin` |
 | SD card | `/fonts/XO-Bitter-CJK/*.cpfont`, `/xo/book.epub` (sample book), `/.crosspoint/xo/` (caches). Stage with `scripts/stage-x4-sd.sh`. |

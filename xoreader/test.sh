@@ -12,15 +12,14 @@
 #                                book with and without AA and with other text
 #                                settings, corpus books)
 #   tests/golden/counts.tsv      chapters and pages per book
-# Corpus books are not in git: tests/golden/corpus.txt lists them under
-# $CORPUS (default ~/books); a missing book is skipped
-# with a warning. Corpus renders use the X4 work block (--work 64) and the
-# first 2 pages of each chapter.
+# Corpus books are not in git, and neither are their names: each tester has a
+# list in tests/golden/corpus.local.txt (see corpus.txt). Without it, only the
+# books of this repository are tested. Corpus renders use the X4 work block
+# (--work 64) and the first 2 pages of each chapter.
 set -e
 export LC_ALL=C  # the reference lists are sorted: the same order in every session
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 cd "$ROOT"
-CORPUS="${CORPUS:-$HOME/books}"
 GOLD="$ROOT/tests/golden"
 OUT="$ROOT/out/test"
 UPDATE=0
@@ -116,20 +115,27 @@ render feature-spaced "$FEATURE" --word-space 150 --letter-space 4 --align left 
 renders="$renders $!"
 render feature-nocss "$FEATURE" --no-book-style --focus --letter-space -4 --indent-pct 100 &
 renders="$renders $!"
-while IFS= read -r rel; do
-  case "$rel" in ''|'#'*) continue ;; esac
-  book="$CORPUS/$rel"
+number=0
+panelbooks=""
+[ -f "$GOLD/corpus.local.txt" ] || echo "   no corpus books (tests/golden/corpus.txt)"
+while IFS= read -r book; do
+  case "$book" in ''|'#'*) continue ;; esac
+  number=$((number + 1))
+  name="$(printf 'corpus-%02d' "$number")"
   if [ ! -f "$book" ]; then
-    echo "   warning: skipped (not found): $rel"
+    echo "   warning: skipped (not found): $name"
     continue
   fi
-  name="$(basename "$rel" .epub | tr -c 'A-Za-z0-9_.-\n' '_' | cut -c1-48)"
-  names="$names corpus-$name"
-  render "corpus-$name" "$book" --work 64 --pages 2 &
-renders="$renders $!"
+  names="$names $name"
+  render "$name" "$book" --work 64 --pages 2 &
+  renders="$renders $!"
   crossbooks="$crossbooks$book
 "
-done <"$GOLD/corpus.txt"
+  case "$number" in 3|4|5) panelbooks="$panelbooks$book
+" ;; esac  # books with endnotes
+done <<LIST
+$(cat "$GOLD/corpus.local.txt" 2>/dev/null)
+LIST
 for job in $renders; do wait "$job"; done
 for name in $names; do cat "$OUT/counts/$name"; done >"$OUT/counts.tsv"
 (cd "$OUT/renders" && find . -name '*.png' | sort | xargs shasum -a 256) >"$OUT/pages.sha256"
@@ -147,13 +153,18 @@ if [ "$UPDATE" = 1 ]; then
   exit "$fail"
 fi
 
+# The references of the books that were rendered.
+for name in $names; do grep "^$name	" "$GOLD/counts.tsv" || true; done >"$OUT/golden-counts.tsv"
+for name in $names; do grep "  \./$name/" "$GOLD/pages.sha256" || true; done | sort -k2 >"$OUT/golden-pages.sha256"
+sort -k2 "$OUT/pages.sha256" >"$OUT/sorted-pages.sha256"
+
 echo "== compare with tests/golden"
-if ! diff -q "$GOLD/counts.tsv" "$OUT/counts.tsv" >/dev/null; then
+if ! diff -q "$OUT/golden-counts.tsv" "$OUT/counts.tsv" >/dev/null; then
   echo "   page counts changed:"
-  diff "$GOLD/counts.tsv" "$OUT/counts.tsv" | sed 's/^/     /' || true
+  diff "$OUT/golden-counts.tsv" "$OUT/counts.tsv" | sed 's/^/     /' || true
   fail=1
 fi
-changed="$(diff "$GOLD/pages.sha256" "$OUT/pages.sha256" | grep '^[<>]' | awk '{print $3}' | sort -u || true)"
+changed="$(diff "$OUT/golden-pages.sha256" "$OUT/sorted-pages.sha256" | grep '^[<>]' | awk '{print $3}' | sort -u || true)"
 if [ -n "$changed" ]; then
   n="$(echo "$changed" | wc -l | tr -d ' ')"
   echo "   $n pages differ:"
@@ -226,7 +237,7 @@ fi
 echo "== notes and panels"
 P="$OUT/panel"
 mkdir -p "$P"
-echo "$crossbooks" | grep -i "book 3\|book 4\|book 5" >"$P/books.txt" || true
+printf '%s' "$panelbooks" >"$P/books.txt"
 echo "$FEATURE" >>"$P/books.txt"
 n=0
 while IFS= read -r book; do
