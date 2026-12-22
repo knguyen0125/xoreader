@@ -668,12 +668,12 @@ class TableCollector : public XmlHandler {
   TableCollector(TableInfo* tables, uint16_t cap, BookFont* font, uint16_t sizePx, int32_t textWidth)
       : tables_(tables), cap_(cap), font_(font), sizePx_(sizePx), textWidth_(textWidth > 0 ? textWidth : 1) {}
   void onStartElement(const char* name, const char** atts) override {
-    (void)atts;
     const char* local = localName(name);
     if (strcmp(local, "table") == 0) {
       if (depth_ < 4) {
         stack_[depth_] = count_ < cap_ ? count_ : UINT16_MAX;
         cells_[depth_] = 0;
+        memset(down_[depth_], 0, sizeof(down_[depth_]));
       }
       ++depth_;
       if (count_ < cap_) tables_[count_] = TableInfo{};
@@ -684,9 +684,18 @@ class TableCollector : public XmlHandler {
       rowCells_ = 0;
     } else if (depth_ > 0 && depth_ <= 4 && (strcmp(local, "td") == 0 || strcmp(local, "th") == 0)) {
       const uint16_t t = stack_[depth_ - 1];
-      const uint16_t n = ++cells_[depth_ - 1];
+      uint8_t* down = down_[depth_ - 1];
+      uint16_t& at = cells_[depth_ - 1];
+      while (at < 8 && down[at] > 0) ++at;
+      const int cs = atoi(attrLocal(atts, "colspan") != nullptr ? attrLocal(atts, "colspan") : "1");
+      const int rs = atoi(attrLocal(atts, "rowspan") != nullptr ? attrLocal(atts, "rowspan") : "1");
+      const uint16_t first = static_cast<uint16_t>(at + 1);
+      at = static_cast<uint16_t>(at + (cs > 1 ? cs : 1));
+      for (uint16_t k = first - 1; k < at && k < 8; ++k) down[k] = static_cast<uint8_t>(rs < 1 ? 1 : rs > 200 ? 200 : rs);
+      spanned_ = static_cast<uint8_t>(cs < 1 ? 1 : cs > 8 ? 8 : cs);
+      const uint16_t n = at;
       if (t != UINT16_MAX && n > tables_[t].cols) tables_[t].cols = static_cast<uint8_t>(n > 255 ? 255 : n);
-      cell_ = t != UINT16_MAX && n <= 8 ? static_cast<int16_t>(n - 1) : -1;
+      cell_ = t != UINT16_MAX && first <= 8 ? static_cast<int16_t>(first - 1) : -1;
       cellTable_ = t;
       cellPx_ = 0;
       wordPx_ = 0;
@@ -700,7 +709,7 @@ class TableCollector : public XmlHandler {
       cell_ = -1;
     } else if (strcmp(local, "td") == 0 || strcmp(local, "th") == 0) {
       endWord();
-      if (cell_ >= 0) bump(tables_[cellTable_].maxCell[cell_], cellPx_);
+      if (cell_ >= 0) bumpCell(tables_[cellTable_].maxCell, cellPx_);
       if (rowCells_ < 8) rowPx_[rowCells_++] = cellPx_;
       cell_ = -1;
     } else if (strcmp(local, "tr") == 0 && depth_ > 0 && depth_ <= 4) {
@@ -717,6 +726,7 @@ class TableCollector : public XmlHandler {
         info.estLines = static_cast<uint16_t>(info.estLines + lines > 65535 ? 65535 : info.estLines + lines);
       }
       rowCells_ = 0;
+      for (uint8_t& d : down_[depth_ - 1]) d = static_cast<uint8_t>(d > 0 ? d - 1 : 0);
     }
   }
   void onText(const char* text, int len) override {
@@ -760,8 +770,12 @@ class TableCollector : public XmlHandler {
   static void bump(uint16_t& slot, uint32_t v) {
     if (v > slot) slot = static_cast<uint16_t>(v > 65535 ? 65535 : v);
   }
+  // A cell over more columns gives each one its share.
+  void bumpCell(uint16_t (&slots)[8], uint32_t v) {
+    for (int k = cell_; k < cell_ + spanned_ && k < 8; ++k) bump(slots[k], (v + spanned_ - 1) / spanned_);
+  }
   void endWord() {
-    if (cell_ >= 0) bump(tables_[cellTable_].maxWord[cell_], wordPx_);
+    if (cell_ >= 0) bumpCell(tables_[cellTable_].maxWord, wordPx_);
     wordPx_ = 0;
   }
   TableInfo* tables_;
@@ -770,6 +784,8 @@ class TableCollector : public XmlHandler {
   uint8_t depth_ = 0;
   uint16_t stack_[4] = {};
   uint16_t cells_[4] = {};
+  uint8_t down_[4][8] = {};  // rows that a cell from above still covers
+  uint8_t spanned_ = 1;      // the columns of the open cell
   int16_t cell_ = -1;
   uint16_t cellTable_ = 0;
   BookFont* font_;
@@ -1008,7 +1024,7 @@ class LayoutEngine : public XmlHandler {
     pushState(decl, block);
     if (block) {
       listStart(local, atts);
-      tableStart(local, decl);
+      tableStart(local, decl, atts);
     }
     if (strcmp(local, "thead") == 0) theadStart();
     if (tracked) {
@@ -1070,7 +1086,9 @@ class LayoutEngine : public XmlHandler {
     } else if (block) {
       flushParagraph();
       if (tracked) breakStart(decl);
+      const bool boxed = tracked && boxSides(local, decl);
       latchParagraph(local, decl);
+      if (boxed) boxStart(decl);
     } else {
       noteStyleChange();  // inline element may have changed flags/size
     }
@@ -1168,7 +1186,10 @@ class LayoutEngine : public XmlHandler {
 
     if (block) {
       flushParagraph();
-      if (closing > 0) breakEnd(static_cast<uint8_t>(closing - 1));
+      if (closing > 0) {
+        boxEnd(closing);
+        breakEnd(static_cast<uint8_t>(closing - 1));
+      }
       // Text following the closed block flows in the parent's style with no
       // extra spacing.
       latchParagraphFromStack();
@@ -2804,6 +2825,113 @@ class LayoutEngine : public XmlHandler {
     forcedTop_ = true;
   }
 
+  // --- XOReader: borders and vertical padding of blocks ----------------------
+  struct Box {
+    uint8_t at;             // the block's place in the CSS path, + 1
+    uint8_t line[4];        // top, right, bottom, left, in px
+    int16_t x, w;
+    int16_t startY;         // of the side lines on this page
+    int16_t padBottom;
+    uint16_t run, image;    // where the block starts on its page (as Mark)
+    uint32_t page;
+  };
+  static constexpr uint8_t kMaxBoxes = 6;
+  Box boxes_[kMaxBoxes];
+  uint8_t boxCount_ = 0;
+
+  // Whether the block has a border or vertical padding. Space for the side
+  // lines goes to the inset of its text.
+  bool boxSides(const char* local, const CssDecl& decl) {
+    if (boxCount_ >= kMaxBoxes || inTableRows() || decl.displayNone == 1 || stack_[stackTop_].displayNone) return false;
+    for (const char* t : {"table", "tr", "td", "th"}) {
+      if (strcmp(local, t) == 0) return false;
+    }
+    Box b{};
+    const int32_t em = sizePxForPct(currentSizePct());
+    bool any = decl.paddingTopPct > 0;
+    for (int k = 0; k < 4; ++k) {
+      b.line[k] = static_cast<uint8_t>(decl.borderPx(k));
+      any = any || b.line[k] > 0;
+    }
+    b.padBottom = static_cast<int16_t>(decl.paddingBottomPct > 0 ? em * decl.paddingBottomPct / 100 : 0);
+    if (!any && b.padBottom == 0) return false;
+    b.at = cssDepth_;
+    b.startY = INT16_MAX;  // no side lines before boxStart
+    ElemState& state = stack_[stackTop_];
+    const int32_t padL = decl.paddingLeftPct > 0 ? em * decl.paddingLeftPct / 100 : 0;
+    const int32_t padR = decl.paddingRightPct > 0 ? em * decl.paddingRightPct / 100 : 0;
+    const int32_t left = state.insetPx - padL, right = state.rightInsetPx - padR;
+    b.x = static_cast<int16_t>(params_.marginLeft + left);
+    b.w = static_cast<int16_t>(params_.pageWidth - params_.marginLeft - params_.marginRight - left - right);
+    // At least 5 px between a line and the text.
+    if (b.line[3] > 0) state.insetPx = static_cast<int16_t>(state.insetPx + b.line[3] + (padL < 5 ? 5 - padL : 0));
+    if (b.line[1] > 0) state.rightInsetPx = static_cast<int16_t>(state.rightInsetPx + b.line[1] + (padR < 5 ? 5 - padR : 0));
+    boxes_[boxCount_++] = b;
+    return true;
+  }
+
+  // The margins before the block, its top line and its padding. They separate
+  // its margin from the margin of its first child.
+  void boxStart(const CssDecl& decl) {
+    Box& b = boxes_[boxCount_ - 1];
+    const bool lines = b.line[0] > 0 || b.line[1] > 0 || b.line[3] > 0;
+    const int32_t em = sizePxForPct(currentSizePct());
+    const int32_t pad = decl.paddingTopPct > 0 ? em * decl.paddingTopPct / 100 : 0;
+    const int32_t own = pendingSpaceBeforePx();
+    const int32_t before = own > carryBeforePx_ ? own : carryBeforePx_;
+    if (lines && (runCount_ > 0 || imageCount_ > 0) &&
+        pageY_ + before + b.line[0] + pad + 2 * lineHeightFor(static_cast<uint16_t>(em)) > params_.pageHeight - params_.marginBottom) {
+      emitPage();
+    }
+    if (lines && !(keep_.on && keep_.page == pageCount_)) keep_ = mark();  // the line stays with the text
+    b.page = pageCount_;
+    b.run = runCount_;
+    b.image = imageCount_;
+    if (own > 0 || carryBeforePx_ > 0) advanceY(static_cast<int16_t>(before));
+    carryBeforePx_ = 0;
+    para_.spaceBeforePct = 0;
+    if (lines) noteTop();
+    b.startY = pageY_;
+    if (b.line[0] > 0) {
+      addRuleBox(b.x, pageY_, b.w, b.line[0]);
+      pageY_ = static_cast<int16_t>(pageY_ + b.line[0]);
+    }
+    if (lines) pageY_ = static_cast<int16_t>(pageY_ + pad);
+    else advanceY(static_cast<int16_t>(pad));
+  }
+
+  void boxEnd(uint8_t at) {
+    if (boxCount_ == 0 || boxes_[boxCount_ - 1].at != at) return;
+    const Box b = boxes_[--boxCount_];
+    if (runCount_ == 0 && imageCount_ == 0) return;
+    const int32_t room = params_.pageHeight - params_.marginBottom - pageY_ - b.line[2];
+    const int32_t pad = b.padBottom < room ? b.padBottom : room;
+    if (pad > 0) pageY_ = static_cast<int16_t>(pageY_ + pad);
+    boxLines(b, pageY_, imageCount_);
+    if (b.line[2] > 0) {
+      addRuleBox(b.x, pageY_, b.w, b.line[2]);
+      pageY_ = static_cast<int16_t>(pageY_ + b.line[2]);
+    }
+  }
+
+  // The side lines down to `endY`, as the images `at` and `at` + 1.
+  uint16_t boxLines(const Box& b, int32_t endY, uint16_t at) {
+    if (endY <= b.startY) return at;
+    for (int side = 1; side < 4; side += 2) {
+      if (b.line[side] == 0 || imageCount_ >= kMaxImagesPerPage) continue;
+      memmove(images_ + at + 1, images_ + at, (imageCount_ - at) * sizeof(PageImage));
+      PageImage& line = images_[at++];
+      ++imageCount_;
+      line.href = kRuleName;  // not in the page's arena: such a line never moves to the next page
+      line.x = static_cast<int16_t>(side == 3 ? b.x : b.x + b.w - b.line[side]);
+      line.y = b.startY;
+      line.width = b.line[side];
+      line.height = static_cast<uint16_t>(endY - b.startY);
+    }
+    return at;
+  }
+  static constexpr const char* kRuleName = "#xo:rule";
+
   // What moves to the next page when this page ends now. False: nothing.
   bool tailMark(Mark* out) const {
     Mark m = keep_.on && keep_.page == pageCount_ ? keep_ : inside_;
@@ -2820,6 +2948,28 @@ class LayoutEngine : public XmlHandler {
   void emitPage(bool mayMove = true) {
     Mark tail;
     const bool moves = mayMove && tailMark(&tail);
+    for (uint8_t k = 0; k < boxCount_; ++k) {  // the side lines of open blocks
+      Box& b = boxes_[k];
+      if (moves && b.page == pageCount_ && b.run >= tail.run && b.image >= tail.image) {
+        b.startY = static_cast<int16_t>(b.startY + params_.marginTop - tail.topY);
+        b.run = static_cast<uint16_t>(b.run - tail.run);
+        b.image = static_cast<uint16_t>(b.image - tail.image);
+        b.page = pageCount_ + 1;
+        continue;
+      }
+      const uint16_t at = moves ? tail.image : imageCount_;
+      const uint16_t added = static_cast<uint16_t>(boxLines(b, moves ? tail.topY : pageY_, at) - at);
+      if (moves) {
+        tail.image = static_cast<uint16_t>(tail.image + added);
+        for (uint8_t o = 0; o < boxCount_; ++o) {
+          if (boxes_[o].page == pageCount_ && boxes_[o].image >= at) boxes_[o].image = static_cast<uint16_t>(boxes_[o].image + added);
+        }
+        eachMark([&](Mark& m) {
+          if (m.on && m.page == pageCount_ && m.image >= at) m.image = static_cast<uint16_t>(m.image + added);
+        });
+      }
+      b.startY = static_cast<int16_t>(params_.marginTop);
+    }
     if (tableDepth_ > 0) tablePageBreak();  // XOReader: table lines on this page
     startPage(sourceChars_);
     pageStarted_ = false;
@@ -2864,6 +3014,12 @@ class LayoutEngine : public XmlHandler {
     while (r < runCount_ || i < imageCount_ || l < linkCount_) {
       const char* run = r < runCount_ ? runs_[r].text : nullptr;
       const char* image = i < imageCount_ ? images_[i].href : nullptr;
+      if (image == kRuleName) {
+        PageImage& to = images_[i - tail.image] = images_[i];
+        to.y = static_cast<int16_t>(to.y + dy);
+        ++i;
+        continue;
+      }
       const char* link = l < linkCount_ ? links_[l].target : nullptr;
       if (run != nullptr && (image == nullptr || run < image) && (link == nullptr || run < link)) {
         PageTextRun& to = runs_[r - tail.run] = runs_[r];
@@ -3071,6 +3227,10 @@ class LayoutEngine : public XmlHandler {
     int16_t rowMaxY;
     uint32_t rowMaxPage;
     int16_t rowGap;
+    uint8_t down[8];     // XOReader: rows that a cell from above still covers, this one included
+    uint8_t span;        // colspan of the open cell
+    uint8_t held;        // columns that a cell from above covers in this row
+    uint16_t skip;       // column edges inside a cell of this row
     // Borders (collapsed): table box, column edges, the current row's lines.
     uint8_t box[4];      // table top, right, bottom, left
     uint8_t edge[9];     // vertical line width at each column edge (0 = left side)
@@ -3135,7 +3295,7 @@ class LayoutEngine : public XmlHandler {
                : nullptr;
   }
 
-  void tableStart(const char* local, const CssDecl& decl) {
+  void tableStart(const char* local, const CssDecl& decl, const char** atts) {
     if (strcmp(local, "table") == 0) {
       flushParagraph();
       const uint16_t index = tableIndex_++;
@@ -3148,7 +3308,7 @@ class LayoutEngine : public XmlHandler {
       if (cols < 2 || cols > 8) return;
       tableInfo_[tableDepth_ - 1] = info;
       t.cols = cols;
-      for (int k = 0; k < 4; ++k) t.box[k] = decl.border[k] > 0 ? static_cast<uint8_t>(decl.border[k]) : 0;
+      for (int k = 0; k < 4; ++k) t.box[k] = decl.borderPx(k) > 0 ? static_cast<uint8_t>(decl.borderPx(k)) : 0;
       t.firstRow = true;
       t.baseLeft = stack_[stackTop_].insetPx;
       t.baseRight = stack_[stackTop_].rightInsetPx;
@@ -3214,9 +3374,12 @@ class LayoutEngine : public XmlHandler {
       advanceY(static_cast<int16_t>(carryBeforePx_));
       carryBeforePx_ = 0;
       t->cell = 0;
+      t->span = 1;
+      t->held = 0;
+      for (uint8_t k = 0; k < t->cols && k < 8; ++k) t->held = static_cast<uint8_t>(t->held | (t->down[k] > 0 ? 1u << k : 0));
       t->inRow = true;
-      t->rowTopLine = static_cast<uint8_t>(maxU8(t->firstRow ? t->box[0] : 0, decl.border[0] > 0 ? decl.border[0] : 0));
-      t->rowBottomLine = decl.border[2] > 0 ? static_cast<uint8_t>(decl.border[2]) : 0;
+      t->rowTopLine = static_cast<uint8_t>(maxU8(t->firstRow ? t->box[0] : 0, decl.borderPx(0) > 0 ? decl.borderPx(0) : 0));
+      t->rowBottomLine = decl.borderPx(2) > 0 ? static_cast<uint8_t>(decl.borderPx(2)) : 0;
       t->rowTopY = static_cast<int16_t>(pageY_);
       t->rowTopPage = pageCount_;
       t->rowMaxY = static_cast<int16_t>(pageY_);
@@ -3233,15 +3396,20 @@ class LayoutEngine : public XmlHandler {
     }
     if (strcmp(local, "td") != 0 && strcmp(local, "th") != 0) return;
     flushParagraph();
+    while (t->cell < t->cols && t->down[t->cell] > 0) ++t->cell;
     if (t->cell >= t->cols) {  // more cells than the pre-scan found: below the row
       pageY_ = t->rowMaxY;
       return;
     }
     const uint8_t c = t->cell;
+    const uint8_t span = spanAttr(atts, "colspan", static_cast<uint8_t>(t->cols - c));
+    const uint8_t rows = spanAttr(atts, "rowspan", 200);
+    t->span = span;
+    for (uint8_t k = c; k < c + span; ++k) t->down[k] = rows;
     const int32_t sizePx = sizePxForPct(currentSizePct());
     const int32_t padL = decl.paddingLeftPct > 0 ? sizePx * decl.paddingLeftPct / 100 : 0;
     const int32_t padR = decl.paddingRightPct > 0 ? sizePx * decl.paddingRightPct / 100 : 0;
-    if (!t->fixed) {
+    for (uint8_t c = t->cell; !t->fixed && c < t->cell + span; ++c) {
       // Automatic table layout, column by column: a CSS % width (at least
       // the longest word), else the max-content width when everything left
       // fits, else the min-content width plus a share of the rest.
@@ -3260,12 +3428,27 @@ class LayoutEngine : public XmlHandler {
       if (c + 1 == t->cols) {
         w = left;
       } else if (decl.widthPct > 0) {
-        w = t->avail * decl.widthPct / 100;
+        w = t->avail * decl.widthPct / 100 / span;
         if (w < minW) w = minW;
       } else if (sumMax <= left) {
         w = maxW;
       } else if (sumMin >= left) {
-        w = minW;
+        // Too narrow for the longest words: only the widest columns give
+        // space, down to one common width.
+        int32_t most = left;
+        for (int round = 0; round < 8; ++round) {
+          int32_t rest = left, wide = 0;
+          for (uint8_t k = c; k < t->cols; ++k) {
+            const int32_t m = minContentPx(info, k, sizePx) * 102 / 110 + pad;  // without the reserve
+            if (m > most) ++wide;
+            else rest -= m;
+          }
+          const int32_t next = wide > 0 ? rest / wide : (left - (rest > 0 ? 0 : -rest)) / (t->cols - c);
+          if (next == most || (wide == 0 && rest >= 0)) break;
+          most = next > 8 ? next : 8;
+        }
+        const int32_t tight = minContentPx(info, c, sizePx) * 102 / 110 + pad;
+        w = tight < most ? tight : most;
       } else {
         w = minW + static_cast<int32_t>(static_cast<int64_t>(left - sumMin) * (maxW - minW) /
                                         (sumMax - sumMin > 0 ? sumMax - sumMin : 1));
@@ -3277,15 +3460,25 @@ class LayoutEngine : public XmlHandler {
       t->w[c] = static_cast<int16_t>(w);
     }
     ElemState& s = stack_[stackTop_];
+    if (s.align == TextAlign::Justify) s.align = TextAlign::Left;  // a column is too narrow for even gaps
     s.insetPx = static_cast<int16_t>(t->baseLeft + t->x[c] + padL);
-    s.rightInsetPx = static_cast<int16_t>(t->baseRight + (t->avail - t->x[c] - t->w[c]) + padR);
+    const uint8_t last = static_cast<uint8_t>(c + span - 1);
+    s.rightInsetPx = static_cast<int16_t>(t->baseRight + (t->avail - t->x[last] - t->w[last]) + padR);
+    if (span > 1) {
+      // The lines of the columns end above this row and go on below it.
+      if (t->skip == 0 && t->vActive && pageCount_ == t->rowTopPage) {
+        drawEdges(*t, t->rowTopY);
+        t->vStartY = t->rowTopY;
+      }
+      for (uint8_t k = c + 1; k <= last; ++k) t->skip = static_cast<uint16_t>(t->skip | 1u << k);
+    }
     // Borders of this cell: column edges and the row's lines (collapsed).
-    if (decl.border[3] > 0) t->edge[c] = maxU8(t->edge[c], decl.border[3]);
-    if (decl.border[1] > 0) t->edge[c + 1] = maxU8(t->edge[c + 1], decl.border[1]);
+    if (decl.borderPx(3) > 0) t->edge[c] = maxU8(t->edge[c], decl.borderPx(3));
+    if (decl.borderPx(1) > 0) t->edge[last + 1] = maxU8(t->edge[last + 1], decl.borderPx(1));
     if (c == 0) t->edge[0] = maxU8(t->edge[0], t->box[3]);
-    if (c + 1 == t->cols) t->edge[c + 1] = maxU8(t->edge[c + 1], t->box[1]);
-    if (decl.border[0] > 0) t->rowTopLine = maxU8(t->rowTopLine, decl.border[0]);
-    if (decl.border[2] > 0) t->rowBottomLine = maxU8(t->rowBottomLine, decl.border[2]);
+    if (last + 1 == t->cols) t->edge[last + 1] = maxU8(t->edge[last + 1], t->box[1]);
+    if (decl.borderPx(0) > 0) t->rowTopLine = maxU8(t->rowTopLine, decl.borderPx(0));
+    if (decl.borderPx(2) > 0) t->rowBottomLine = maxU8(t->rowBottomLine, decl.borderPx(2));
     if (!t->vActive && hasEdges(*t)) {
       t->vActive = true;
       t->vStartY = pageCount_ == t->rowTopPage ? t->rowTopY : t->pageTopY;
@@ -3330,7 +3523,7 @@ class LayoutEngine : public XmlHandler {
     const int32_t left = params_.marginLeft + t.baseLeft;
     for (uint8_t k = 0; k <= t.cols && k < 9; ++k) {
       const uint8_t w = t.edge[k];
-      if (w == 0) continue;
+      if (w == 0 || (t.skip >> k & 1) != 0) continue;
       const int32_t x = k == 0 ? left : k == t.cols ? left + t.avail - w : left + t.x[k] - w / 2;
       addRuleBox(x, t.vStartY, w, endY - t.vStartY);
     }
@@ -3430,6 +3623,31 @@ class LayoutEngine : public XmlHandler {
     return w > m ? w : m;
   }
 
+  static uint8_t spanAttr(const char** atts, const char* name, uint8_t most) {
+    const char* v = attrLocal(atts, name);
+    const int n = v != nullptr ? atoi(v) : 1;
+    return static_cast<uint8_t>(n < 1 ? 1 : n > most ? most : n);
+  }
+  // A line across the table, but not through the cells of the columns in `not_`.
+  void rowLine(const TableState& t, int32_t y, uint8_t height, uint8_t not_) {
+    const int32_t left = params_.marginLeft + t.baseLeft;
+    if (not_ == 0) {
+      addRuleBox(left, y, t.avail, height);
+      return;
+    }
+    for (uint8_t k = 0; k < t.cols && k < 8;) {
+      if ((not_ >> k & 1) != 0) {
+        ++k;
+        continue;
+      }
+      uint8_t end = k;
+      while (end + 1 < t.cols && end < 7 && (not_ >> (end + 1) & 1) == 0) ++end;
+      const int32_t right = end + 1 == t.cols ? t.avail : t.x[end] + t.w[end];
+      addRuleBox(left + t.x[k], y, right - t.x[k], height);
+      k = static_cast<uint8_t>(end + 1);
+    }
+  }
+
   void tableEnd(const char* local) {
     if (strcmp(local, "table") == 0) {
       if (TableState* t = activeTable()) {
@@ -3455,16 +3673,24 @@ class LayoutEngine : public XmlHandler {
         t->rowMaxY = static_cast<int16_t>(pageY_);
       }
       carryBeforePx_ = 0;
-      if (t->cell < 255) ++t->cell;
+      if (t->cell < 200) t->cell = static_cast<uint8_t>(t->cell + (t->cell < t->cols ? t->span : 1));
     } else if (strcmp(local, "tr") == 0) {
       t->fixed = true;
       t->inRow = false;
       t->firstRow = false;
-      const int32_t left = params_.marginLeft + t->baseLeft;
-      if (t->rowTopLine > 0 && pageCount_ == t->rowTopPage) addRuleBox(left, t->rowTopY, t->avail, t->rowTopLine);
+      if (t->rowTopLine > 0 && pageCount_ == t->rowTopPage) rowLine(*t, t->rowTopY, t->rowTopLine, t->held);
       const int32_t bottom = t->rowMaxY + t->rowGap;
-      if (t->rowBottomLine > 0) addRuleBox(left, bottom, t->avail, t->rowBottomLine);
+      uint8_t open = 0;  // columns whose cell goes on in the next row
+      for (uint8_t k = 0; k < t->cols && k < 8; ++k) {
+        if (t->down[k] > 0 && --t->down[k] > 0) open = static_cast<uint8_t>(open | 1u << k);
+      }
+      if (t->rowBottomLine > 0) rowLine(*t, bottom, t->rowBottomLine, open);
       pageY_ = static_cast<int16_t>(bottom + t->rowBottomLine);
+      if (t->skip != 0) {
+        drawEdges(*t, pageY_);
+        t->vStartY = pageY_;
+        t->skip = 0;
+      }
       if (pageCount_ == t->rowTopPage) t->lastRowH = static_cast<int16_t>(pageY_ - t->rowTopY);
       t->lastRowBottomY = pageY_;
       carryBeforePx_ = 0;

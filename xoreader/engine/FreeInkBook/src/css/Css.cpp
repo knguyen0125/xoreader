@@ -4,6 +4,7 @@
 #include "css/Css.h"
 
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 
 #include <new>
@@ -366,18 +367,50 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
     if (lengthToPct(value, valueLen, &pct)) decl->paddingRightPct = clampPct(pct, 0, 1000);
   } else if (propIs("padding-top")) {
     if (lengthToPct(value, valueLen, &pct)) decl->paddingTopPct = clampPct(pct, 0, 1000);
-  } else if (propIs("border") || propIs("border-top") || propIs("border-right") || propIs("border-bottom") ||
-             propIs("border-left") || propIs("border-style")) {
-    // XOReader: solid lines for tables (all styles draw as solid).
-    const int8_t px = parseBorder(value, valueLen, propIs("border-style"));
-    if (px >= 0 || propIs("border-style")) {
-      const int8_t v = px >= 0 ? px : -1;
-      if (propIs("border") || propIs("border-style")) {
-        if (v >= 0) for (int k = 0; k < 4; ++k) decl->border[k] = v;
-      } else if (propIs("border-top")) decl->border[0] = v;
-      else if (propIs("border-right")) decl->border[1] = v;
-      else if (propIs("border-bottom")) decl->border[2] = v;
-      else decl->border[3] = v;
+  } else if (propLen >= 6 && strncmp(prop, "border", 6) == 0) {
+    // XOReader: border, border-<side>, border-width, border-style and
+    // border-<side>-width or -style.
+    static const char* const kSides[] = {"-top", "-right", "-bottom", "-left"};
+    int from = 0, to = 4;
+    const char* rest = prop + 6;
+    uint32_t restLen = propLen - 6;
+    for (int k = 0; k < 4; ++k) {
+      const uint32_t n = static_cast<uint32_t>(strlen(kSides[k]));
+      if (restLen < n || strncmp(rest, kSides[k], n) != 0 || (restLen > n && rest[n] != '-')) continue;
+      from = k;
+      to = k + 1;
+      rest += n;
+      restLen -= n;
+      break;
+    }
+    const bool styles = restLen == 6 && strncmp(rest, "-style", 6) == 0;
+    const bool widths = restLen == 6 && strncmp(rest, "-width", 6) == 0;
+    if (restLen != 0 && !styles && !widths) return;  // colors, radius, spacing, collapse
+    if (!styles && !widths) {
+      const int8_t px = parseBorder(value, valueLen, false);
+      for (int k = from; k < to && px >= 0; ++k) {
+        decl->borderW[k] = px;
+        decl->borderS[k] = px > 0 ? 1 : 0;
+      }
+      return;
+    }
+    const char* parts[4] = {nullptr, nullptr, nullptr, nullptr};
+    uint32_t lens[4] = {0, 0, 0, 0};
+    const uint32_t count = splitParts(value, valueLen, parts, lens);
+    if (count == 0) return;
+    const uint32_t which[4] = {0, count > 1 ? 1u : 0u, count > 2 ? 2u : 0u, count > 3 ? 3u : count > 1 ? 1u : 0u};
+    for (int k = from; k < to; ++k) {
+      const uint32_t part = to - from == 1 ? 0 : which[k];
+      if (styles) {
+        const int8_t v = parseBorder(parts[part], lens[part], true);
+        if (v >= 0) decl->borderS[k] = v;
+      } else {
+        // A width alone: as in "1px solid".
+        char text[24];
+        snprintf(text, sizeof(text), "%.*s solid", static_cast<int>(lens[part] < 12 ? lens[part] : 12), parts[part]);
+        const int8_t v = parseBorder(text, static_cast<uint32_t>(strlen(text)), false);
+        if (v >= 0) decl->borderW[k] = v;
+      }
     }
   } else if (propIs("padding-bottom")) {
     if (lengthToPct(value, valueLen, &pct)) decl->paddingBottomPct = clampPct(pct, 0, 1000);
@@ -922,7 +955,8 @@ void CssDecl::applyOver(const CssDecl& over) {
   if (over.paddingBottomPct >= 0) paddingBottomPct = over.paddingBottomPct;
   if (over.paddingTopPct >= 0) paddingTopPct = over.paddingTopPct;
   for (int k = 0; k < 4; ++k) {
-    if (over.border[k] >= 0) border[k] = over.border[k];
+    if (over.borderW[k] >= 0) borderW[k] = over.borderW[k];
+    if (over.borderS[k] >= 0) borderS[k] = over.borderS[k];
   }
   if (over.listStyle >= 0) listStyle = over.listStyle;
   if (over.displayNone >= 0) displayNone = over.displayNone;
@@ -1354,6 +1388,7 @@ const char* builtInStylesheet() {
          "q::before{content:open-quote}q::after{content:close-quote}"
          "hr{margin-top:.5em;margin-bottom:.5em}"
          "h1,h2,h3,h4,h5,h6{page-break-after:avoid;page-break-inside:avoid}"
+         "th{font-weight:bold;text-align:center}td,th{padding-left:.2em;padding-right:.2em}"
          "pre{white-space:pre;text-indent:0;margin-top:.8em;margin-bottom:.8em}"
          "head,script,style,title{display:none}";
 }

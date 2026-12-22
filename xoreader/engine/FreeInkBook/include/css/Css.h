@@ -66,7 +66,11 @@ struct CssDecl {
   int8_t marginTopWidthPct = -1;  // XOReader: -1 unset; margin-top in % of the text width (CSS %)
   int16_t paddingBottomPct = -1;  // XOReader: -1 unset; % of em (table row gaps)
   int16_t paddingTopPct = -1;     // XOReader: -1 unset; % of em (table cells)
-  int8_t border[4] = {-1, -1, -1, -1};  // XOReader: top, right, bottom, left; -1 unset, 0 none, else px
+  // XOReader: borders at the top, right, bottom and left: width in px and
+  // style (0 none, 1 a line), -1 unset. All lines are solid.
+  int8_t borderW[4] = {-1, -1, -1, -1};
+  int8_t borderS[4] = {-1, -1, -1, -1};
+  int borderPx(int side) const { return borderS[side] == 1 ? (borderW[side] < 0 ? 3 : borderW[side]) : 0; }
   int8_t listStyle = -1;          // XOReader: -1 unset, 0 none, 1 disc, 2 circle, 3 square, 4 decimal,
                                   // 5 lower-roman, 6 upper-roman, 7 lower-alpha, 8 upper-alpha
   int8_t displayNone = -1;        // -1 unset, 1 = display:none, 0 = shown

@@ -98,6 +98,38 @@ a:link { font-weight: bold } a:hover { font-size: 3em }
 <p><span class="m1">One</span>, <span class="m2">two</span>, <span class="m3">three</span>, <span class="m4">four</span>.</p>
 """)
 
+CHAPTERS["boxes"] = ("""
+.box { border: 1px solid; padding: .5em 1em; margin: 1em 0 } .left { border-left: 4px solid; padding-left: 1em; margin: 1em 0 }
+.under { border-bottom: thin solid; padding-bottom: .3em } .sides { border-style: solid; border-width: 0 2px }
+.pad { padding-top: 2em; padding-bottom: 2em } .tight { border: 1px solid }
+""", """
+<p class="x">Expected: a heading with a line below it.</p>
+<h3 class="under">A heading</h3>
+<p class="x">Expected: a box with a line on all sides, around two paragraphs.</p>
+<div class="box"><p>The first paragraph in the box is long enough for two lines.</p><p>The second one.</p></div>
+<p class="x">Expected: a thick line at the left.</p>
+<blockquote class="left"><p>A quotation that has a line at its left side, over all its lines.</p></blockquote>
+<p class="x">Expected: lines at the left and right only.</p>
+<p class="sides">Two lines of text, with a line at each side of the paragraph.</p>
+<p class="x">Expected: 2 em of space above and below “Space”.</p>
+<div class="pad"><p>Space</p></div>
+<p class="x">Expected: a box with little space inside.</p>
+<p class="tight">Text in a box without padding.</p>
+<p class="x">Expected: this box goes on, on the next page, with its side lines.</p>
+<div class="box">""" + fill(11) + """</div>
+<p>The end.</p>""")
+
+CHAPTERS["tables"] = ("""
+td, th { border: 1px solid; padding: .2em .4em; text-align: left } table { margin: 1em 0 }
+""", """
+<p class="x">Expected: the heading is over two columns, with no line through it.</p>
+<table><tr><th colspan="2">Two columns</th><th>One</th></tr><tr><td>a</td><td>b</td><td>c</td></tr><tr><td>d</td><td>e</td><td>f</td></tr></table>
+<p class="x">Expected: “Tall” is beside two rows, with no line through it.</p>
+<table><tr><td rowspan="2">Tall</td><td>b</td><td>c</td></tr><tr><td>e</td><td>f</td></tr><tr><td>g</td><td>h</td><td>i</td></tr></table>
+<p class="x">Expected: no column is only one letter wide.</p>
+<table><tr><th>Intermediate result</th><th>Final result</th></tr><tr><td>WHERE true OR (true AND false)</td><td>true</td></tr><tr><td>WHERE false AND (false OR incomprehensibility)</td><td>false</td></tr></table>
+""")
+
 BASE = """
 body { text-align: justify } p { margin: 0; text-indent: 1em } p.x { margin: 1em 0 .3em 0; text-indent: 0; font-style: italic; text-align: left }
 """
