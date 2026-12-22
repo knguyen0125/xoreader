@@ -73,12 +73,6 @@ export const SOURCES: Record<string, Source> = {
   }])),
 }
 
-/**
- * Point sizes at 150 DPI. A page uses the text size, and other sizes for
- * headings (up to 2 em), notes, small caps and drop caps.
- */
-export const SIZES = [6, 7, 8, 10, 12, 14, 16, 18, 20, 22, 24, 27]
-
 /** 0x2100-0x214F: letterlike symbols. `greek` has the polytonic letters. */
 export const LATIN = 'reading, vietnamese, greek, 0x2100-0x214F'
 export const CJK = 'cjk-sc, cjk-tc, cjk-jp, hangul, hebrew, emoji'
@@ -114,7 +108,7 @@ export const COMMON_CJK = refs(...Object.keys(FALLBACKS))
 
 const bitter: Recipe = {
   name: 'XO-Bitter',
-  sizes: SIZES,
+  reading: [14],
   characters: LATIN,
   styles: {
     regular: { font: 'bitter.ttf', axes: { wght: 500 } },

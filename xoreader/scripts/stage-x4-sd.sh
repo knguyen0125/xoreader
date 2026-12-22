@@ -4,7 +4,7 @@
 #
 #   scripts/stage-x4-sd.sh                 # the SE feature test book
 #   scripts/stage-x4-sd.sh path/to.epub    # another book
-#   CJK=1 scripts/stage-x4-sd.sh           # with the CJK font family (266 MB)
+#   CJK=1 scripts/stage-x4-sd.sh           # with the CJK font family (191 MB)
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BOOK="${1:-$ROOT/build/se-features/test-author_xoreader-feature-test.epub}"

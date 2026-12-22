@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { before, test } from 'node:test'
-import { LETTERS, SMALL_CAPS, SMALL_CAPS_FLAG, FIGURES, FIGURES_FLAG } from '../src/core/blocks.ts'
+import { LETTERS, SMALL_CAPS, SMALL_CAPS_FLAG, SUPPORT_SIZE_FLAG, FIGURES, FIGURES_FLAG } from '../src/core/blocks.ts'
 import { type StyleData, writeCpfont } from '../src/core/cpfont.ts'
 import { FAMILIES, SOURCES } from '../src/core/families.ts'
 import { loadFontCore } from '../src/core/ft.ts'
@@ -10,8 +10,10 @@ import { kernClasses } from '../src/core/kerning.ts'
 import { fontRanges, parseRanges, without } from '../src/core/ranges.ts'
 import { readCpfont } from '../src/core/read.ts'
 import { bookCharacters, charactersOf, sampleBook } from '../src/core/sample.ts'
+import { FontTables } from '../src/core/opentype.ts'
+import { dropCapFactor, filesFor } from '../src/core/sizes.ts'
 import { unzipText } from '../src/core/zip.ts'
-import { OpenRecipe, type Recipe, checkName, fontsOf } from '../src/core/recipe.ts'
+import { OpenRecipe, type Recipe, checkName, filesOf, fontsOf } from '../src/core/recipe.ts'
 import { ROOT, sourceFile } from '../src/node/files.ts'
 
 const bytes: Record<string, Uint8Array> = {}
@@ -164,6 +166,29 @@ test('ZIP: the sample book can be read back, also a compressed one', async () =>
   const book = readFileSync(`${ROOT}/build/se-probe.epub`)
   assert.ok((await bookCharacters(book)).size > 60)
   await assert.rejects(unzipText(new Uint8Array(50), /x/), /Not an EPUB/)
+})
+
+test('a reading size brings the files that it needs', () => {
+  const bitter = new FontTables(bytes['bitter.ttf'], 'bitter')
+  const sizes = (reading: number[]) => filesFor(reading, dropCapFactor(bitter)).map((f) => f.size)
+  assert.deepEqual(sizes([14]), [10, 12, 14, 16, 20, 38])
+  assert.deepEqual(sizes([12, 14, 16, 18]), [8, 10, 12, 14, 16, 18, 20, 22, 24, 33, 38, 44, 49])
+  const files = filesFor([14, 16], dropCapFactor(bitter))
+  assert.deepEqual(files.filter((f) => f.reading).map((f) => f.size), [14, 16])
+  assert.deepEqual(files.find((f) => f.size === 16)!.reasons, ['small headings for 14', 'text'])
+  assert.deepEqual(filesOf({ ...FAMILIES[0].recipe, sizes: [14, 30] }, bytes['bitter.ttf']).map((f) => [f.size, f.reading]),
+    [[14, true], [30, false]])
+})
+
+test('a drop cap is one line higher than the capitals of the text', () => {
+  const [text, cap] = [14, 38].map((size) => build({}, {}, size).styles[0])
+  const wanted = text.lineHeight + text.glyph(cp('H'))!.height
+  assert.ok(Math.abs(cap.glyph(cp('H'))!.height - wanted) <= 1)
+})
+
+test('only reading sizes have no mark', () => {
+  assert.equal(build({}, {}, 14).flags & SUPPORT_SIZE_FLAG, 0)
+  assert.equal(build({}, {}, 16).flags & SUPPORT_SIZE_FLAG, SUPPORT_SIZE_FLAG)
 })
 
 test('wrong files and names', () => {

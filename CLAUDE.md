@@ -48,7 +48,7 @@ Paths below are relative to `xoreader/`, but `src/...`, `lib/...` and `platformi
 |---|---|
 | CSS | Selectors and cascade origins, `:not()`, `:has()` (chapter pre-pass), `[attr^= $= *=]`, `::first-letter` drop caps, `letter-spacing`, `line-height` (book CSS followed; the reader's `--line-height` overrides), % `text-indent`, negative margins, `visibility`. Settings are a user-origin stylesheet. `text-transform`, `sup`/`sub` at 0.75 em, centered blocks, insets, % top margins, lists, tables (borders, whole rows, repeated `thead`), `!important` stored apart. The built-in sheet is in flash (`BuiltInSheet.inc`). |
 | Text | Anti-aliasing is a reader option, **off by default** (`Options.antialias`; host `--aa`; on the X4 in Text Settings). Off: black and white, ink at ≥ 50 % coverage (`FrameFormat::X4Sharp`). On: aa4, 4 gray levels. Size in pt (default 14). Glyph positions in 1/16 px. Hyphenation off by default. |
-| Fonts | `.cpfont` read on demand through small caches. Real small caps, old-style and fraction figures, ff/ffi/ffl ligatures (U+EB00 blocks and U+FB00–FB04, `fonts/src/core/source.ts`). Families: `XO-Bitter`, `XO-Bitter-CJK` (266 MB, was 556 MB: equal images are stored once), `XO-NotoSans` (Noto Sans with small caps, old-style figures and 12 sizes). |
+| Fonts | `.cpfont` read on demand through small caches. Real small caps, old-style and fraction figures, ff/ffi/ffl ligatures (U+EB00 blocks and U+FB00–FB04, `fonts/src/core/source.ts`). Families: `XO-Bitter`, `XO-Bitter-CJK`, `XO-NotoSans` (Noto Sans with small caps and old-style figures). Equal images are stored once. A family has the files for its reading sizes: for 14 pt text 10, 12, 14, 16, 20 and 38 pt (ADR 0005). |
 
 ### Product POC: CrossPoint with the XOReader engine
 
@@ -205,7 +205,8 @@ New after the night of 2026-12-22:
 - **The families of CrossPoint's Manage Fonts are tested on the Mac only** (Literata, Alegreya, NotoSansSC: 6 sizes from 8 to 18 pt, no small caps).
 - **`xoreader-fonts` on GitHub:** a release with the built fonts and a manifest, for Manage Fonts. Human wants it at the end of this work, after a separate approval.
 - **Side indents of quotes and lists** (2 em and 1.5 em): Human thinks that they are a little too large on the X4, and put this aside for now.
-- **Font builder:** a public website and a release of fonts are not decided. In the family without CJK, 1.2 s from a change to the new preview page (12 sizes are built).
+- **Font sizes in the engine (ADR 0005), not done yet:** the 10 % limit in `CpFamily::pick`, drop caps that fill two lines, and a list of sizes on the X4 without the support sizes (flag `0x0008` in the header).
+- **Font builder:** a public website and a release of fonts are not decided.
 - **Font file format:** records and images of common letters next to each other would cut the remaining reads of cold pages.
 
 Older items:

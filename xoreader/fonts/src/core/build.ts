@@ -2,6 +2,7 @@
 // it, and collects kerning and ligatures.
 import {
   F_LIGATURES, FIGURES_END, FIGURES_FLAG, FIGURES_START, SMALL_CAPS, SMALL_CAPS_END, SMALL_CAPS_FLAG,
+  SUPPORT_SIZE_FLAG,
   digitOf,
 } from './blocks.ts'
 import { type StyleData, writeCpfont } from './cpfont.ts'
@@ -41,13 +42,15 @@ export interface BuildCalls {
   log?: (line: string) => void
   /** 0 to 1 */
   progress?: (done: number) => void
+  /** Not a reading size, see sizes.ts. */
+  support?: boolean
   /** For a preview: no other characters, private ones included. */
   only?: Set<number>
 }
 
 export function buildSize(
   styles: StyleSources[], points: number, ranges: Range[], options: DrawOptions,
-  { log = () => {}, progress = () => {}, only }: BuildCalls = {},
+  { log = () => {}, progress = () => {}, support = false, only }: BuildCalls = {},
 ): Uint8Array<ArrayBuffer> {
   const flags = (options.hinting === 'auto' ? AUTOHINT : options.hinting === 'none' ? NO_HINTING : 0) |
     (options.recentre ? RECENTRE : 0) | (options.darken ? DARKEN : 0)
@@ -119,5 +122,6 @@ export function buildSize(
 
   progress(1)
   return writeCpfont(data,
-    (options.smallCaps !== 'none' ? SMALL_CAPS_FLAG : 0) | (options.figures ? FIGURES_FLAG : 0), options.share)
+    (options.smallCaps !== 'none' ? SMALL_CAPS_FLAG : 0) | (options.figures ? FIGURES_FLAG : 0) |
+    (support ? SUPPORT_SIZE_FLAG : 0), options.share)
 }

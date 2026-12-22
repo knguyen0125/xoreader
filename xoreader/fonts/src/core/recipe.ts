@@ -4,6 +4,8 @@
 import { type BuildCalls, type DrawOptions, type StyleSources, buildSize } from './build.ts'
 import { instance } from './ft.ts'
 import { fontRanges, parseRanges } from './ranges.ts'
+import { FontTables } from './opentype.ts'
+import { type SizeFile, dropCapFactor, filesFor } from './sizes.ts'
 import { FontSource } from './source.ts'
 
 export const STYLES = ['regular', 'bold', 'italic', 'bolditalic'] as const
@@ -20,7 +22,10 @@ export interface FontRef {
 
 export interface Recipe {
   name: string
-  sizes: number[]
+  /** The sizes for the text of a book, in pt. */
+  reading: number[]
+  /** All files. Without it: the ones that the reading sizes need (sizes.ts). */
+  sizes?: number[]
   /** Names or ranges of characters, see ranges.ts. */
   characters: string
   styles: { regular: FontRef } & Partial<Record<Style, FontRef>>
@@ -46,6 +51,14 @@ export function fontsOf(recipe: Recipe): string[] {
 /** The reader takes the family from the folder name, 31 characters at most. */
 export function checkName(name: string): string | null {
   return /^[A-Za-z0-9][A-Za-z0-9-]{0,30}$/.test(name) ? null : 'Use letters, digits and "-", 31 characters at most.'
+}
+
+/** The files of a recipe. `regular`: the bytes of its regular font. */
+export function filesOf(recipe: Recipe, regular: Uint8Array): SizeFile[] {
+  const files = filesFor(recipe.reading, dropCapFactor(new FontTables(regular, recipe.styles.regular.font)))
+  if (!recipe.sizes) return files
+  return [...new Set(recipe.sizes)].sort((a, b) => a - b).map((size) => files.find((f) => f.size === size) ??
+    { size, reading: recipe.reading.includes(size), reasons: ['selected'] })
 }
 
 export const fileName = (recipe: Recipe, size: number) => `${recipe.name}_${size}.cpfont`
@@ -83,7 +96,8 @@ export class OpenRecipe {
   }
 
   build(size: number, calls?: BuildCalls): Uint8Array<ArrayBuffer> {
-    return buildSize(this.styles, size, fontRanges(this.recipe.characters), this.recipe.options, calls)
+    return buildSize(this.styles, size, fontRanges(this.recipe.characters), this.recipe.options,
+      { support: !this.recipe.reading.includes(size), ...calls })
   }
 
   /** The characters of `text` that the regular style will not have, without the private ones. */

@@ -39,9 +39,10 @@
             <p class="hint">Always included: Latin with Vietnamese, Greek, Cyrillic, punctuation and signs.</p>
           </fieldset>
           <fieldset id="sizes">
-            <legend>Sizes in pt</legend>
-            <p class="hint">XOReader uses other sizes than the text size for headings, notes and drop caps. All 12 sizes give the best pages.</p>
+            <legend>Reading sizes in pt</legend>
+            <p class="hint">The X4 offers these sizes for the text. It cannot resize letters, so each one also brings files for notes, headings and drop caps.</p>
           </fieldset>
+          <p id="size-summary"></p>
         </section>
 
         <details id="advanced">
@@ -72,6 +73,16 @@
             </div>
             <div class="check"><input id="figures" type="checkbox" /><label for="figures">Old-style figures and fractions, when the font has them</label></div>
           </fieldset>
+          <fieldset id="file-list">
+            <legend>Files</legend>
+            <p class="hint">Each size in a book gets the nearest file.</p>
+          </fieldset>
+          <div class="field">
+            <label for="other-sizes">Other reading sizes</label>
+            <input id="other-sizes" type="text" inputmode="numeric" autocomplete="off" aria-describedby="other-sizes-hint other-sizes-error" />
+            <p id="other-sizes-hint" class="hint">For example 13, 15</p>
+            <p id="other-sizes-error" class="error" role="alert"></p>
+          </div>
           <fieldset id="fallback">
             <legend>Fallback fonts</legend>
             <p class="hint">They supply the characters that the font does not have. The first font with the character is used: the fonts of the style, then the ones of regular, then the ones for all styles.</p>

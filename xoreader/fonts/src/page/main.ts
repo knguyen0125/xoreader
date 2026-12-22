@@ -1,8 +1,9 @@
 import {
-  COMMON_CJK, COMMON_MATH, FAMILIES, LATIN, SERIF_FALLBACK, SIZES, WENKAI,
+  COMMON_CJK, COMMON_MATH, FAMILIES, LATIN, SERIF_FALLBACK, WENKAI,
 } from '../core/families.ts'
 import { parseRanges } from '../core/ranges.ts'
 import { DEFAULT_OPTIONS, type FontRef, type Recipe, STYLES, type Style, checkName, fileName, fontsOf } from '../core/recipe.ts'
+import { MIN_SIZE, READING_SIZES, type SizeFile, estimate, filesFor } from '../core/sizes.ts'
 import type { BuildAnswer, BuildRequest } from './build.worker.ts'
 import { addFiles, blobOf, has, infoOf, names, refFor, stylesFrom, titleOf } from './library.ts'
 import { type Made, canWriteFolder, download, downloadZip, saveToFolder } from './output.ts'
@@ -28,6 +29,12 @@ const isCjk = (id: string) => id.startsWith('cjk-') || id === 'hangul'
 
 const copy = (recipe: Recipe): Recipe => structuredClone(recipe)
 let recipe = copy(FAMILIES[0].recipe)
+/** All files that the recipe can have, and the ones that Human took out. */
+let files: SizeFile[] = []
+let without = new Set<number>()
+/** The recipe with its files, for the workers. */
+const complete = (): Recipe & { sizes: number[] } =>
+  ({ ...copy(recipe), sizes: files.map((f) => f.size).filter((s) => !without.has(s)) })
 const view = { size: 14, smooth: false, book: null as Blob | null, text: '' }
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
@@ -101,6 +108,7 @@ function showStyles() {
     select.addEventListener('change', async () => {
       if (select.value) recipe.styles[style] = await refFor(select.value, style.startsWith('bold'))
       else delete recipe.styles[style]
+      if (style === 'regular') void showSizes()
       changed()
       void showAxes()
     })
@@ -139,16 +147,57 @@ function showCharacters() {
     check(`group-${id}`, label, on.includes(id), (now) => {
       setCharacters(now ? [...groupsOn(), id] : groupsOn().filter((g) => g !== id), moreText())
       showFallback()
-      changed()
-    }))))
-  const [sizeLegend, sizeHint] = $('sizes').children
-  fill($('sizes'), sizeLegend, sizeHint, h('div', { className: 'checks' }, ...SIZES.map((size) =>
-    check(`size-${size}`, String(size), recipe.sizes.includes(size), (now) => {
-      recipe.sizes = SIZES.filter((s) => (s === size ? now : recipe.sizes.includes(s)))
-      showViewSizes()
+      showSummary()
       changed()
     }))))
   $<HTMLInputElement>('more').value = moreText()
+}
+
+function setReading(sizes: number[]) {
+  recipe.reading = [...new Set(sizes)].sort((a, b) => a - b)
+  delete recipe.sizes
+  without.clear()
+  void showSizes()
+}
+
+/** Reading sizes, the files that they need, and the space that these take. */
+async function showSizes() {
+  const now = recipe
+  const { dropCap } = await infoOf(recipe.styles.regular.font).catch(() => ({ dropCap: 2.8 }))
+  if (now !== recipe) return
+  files = filesFor(recipe.reading, dropCap)
+  for (const size of recipe.sizes ?? []) { // loaded settings can have more files
+    if (!files.some((f) => f.size === size)) files.push({ size, reading: false, reasons: ['selected'] })
+  }
+  files.sort((a, b) => a.size - b.size)
+  const [legend, hint] = $('sizes').children
+  fill($('sizes'), legend, hint, h('div', { className: 'checks' }, ...READING_SIZES.map((size) =>
+    check(`size-${size}`, String(size), recipe.reading.includes(size), (on) =>
+      setReading(on ? [...recipe.reading, size] : recipe.reading.filter((s) => s !== size))))))
+  const other = recipe.reading.filter((s) => !READING_SIZES.includes(s)).join(', ')
+  if (document.activeElement?.id !== 'other-sizes') $<HTMLInputElement>('other-sizes').value = other
+  const [listLegend, listHint] = $('file-list').children
+  fill($('file-list'), listLegend, listHint, ...files.map((f) =>
+    check(`file-${f.size}`, h('span', {}, h('b', {}, `${f.size} pt`), h('small', {}, f.reasons.join(', '))), !without.has(f.size), (on) => {
+      if (on) without.delete(f.size)
+      else without.add(f.size)
+      showSummary()
+      changed()
+    })))
+  showSummary()
+  showViewSizes()
+  changed()
+}
+
+function showSummary() {
+  const { sizes } = complete()
+  const on = groupsOn()
+  // The parts of the CJK letters, measured with XO-Bitter at 14 pt.
+  const cjk = Math.max(on.includes('cjk-tc') ? 0.81 : 0, on.includes('cjk-sc') || on.includes('cjk-jp') ? 0.62 : 0) +
+    (on.includes('hangul') ? 0.16 : 0) + (on.includes('emoji') ? 0.03 : 0)
+  const megabytes = sizes.reduce((sum, size) => sum + estimate(size, cjk), 0)
+  $('size-summary').textContent = sizes.length
+    ? `${sizes.length} files: ${sizes.join(', ')} pt. About ${Math.round(megabytes)} MB.` : 'Select one size or more.'
 }
 
 function showOptions() {
@@ -191,10 +240,10 @@ function showFallback() {
 
 function showViewSizes() {
   const select = $<HTMLSelectElement>('size')
-  if (!recipe.sizes.includes(view.size)) {
-    view.size = recipe.sizes.toSorted((a, b) => Math.abs(a - 14) - Math.abs(b - 14))[0] ?? 14
+  if (!recipe.reading.includes(view.size)) {
+    view.size = recipe.reading.toSorted((a, b) => Math.abs(a - 14) - Math.abs(b - 14))[0] ?? 14
   }
-  fill(select, ...recipe.sizes.map((size) => h('option', { value: String(size) }, `${size} pt`)))
+  fill(select, ...recipe.reading.map((size) => h('option', { value: String(size) }, `${size} pt`)))
   select.value = String(view.size)
 }
 
@@ -202,14 +251,15 @@ function showAll() {
   $<HTMLInputElement>('name').value = recipe.name
   showError('name', '')
   showError('more', '')
+  showError('other-sizes', '')
+  without = new Set(recipe.sizes ? files.map((f) => f.size).filter((s) => !recipe.sizes!.includes(s)) : [])
   showStart()
   showStyles()
   showCharacters()
   showOptions()
   showFallback()
-  showViewSizes()
+  void showSizes()
   void showAxes()
-  changed()
 }
 
 // --- Preview -----------------------------------------------------------------------
@@ -240,7 +290,7 @@ async function blobsOf(fonts: string[]): Promise<Record<string, Blob>> {
 
 async function askPreview() {
   const id = ++request
-  const now = copy(recipe)
+  const now = complete()
   const note = $('preview-note')
   if (!now.sizes.length) return void (note.textContent = 'Select one size or more.')
   const slow = setTimeout(() => { note.textContent = 'The page is not ready yet. New fallback fonts load once.' }, 700)
@@ -351,6 +401,15 @@ $('more').addEventListener('change', () => {
   changed()
 })
 
+$('other-sizes').addEventListener('change', () => {
+  const list = $<HTMLInputElement>('other-sizes').value.split(/[\s,;]+/).filter(Boolean).map(Number)
+  if (!list.every((n) => Number.isInteger(n) && n >= MIN_SIZE && n <= 24)) {
+    return showError('other-sizes', `Use whole numbers from ${MIN_SIZE} to 24.`)
+  }
+  showError('other-sizes', '')
+  setReading([...recipe.reading.filter((s) => READING_SIZES.includes(s)), ...list])
+})
+
 async function useFiles(files: Iterable<File>) {
   const { added, errors } = await addFiles(files)
   if (added.length) {
@@ -358,7 +417,7 @@ async function useFiles(files: Iterable<File>) {
     if (styles.regular) {
       recipe = {
         ...copy(FAMILIES[0].recipe), styles: styles as Recipe['styles'], fallback: structuredClone(SERIF_FALLBACK), common: COMMON_MATH,
-        options: { ...DEFAULT_OPTIONS }, name: family.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 31) || 'My-Font',
+        options: { ...DEFAULT_OPTIONS }, reading: recipe.reading, name: family.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 31) || 'My-Font',
       }
       showAll()
     }
@@ -388,7 +447,7 @@ window.addEventListener('drop', (event) => {
 })
 
 $('save-recipe').addEventListener('click', () =>
-  download(`${recipe.name || 'font'}.json`, new Blob([JSON.stringify(recipe, null, 2) + '\n'], { type: 'application/json' })))
+  download(`${recipe.name || 'font'}.json`, new Blob([JSON.stringify(without.size ? complete() : recipe, null, 2) + '\n'], { type: 'application/json' })))
 $('load-recipe').addEventListener('change', async () => {
   const input = $<HTMLInputElement>('load-recipe')
   const [file] = input.files ?? []
@@ -396,11 +455,12 @@ $('load-recipe').addEventListener('change', async () => {
   if (!file) return
   try {
     const loaded = JSON.parse(await file.text()) as Recipe
-    if (!loaded.styles?.regular || !Array.isArray(loaded.sizes)) throw new Error('This file has no font settings.')
+    if (!loaded.styles?.regular || !Array.isArray(loaded.reading)) throw new Error('This file has no font settings.')
     parseRanges(loaded.characters)
     const lost = fontsOf(loaded).filter((font) => !has(font))
     if (lost.length) throw new Error(`First choose these font files, then load the settings again: ${lost.join(', ')}`)
     recipe = { ...loaded, options: { ...DEFAULT_OPTIONS, ...loaded.options } }
+    files = filesFor(recipe.reading, (await infoOf(recipe.styles.regular.font)).dropCap)
     showAll()
   } catch (error) {
     $('status').textContent = (error as Error).message
@@ -412,7 +472,7 @@ $('load-recipe').addEventListener('change', async () => {
 let building: { cancel(): void } | undefined
 let made: Made[] = []
 
-function build(now: Recipe, blobs: Record<string, Blob>, progress: (done: number) => void): { files: Promise<Made[]>; cancel(): void } {
+function build(now: Recipe & { sizes: number[] }, blobs: Record<string, Blob>, progress: (done: number) => void): { files: Promise<Made[]>; cancel(): void } {
   const cjk = now.common.length === COMMON_CJK.length
   // A thread with the CJK fonts needs about 1 GB.
   const threads = Math.min(now.sizes.length, cjk ? 4 : 8, Math.max(1, navigator.hardwareConcurrency - 2))
@@ -463,11 +523,11 @@ $('form').addEventListener('submit', async (event) => {
     $<HTMLDetailsElement>('advanced').open = true
     return $('more').focus()
   }
-  if (!recipe.sizes.length) {
-    $('status').textContent = 'Select one size or more.'
-    return $(`size-${SIZES[0]}`).focus()
+  const now = complete()
+  if (!recipe.reading.length || !now.sizes.length) {
+    $('status').textContent = 'Select one reading size or more.'
+    return $(`size-${READING_SIZES[0]}`).focus()
   }
-  const now = copy(recipe)
   const bar = $<HTMLProgressElement>('bar')
   const button = $<HTMLButtonElement>('build')
   let cancelled = false
@@ -509,7 +569,9 @@ async function save(family: string) {
   const button = $<HTMLButtonElement>('to-folder')
   button.disabled = true
   try {
-    const path = await saveToFolder(family, made, (name) => { $('status').textContent = `${name} is written` })
+    const path = await saveToFolder(family, made, (name) => { $('status').textContent = `${name} is written` },
+      (old) => confirm(`This folder has ${old.length} files of an earlier build of ${family}:\n${old.join(', ')}\n\n` +
+        'The X4 would show their sizes too. Remove these files?'))
     $('status').textContent = path ? `Saved in ${path}. Eject the card before it is removed.` : ''
   } catch (error) {
     $('status').textContent = `The files could not be written: ${(error as Error).message}`

@@ -24,13 +24,27 @@ This opens the font builder in the browser: select a family or own font files, l
 It needs Node 24 or newer, and no packages.
 
 ```sh
-fonts/build.sh                 # every family without CJK (about 10 s)
-fonts/build.sh XO-Bitter-CJK   # one family; this one downloads about 100 MB and makes 266 MB (about 20 s)
+fonts/build.sh                 # every family without CJK, for 14 pt text (about 5 s)
+fonts/build.sh XO-Bitter-CJK   # one family; this one downloads about 100 MB and makes 191 MB (about 20 s)
+fonts/build.sh --reading 12,14,16,18 XO-Bitter
 fonts/build.sh --list
 fonts/build.sh --name MyFont --regular a.ttf --bold b.ttf --italic c.ttf --bolditalic d.ttf
 ```
 
 The last command makes a family from any TTF or OTF files. Only `--regular` is necessary.
+
+## Sizes
+
+A file holds one size, and the X4 cannot resize letters. So a reading size brings all files that its pages need:
+
+| Reading size | Numbers, notes | Headings | Drop cap (Bitter) | XO-Bitter | XO-Bitter-CJK |
+|---|---|---|---|---|---|
+| 12 | 8, 10 | 14, 18 | 33 | 11 MB | 145 MB |
+| 14 | 10, 12 | 16, 20 | 38 | 15 MB | 191 MB |
+| 16 | 12, 14 | 18, 22 | 44 | 19 MB | 243 MB |
+| 18 | 14, 16 | 20, 24 | 49 | 23 MB | 300 MB |
+
+Build all reading sizes together: files that two sizes share exist once, and only the reading sizes have no mark (flag `0x0008`). See `decisions/0005-choose-font-files-from-the-reading-size.md`.
 
 ## Install
 
@@ -48,7 +62,7 @@ The file format is the same (`.cpfont` version 4), so XOReader also reads the fo
 | Small caps | the font's own small caps, or scaled capitals, at U+E800 | none: XOReader then shows capitals |
 | Old-style and fraction figures | at U+EB00 | none: the normal figures show |
 | ff, ffi, ffl | also when the font has no code point for them | only with a code point |
-| Sizes | 12, from 6 to 27 pt (headings, notes and drop caps use them) | 4 to 6: headings use the nearest size |
+| Sizes | the reading size, and files for its notes, headings and drop caps | 4 to 6: headings use the nearest size |
 | Equal images | stored once: Chinese letters are the same in regular and italic | stored for each style |
 | Bitter at 14 pt | 1.4 MB, with CJK 17 MB | 1.4 MB, with CJK 24 MB |
 
@@ -61,6 +75,7 @@ The file format is the same (`.cpfont` version 4), so XOReader also reads the fo
 | `src/core/build.ts` | builds one size |
 | `src/core/source.ts` | one font file: its glyph for each character, small caps and figures included |
 | `src/core/opentype.ts` | reads the tables: characters, kerning, ligatures, small caps, figures |
+| `src/core/sizes.ts` | the files that a reading size needs |
 | `src/core/kerning.ts`, `cpfont.ts` | kerning classes, and the file format |
 | `src/core/blocks.ts` | the private characters; they must agree with `SmallCapsBlock.h` and `FigureBlock.h` of the engine |
 | `wasm/` | FreeType and HarfBuzz as WebAssembly: draws the letters, and fixes the weight of a variable font. `wasm/build.sh` needs Docker; its result is in git |

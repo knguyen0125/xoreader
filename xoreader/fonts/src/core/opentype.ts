@@ -51,6 +51,17 @@ export class FontTables {
     return this.d.getUint16(this.at('head') + 18)
   }
 
+  /** Line height as FreeType calculates it, and the height of the capitals, both in em. */
+  proportions(): { lineHeight: number; capHeight: number } {
+    const d = this.d
+    const [os2, hhea] = [this.at('OS/2'), this.at('hhea')]
+    const sum = (at: number) => d.getInt16(at) - d.getInt16(at + 2) + d.getInt16(at + 4)
+    const typo = os2 && d.getUint16(os2 + 62) & 0x80 // the font asks for these values
+    const line = (hhea && !typo ? sum(hhea + 4) : 0) || (os2 ? sum(os2 + 68) : 0)
+    const capital = os2 && d.getUint16(os2) >= 2 ? d.getInt16(os2 + 88) : 0
+    return { lineHeight: line > 0 ? line / this.unitsPerEm : 1.2, capHeight: capital > 0 ? capital / this.unitsPerEm : 0.7 }
+  }
+
   get axes(): Axis[] {
     const t = this.at('fvar')
     if (!t) return []

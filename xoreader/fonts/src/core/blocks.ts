@@ -14,6 +14,8 @@ export const FIGURES: [number, string][] = [
 export const FIGURES_START = 0xeb00
 export const FIGURES_END = 0xeb29
 export const FIGURES_FLAG = 0x0004
+/** The file is for notes, headings or drop caps: the X4 does not offer it as a reading size. */
+export const SUPPORT_SIZE_FLAG = 0x0008
 /** ff, ffi and ffl: a font can have these without a character for them. */
 export const F_LIGATURES: [number, string][] = [
   [0xfb00, 'ff'],

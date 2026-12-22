@@ -95,7 +95,7 @@ async function draw(r: PreviewRequest): Promise<PreviewAnswer> {
     const fonts = new OpenRecipe(r.recipe, (font) => used.get(font)!)
     try {
       clear('/fonts')
-      for (const size of r.recipe.sizes) engine.FS.writeFile(`/fonts/${fileName(r.recipe, size)}`, fonts.build(size, { only: characters }))
+      for (const size of r.recipe.sizes!) engine.FS.writeFile(`/fonts/${fileName(r.recipe, size)}`, fonts.build(size, { only: characters }))
       missing = String.fromCodePoint(...fonts.missing(characters).slice(0, 24))
     } finally {
       fonts.free()

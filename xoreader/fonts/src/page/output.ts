@@ -9,6 +9,8 @@ export interface Made {
 
 interface Folder {
   name: string
+  keys(): AsyncIterable<string>
+  removeEntry(name: string): Promise<void>
   getDirectoryHandle(name: string, options?: { create: boolean }): Promise<Folder>
   getFileHandle(name: string, options: { create: boolean }): Promise<{
     createWritable(): Promise<{ write(data: Blob): Promise<void>; close(): Promise<void> }>
@@ -23,7 +25,9 @@ declare global {
 export const canWriteFolder = () => 'showDirectoryPicker' in window
 
 /** Returns the path of the family folder, or null when the user cancels. */
-export async function saveToFolder(family: string, files: Made[], progress: (name: string) => void): Promise<string | null> {
+export async function saveToFolder(
+  family: string, files: Made[], progress: (name: string) => void, mayRemove: (names: string[]) => boolean,
+): Promise<string | null> {
   let folder: Folder
   try {
     folder = await window.showDirectoryPicker!({ id: 'fonts', mode: 'readwrite' })
@@ -43,6 +47,12 @@ export async function saveToFolder(family: string, files: Made[], progress: (nam
     folder = await folder.getDirectoryHandle(family, { create: true })
     path += `/${family}`
   }
+  // Files of an earlier build would stay in the list of sizes on the X4.
+  const old: string[] = []
+  for await (const name of folder.keys()) {
+    if (name.startsWith(`${family}_`) && name.endsWith('.cpfont') && !files.some((f) => f.name === name)) old.push(name)
+  }
+  if (old.length && mayRemove(old.sort())) for (const name of old) await folder.removeEntry(name)
   for (const { name, blob } of files) {
     progress(name)
     const out = await (await folder.getFileHandle(name, { create: true })).createWritable()

@@ -75,14 +75,14 @@ checker=$!
 # The font builder: its own tests, and some files built again must be the
 # references. The pages below need the same fonts in out/fonts.
 echo "== fonts"
-FONTS="XO-Bitter XO-NotoSans"
+FONTS="--reading 12,14,16,18 XO-Bitter XO-NotoSans"
 fonts/build.sh $FONTS >"$ROOT/out/fonts.txt" || { cat "$ROOT/out/fonts.txt"; exit 1; }
 [ "$UPDATE" = 0 ] || (cd out/fonts && shasum -a 256 XO-Bitter/*.cpfont XO-NotoSans/*.cpfont) >"$GOLD/fonts.sha256"
 if (cd out/fonts && shasum -a 256 -c "$GOLD/fonts.sha256") >"$ROOT/out/fonts.txt" 2>&1; then
   echo "   out/fonts is current"
 else
   grep -v ': OK' "$ROOT/out/fonts.txt" | head -3 | sed 's/^/   /'
-  echo "   out/fonts is not the reference: delete out/fonts/XO-Bitter and out/fonts/XO-NotoSans, and run fonts/build.sh"
+  echo "   out/fonts is not the reference: delete out/fonts/XO-Bitter and out/fonts/XO-NotoSans, and run this test again"
   fail=1
 fi
 font_builder() {
@@ -91,7 +91,7 @@ font_builder() {
   [ "$bad" = 0 ] || grep -B1 -A12 '^✖' "$ROOT/out/font-tests.txt" | head -40
   echo "   $(grep -c '^✔' "$ROOT/out/font-tests.txt") tests passed"
   rm -rf "$ROOT/out/font-check"
-  fonts/build.sh --jobs 3 --sizes 8,14,27 --out "$ROOT/out/font-check" $FONTS >"$ROOT/out/font-check.txt" 2>&1 || bad=1
+  fonts/build.sh --jobs 3 --sizes 8,14,24 --out "$ROOT/out/font-check" $FONTS >"$ROOT/out/font-check.txt" 2>&1 || bad=1
   (cd "$ROOT/out/font-check" && shasum -a 256 */*.cpfont) | while read -r line; do
     grep -qF "$line" "$GOLD/fonts.sha256" || echo "   changed: ${line#* }"
   done >"$ROOT/out/font-changed.txt"

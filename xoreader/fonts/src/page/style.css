@@ -77,6 +77,9 @@ button:disabled { opacity: 0.5; cursor: default; }
 .check input { width: 1.1rem; height: 1.1rem; margin: 0; flex: none; }
 .checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(11.5rem, 1fr)); column-gap: 1rem; }
 #sizes .checks { grid-template-columns: repeat(auto-fill, minmax(3.9rem, 1fr)); }
+#sizes { margin-bottom: 0.5rem; }
+#file-list small { color: var(--soft); font-size: 0.9rem; }
+#file-list b { display: inline-block; min-width: 3.2rem; font-weight: 500; font-variant-numeric: tabular-nums; }
 #start .check { align-items: baseline; }
 #start small { color: var(--soft); display: block; font-size: 0.9rem; }
 

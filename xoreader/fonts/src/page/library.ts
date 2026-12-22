@@ -2,6 +2,7 @@
 // they are needed, and the user's own.
 import { SOURCES } from '../core/families.ts'
 import { type Axis, FontTables } from '../core/opentype.ts'
+import { dropCapFactor } from '../core/sizes.ts'
 import type { FontRef, Recipe, Style } from '../core/recipe.ts'
 
 export interface FontInfo {
@@ -11,6 +12,7 @@ export interface FontInfo {
   /** How well it fits as the regular or bold one: 0 is best. */
   distance: number
   axes: Axis[]
+  dropCap: number
 }
 
 interface Entry {
@@ -52,7 +54,7 @@ function read(bytes: Uint8Array, label: string): FontInfo {
     : /semi|demi/i.test(style) ? 2 : /(thin|light|black|heavy|extra|ultra)/i.test(style) ? 3 : 0
   return {
     family: tables.name(16) || tables.name(1), bold: /bold|black|heavy/i.test(style), italic: /italic|oblique/i.test(style),
-    distance: weight, axes: tables.axes,
+    distance: weight, axes: tables.axes, dropCap: dropCapFactor(tables),
   }
 }
 
