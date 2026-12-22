@@ -1,6 +1,7 @@
 // FreeInkBook — streaming PNG/JPEG decode → scaled grayscale rows.
 
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include "render/ImageRenderer.h"
 
@@ -18,7 +19,7 @@
 // the decoder's own block (41 KB) fills most of CrossPoint's 48 KB, and a
 // wide image needs row buffers of some KB more.
 static freeink::font::Arena* gPngleArena = nullptr;
-static void* gPngleHeap[8];  // the heap blocks of the current decode
+static void* gPngleHeap[12];  // the heap blocks of the current decode
 static void pngleRelease() {
   for (void*& p : gPngleHeap) {
     free(p);
@@ -33,6 +34,9 @@ extern "C" void* xo_pngle_calloc(size_t count, size_t size) {
       memset(p, 0, count * size);
       return p;
     }
+#if !defined(ARDUINO)
+    if (getenv("XO_IMAGE_TRACE") != nullptr) fprintf(stderr, "[image] %zu B on the heap\n", count * size);
+#endif
     for (void*& slot : gPngleHeap) {
       if (slot == nullptr) return slot = calloc(count, size);
     }
@@ -178,13 +182,7 @@ BookStatus renderPng(BookSource& source, const ZipEntry& entry, const PageImage&
   state.scaler.dstH = image.height;
   state.scaler.rowFn = rowFn;
   state.scaler.user = user;
-  state.srcRow = static_cast<uint8_t*>(scratch.alloc(srcW, 1));
-  constexpr uint32_t kRead = 1024;
-  uint8_t* readBuf = static_cast<uint8_t*>(scratch.alloc(kRead, 1));
-  if (!initScaler(state.scaler, scratch) || state.srcRow == nullptr || readBuf == nullptr) {
-    return BookStatus::OutOfMemory;
-  }
-  memset(state.srcRow, 0xFF, srcW);
+  if (!initScaler(state.scaler, scratch)) return BookStatus::OutOfMemory;
 
   ZipEntryReader reader;
   BookStatus status = reader.open(source, entry, scratch);
@@ -194,8 +192,21 @@ BookStatus renderPng(BookSource& source, const ZipEntry& entry, const PageImage&
   pngle_t* pngle = pngle_new();
   if (pngle == nullptr) {
     gPngleArena = nullptr;
+    pngleRelease();
     return BookStatus::OutOfMemory;
   }
+  // After the decoder: its block (41 KB) must get its place in CrossPoint's
+  // 48 KB. With these buffers first, it went to the heap for a wide image.
+  constexpr uint32_t kRead = 1024;
+  state.srcRow = static_cast<uint8_t*>(xo_pngle_calloc(srcW, 1));
+  uint8_t* readBuf = static_cast<uint8_t*>(xo_pngle_calloc(kRead, 1));
+  if (state.srcRow == nullptr || readBuf == nullptr) {
+    pngle_destroy(pngle);
+    gPngleArena = nullptr;
+    pngleRelease();
+    return BookStatus::OutOfMemory;
+  }
+  memset(state.srcRow, 0xFF, srcW);
   pngle_set_user_data(pngle, &state);
   pngle_set_init_callback(pngle, pngInitCallback);
   pngle_set_draw_callback(pngle, pngDrawCallback);
@@ -772,6 +783,7 @@ BookStatus ImageRenderer::render(BookSource& source, const ZipCatalog& zip,
   const size_t marked = scratch.mark();
   ImageInfo info;
   BookStatus status = probeImage(source, *entry, scratch, &info);
+  scratch.release(marked);  // what the probe used
   if (status == BookStatus::Ok) {
     switch (info.kind) {
       case ImageInfo::Kind::Png:
