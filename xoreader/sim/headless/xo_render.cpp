@@ -149,6 +149,7 @@ int main(int argc, char** argv) {
     reader.setBudget(b);
     // The lent block stays set: image decodes use it too (CrossPoint lends
     // its frame buffer around page opens with images).
+    if (getenv("XO_LOW_MEMORY") != nullptr) reader.setMemoryLeft([]() -> size_t { return 16 * 1024; });  // test
     const char* lentBytes = getenv("XO_LENT");  // the X4 lends 48000 bytes
     lent.assign(static_cast<size_t>(lentBytes != nullptr ? atoi(lentBytes) : 64 * 1024), 0);
     reader.setLayoutScratch(lent.data(), lent.size());

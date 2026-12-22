@@ -161,7 +161,7 @@ The X4 runs the firmware with Text Settings of 2026-12-22 (copy: `out/x4-backup/
 New after the night of 2026-12-22:
 
 - **The lowest free memory during a layout** had a short dip of 11-20 KB below the known blocks (34-43 KB free). Not seen in the preparation runs (50.5 KB at the lowest). Measure again, then find the block or remove this item.
-- **Very low memory with a book that has much book data.** Book E (103 chapters, 256 TOC entries, 28 KB stylesheet block): 45 KB free after the open, 4.9 KB at the lowest during the preparation, 9.9 KB (largest piece 3.7 KB) while a layout is paused. A failed allocation restarts the X4. Idea: no pause when less than about 24 KB stays free, and no preparation ahead when the open leaves too little.
+- **Books with much book data have little memory left.** Book E (103 chapters, 256 TOC entries, 28 KB stylesheet block): 11.9 KB free at the lowest during a layout (was 4.9 KB). Idea: keep less of the table of contents and the stylesheet in memory.
 - **Battery use of the background work** is not measured.
 - **Not tested on the X4 yet:** "Go to %", which now goes to the page and not only to the chapter start.
 - **"Links and Footnotes" was missing in the menu once** (2026-12-22): Confirm was pressed while the "Indexing" box showed. Likely the menu was built before the links of the page were read. Not examined further.
@@ -287,6 +287,8 @@ These numbers come from the "spike", with another memory set-up. Section 2 has t
 37. **Free the layout's font tables before an image decode.** The decoder takes about 40 KB of heap next to the lent frame buffer. With the tables still loaded, "Prepare Book" left only 17.8 KB free.
 38. **The page index of a layout has 8 KB, and large text needs more.** A chapter with more than 640 pages failed at its end, after the complete layout, and showed "20/0". The writer now moves full index parts into the page file (`PageCacheWriter::spillOldestChunk`). Test layout changes with a large size and line height too, not only at 14 pt.
 39. **A screenshot shows only the black and white frame.** The gray levels of anti-aliasing are not in it: ask Human how a page looks.
+40. **Low memory: the limits.** `Reader::setMemoryLeft` tells the engine the free heap. Below 24 KB a stopped layout ends instead of a pause (its pages stay), below 72 KB an image decode goes without the stylesheet, and below 12 KB no further chapter is laid out ahead (`prepareAhead`). The `[PREP]` and `[LAYOUT]` log lines end with the lowest free memory of that piece of work: look there first. `Min Free` is of the whole time since the start.
+41. **An XML pass outside the layout takes 10 KB of heap.** Give it a pool in the lent block (`ScanPool` in `extractChapterFiles`). The search for images did not, and took Book E down to 4.9 KB.
 
 ## 7. Working agreements with the user
 

@@ -191,6 +191,10 @@ class Reader {
   // allocation failure (which aborts a firmware built without exceptions).
   // A host firmware checks its largest free heap piece here.
   void setAllocCheck(bool (*fits)(size_t bytes)) { allocCheck_ = fits; }
+  // The host's free memory in bytes. When it is low (a book with a large
+  // table of contents or stylesheet), an image decode goes without the
+  // stylesheet, and a stopped layout ends instead of a pause. Not set: enough.
+  void setMemoryLeft(size_t (*left)()) { memoryLeft_ = left; }
   void setLayoutScratch(uint8_t* mem, size_t size) {
     layoutScratch_ = mem;
     layoutScratchSize_ = mem != nullptr ? size : 0;
@@ -383,7 +387,7 @@ class Reader {
   bool loadFonts(std::string* error);
   // The book data and the stylesheet: loadBook reads them (the first time it
   // also measures them), releaseBook frees them (Options::leanMemory).
-  bool loadBook(std::string* error);
+  bool loadBook(std::string* error, bool withSheet = true);
   void releaseBook();
   void endLean();  // the book data and the font tables of a layout go
   bool bookLoaded_ = false;
@@ -518,6 +522,14 @@ class Reader {
   Page openPage_{};
   size_t openMark_ = 0;
   bool (*allocCheck_)(size_t) = nullptr;
+  size_t (*memoryLeft_)() = nullptr;
+  bool memoryBelow(size_t bytes) const { return memoryLeft_ != nullptr && memoryLeft_() < bytes; }
+  // The PNG decoder takes about 45 KB of heap next to the lent block.
+  static constexpr size_t kDecodeMemory = 72 * 1024;
+  // What must stay free next to a paused layout, for the page and the screens.
+  static constexpr size_t kPauseMemory = 24 * 1024;
+  void releaseSheet();          // until the next loadBook() that needs it
+  bool sheetReleased_ = false;
   struct SheetCount {
     uint32_t rules = 0, compounds = 0, declBytes = 0;
     size_t bookBytes = 0, userBytes = 0;

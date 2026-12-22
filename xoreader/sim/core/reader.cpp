@@ -164,16 +164,33 @@ void Reader::extractChapterFiles(ChapterInfo& info, const ZipEntry& entry) {
     params_.chapterFlags = ChapterScan::kKnown | scan.flags;
   }
   initLayoutArena();
+  // The XML parser of these two passes takes about 10 KB: from the lent
+  // block, not from the heap, which can have little more at this moment.
+  struct ScanPool {
+    ScanPool(Arena& arena, bool inflated) {
+      constexpr size_t kPool = 14 * 1024;
+      if (!inflated) return;  // the inflater needs most of the block
+      if (void* pool = arena.alloc(kPool, alignof(max_align_t))) XmlSax::setPool(pool, kPool);
+    }
+    ~ScanPool() { XmlSax::setPool(nullptr, 0); }
+  };
+  const bool inflated = entry.method != kDeflate || isExtracted(entry);
   if (params_.chapterFlags == 0) {
-    params_.chapterFlags = ChapterLayout::scanChapter(*src_, entry, layoutArena_);
+    {
+      ScanPool pool(layoutArena_, inflated);
+      params_.chapterFlags = ChapterLayout::scanChapter(*src_, entry, layoutArena_);
+    }
     layoutArena_.reset();
   }
   if (!interrupted_) info.scanFlags = params_.chapterFlags;
   if ((params_.chapterFlags & ChapterScan::kImages) == 0) return;
   std::vector<uint32_t> hashes;
-  ChapterLayout::collectImages(
-      *src_, entry, info.href, layoutArena_,
-      [](uint32_t hash, void* user) { static_cast<std::vector<uint32_t>*>(user)->push_back(hash); }, &hashes);
+  {
+    ScanPool pool(layoutArena_, inflated);
+    ChapterLayout::collectImages(
+        *src_, entry, info.href, layoutArena_,
+        [](uint32_t hash, void* user) { static_cast<std::vector<uint32_t>*>(user)->push_back(hash); }, &hashes);
+  }
   layoutArena_.reset();
   for (uint32_t h : hashes) {
     const ZipEntry* image = book_.zip().findByHash(h);
@@ -406,6 +423,7 @@ void Reader::endLayoutFonts() {
 void Reader::releaseBook() {
   if (!bookLoaded_) return;
   bookLoaded_ = false;
+  sheetReleased_ = false;
   for (ChapterInfo& c : chapters_) c.href = "";
   book_ = Book{};
   sheet_ = CssStylesheet{};
@@ -416,8 +434,18 @@ void Reader::releaseBook() {
   std::vector<Extracted>().swap(extracted_);
 }
 
-bool Reader::loadBook(std::string* error) {
-  if (bookLoaded_) return true;
+// Only when the stylesheet has a block of its own.
+void Reader::releaseSheet() {
+  if (!bookLoaded_ || sheetInBook_ != 0 || sheetBuf_.size() == 0) return;
+  sheet_ = CssStylesheet{};
+  userSheet_ = CssStylesheet{};
+  sheetBuf_.release();
+  sheetReleased_ = true;
+}
+
+bool Reader::loadBook(std::string* error, bool withSheet) {
+  if (bookLoaded_ && (!sheetReleased_ || !withSheet)) return true;
+  releaseBook();
   initLayoutArena();
   // The book block (container, OPF, TOC). With an unknown size and layout
   // scratch: read the book into a block that is large enough (most books
@@ -731,13 +759,14 @@ Reader::Prepared Reader::prepareImages(size_t index) {
       if (image.href == nullptr || strncmp(image.href, "#xo:", 4) == 0 || imageLevelsReady(image)) continue;
       dropBuild();  // of another chapter: one file is written at a time
       std::string error;
-      if (!loadBook(&error)) {
+      if (!loadBook(&error, false)) {
         result = Prepared::Failed;
         break;
       }
       // The decoder needs the memory of the layout's font tables (about
       // 30 KB); the next chapter loads them again from fonts.bin.
       if (leanFonts_) endLayoutFonts();
+      if (memoryBelow(kDecodeMemory)) releaseSheet();
       guardReads_ = true;
       ensureImageLevels(image);
       guardReads_ = false;
@@ -1027,7 +1056,7 @@ void Reader::finishBuild(BookStatus status, bool stopped) {
 bool Reader::pauseBuild() {
   Build& b = *build_;
   if (!options_.leanMemory || layoutScratch_ == nullptr || b.ownBuffers.size() > 0 || indexBuf_.size() > 0 ||
-      freeink::book::XmlSax::heapNow() > 0) {
+      freeink::book::XmlSax::heapNow() > 0 || memoryBelow(kPauseMemory)) {
     return false;
   }
   ChapterInfo& info = chapters_[b.index];
@@ -1349,7 +1378,9 @@ bool Reader::beginPage(size_t chapterIndex, uint32_t pageIndex) {
     if (image.href == nullptr || strncmp(image.href, "#xo:", 4) == 0 || imageLevelsReady(image)) continue;
     dropPaused();  // one file is written at a time, and the decoder needs its memory
     std::string loadError;
-    if (loadBook(&loadError)) ensureImageLevels(image);
+    if (!loadBook(&loadError, false)) continue;
+    if (memoryBelow(kDecodeMemory)) releaseSheet();
+    ensureImageLevels(image);
   }
   if (options_.leanMemory && build_ == nullptr) releaseBook();
   drawList_ = DrawList{};

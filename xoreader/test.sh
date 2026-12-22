@@ -167,6 +167,7 @@ fi
 echo "== preparation with random stops"
 echo "$crossbooks$FEATURE" | tr '\n' '\0' | XO_INTERRUPT=5 xargs -0 scripts/check-crosspoint.sh --pages 2 >"$OUT/interrupt.txt"
 echo "$FEATURE" | tr '\n' '\0' | XO_NO_SWAP=1 XO_INTERRUPT=6 xargs -0 scripts/check-crosspoint.sh --pages 2 >>"$OUT/interrupt.txt"
+echo "$FEATURE" | tr '\n' '\0' | XO_LOW_MEMORY=1 XO_INTERRUPT=7 xargs -0 scripts/check-crosspoint.sh --pages 2 >>"$OUT/interrupt.txt"
 if grep -v '^PASS' "$OUT/interrupt.txt"; then
   fail=1
 else

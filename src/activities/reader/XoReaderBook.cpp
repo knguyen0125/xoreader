@@ -360,6 +360,7 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
             static_cast<unsigned>(largest));
     return ok;
   });
+  reader_->setMemoryLeft([]() -> size_t { return heap_caps_get_free_size(MALLOC_CAP_INTERNAL); });
   logHeap("engine objects");
   if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) < budget.render + 1024) {
     LOG_ERR("XO", "not enough memory: no free piece of %u B", static_cast<unsigned>(budget.render));
@@ -449,18 +450,28 @@ void XoReaderBook::logLayout(const char* what, const size_t index, const uint32_
   const xo::LayoutStats& st = reader_->layoutStats();
   LOG_INF("XO",
           "[%s] ch %u: %u%s pages in %u ms (book data %u, unzip %u, layout %u ms)%s, peak %u B (frame buffer), own "
-          "buffers %u B, XML pool %u B + heap %u B, status %d",
+          "buffers %u B, XML pool %u B + heap %u B, status %d, lowest free %u",
           what, static_cast<unsigned>(index), static_cast<unsigned>(info.pages), info.partial ? "+" : "",
           static_cast<unsigned>(millis() - t0), static_cast<unsigned>(st.loadMs), static_cast<unsigned>(st.extractMs),
           static_cast<unsigned>(st.layoutMs), reader_->interrupted() ? " stopped" : "",
           static_cast<unsigned>(st.layoutHighWater), static_cast<unsigned>(st.bufferHighWater),
-          static_cast<unsigned>(st.xmlPoolPeak), static_cast<unsigned>(st.xmlHeapPeak), static_cast<int>(info.status));
+          static_cast<unsigned>(st.xmlPoolPeak), static_cast<unsigned>(st.xmlHeapPeak), static_cast<int>(info.status),
+          static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)));
 }
 
 namespace {
 // As CrossPoint before a chapter build: when free memory is low, unload the
 // font tables first (a layout loads up to 6, 2.6 KB each).
 constexpr size_t kLayoutMinFree = 48 * 1024;
+// With less than this next to the loaded book data and font tables, no more
+// chapters are laid out ahead.
+constexpr size_t kAheadMinFree = 12 * 1024;
+// The lowest free memory of one piece of work, for its log line (the heap's
+// own minimum is of the whole time since the start).
+struct LowestFree {
+  LowestFree() { heap_caps_monitor_local_minimum_free_size_start(); }
+  ~LowestFree() { heap_caps_monitor_local_minimum_free_size_stop(); }
+};
 // A layout that takes longer than this ends as soon as the page to show
 // exists; the rest is laid out while the reader reads.
 constexpr uint32_t kEnoughMs = 800;
@@ -491,6 +502,7 @@ bool XoReaderBook::openChapter(GfxRenderer& renderer, const size_t index, const 
   const uint32_t missing = want.page > made ? want.page - made : 0;
   if (limitMs > 0 && toPage && (goesOn ? 0 : kStartMs) + missing * kPageMs > limitMs) return false;
   if (!reader_->paused() && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < kLayoutMinFree) trimMemory();
+  const LowestFree lowest;
   const uint32_t t0 = millis();
   const IoStats io0 = gIo;
   const xo::CpFamily::Stats fs0 = fonts_->stats();
@@ -533,6 +545,7 @@ bool XoReaderBook::prepareChapter(GfxRenderer& renderer, const size_t index, con
     reader_->beginPrepare();
     preparing_ = true;
   }
+  const LowestFree lowest;
   const uint32_t t0 = millis();
   const IoStats io0 = gIo;
   uint32_t asked = 0;  // the time of the first "yes": how long the work takes to end
@@ -569,7 +582,13 @@ bool XoReaderBook::prepareAhead(GfxRenderer& renderer, const size_t current, con
                                 bool* usedScreen) {
   bool done = true;
   const size_t end = std::min(reader_->chapterCount(), current + 1 + kChaptersAhead);
-  for (size_t i = current; i < end && done; ++i) done = prepareChapter(renderer, i, stop);
+  for (size_t i = current; i < end && done; ++i) {
+    if (i > current && preparing_ && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < kAheadMinFree) {
+      LOG_INF("XO", "[PREP] not enough memory to lay out ch %u ahead", static_cast<unsigned>(i));
+      break;
+    }
+    done = prepareChapter(renderer, i, stop);
+  }
   *usedScreen = preparing_;
   endPrepare();
   if (done) done = reader_->removeOldPages(stop);
