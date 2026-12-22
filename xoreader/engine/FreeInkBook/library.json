@@ -15,6 +15,7 @@
   "frameworks": "*",
   "build": {
     "flags": [
+      "-O2",
       "-I third_party/expat",
       "-I third_party/miniz",
       "-I third_party/libunibreak",

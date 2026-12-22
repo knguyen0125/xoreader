@@ -126,7 +126,7 @@ bool Reader::extractEntry(const ZipEntry& entry, ChapterScan* scan) {
   initLayoutArena();
   extracting_ = true;
   freeink::book::ZipEntryReader in;
-  bool ok = in.open(*src_, entry, layoutArena_) == BookStatus::Ok && store_->beginWrite(name);
+  bool ok = in.open(*src_, entry, layoutArena_) == BookStatus::Ok && store_->beginWriteNew(name);
   if (ok) {
     constexpr uint32_t kChunk = 4096;
     uint8_t* buf = static_cast<uint8_t*>(layoutArena_.alloc(kChunk, 16));
@@ -159,6 +159,8 @@ bool Reader::extractEntry(const ZipEntry& entry, ChapterScan* scan) {
 // layout (and later drawing) reads them with no inflate state.
 void Reader::extractChapterFiles(ChapterInfo& info, const char* href, const ZipEntry& entry) {
   constexpr uint8_t kDeflate = 8;
+  // Only this chapter's files: a book can have more than 1,000 images.
+  std::vector<Extracted>().swap(extracted_);
   // What the chapter contains: found while it is unzipped, else in one pass.
   ChapterScan scan;
   params_.chapterFlags = info.scanFlags;  // from an earlier, stopped layout

@@ -6,7 +6,7 @@ This file tells a new agent (or person) what XOReader is, what is done, how to b
 
 **Rule: keep this file current.** When a change adds a feature, a measurement, a pitfall or an open task, update the matching section in the same commit. Update the "Last updated" line.
 
-Last updated: 2026-12-23 (font builder with a page, sets of font files for a reading size, folders in the cache of a book, the CSS that books use).
+Last updated: 2026-12-23 (CSS 2.1 for text and pages, even lines, GIF, damaged chapters, stress test with a library of 632 books; font builder).
 
 ## 1. What XOReader is
 
@@ -37,7 +37,7 @@ Paths below are relative to `xoreader/`, but `src/...`, `lib/...` and `platformi
 | The engine for a browser (the preview of the font builder) | `sim/web/`, `scripts/build-web.sh` |
 | Decisions (ADRs) | `decisions/` |
 | Report of the night of 2026-12-22 (memory, speed, endnotes, dictionary), for people | link in `xoreader/NOTES.local.md` |
-| Test books | `tests/se-probe/` (28 CSS checks), `tests/se-features/` (feature book with a checklist) |
+| Test books | `tests/se-probe/` (28 CSS checks), `tests/se-features/` (feature book with a checklist), `tests/css21/make.py` (one chapter for each part of CSS 2.1, with "Expected" lines; `test.sh` builds it) |
 | X4 flash backups and device logs | `out/x4-backup/` (not in git) |
 
 ## 2. Status
@@ -47,6 +47,10 @@ Paths below are relative to `xoreader/`, but `src/...`, `lib/...` and `platformi
 | Area | State |
 |---|---|
 | CSS | Selectors and cascade origins, `:not()`, `:has()` (chapter pre-pass), `[attr^= $= *=]`, `::first-letter` drop caps, `letter-spacing`, `line-height` (book CSS followed; the reader's `--line-height` overrides), % `text-indent`, negative margins, `visibility`. Settings are a user-origin stylesheet. `text-transform`, `sup`/`sub` at 0.75 em, centered blocks, insets, % top margins, lists, tables (borders, whole rows, repeated `thead`), `!important` stored apart. The built-in sheet is in flash (`BuiltInSheet.inc`). |
+| CSS 2.1 for text and pages (2026-12-23) | `white-space` (code blocks, tabs), page breaks (`before`, `after`, `inside`, orphans, widows; a heading stays with its text), `::before`/`::after` with text and quotes, `@media`, `font` shorthand, `line-through`, `capitalize`, `list-style-position`, borders and padding of blocks, `colspan`/`rowspan`, automatic table columns, `vertical-align` of images, floats (images, and blocks with a width), `clear`. Not in scope (Human's decision): `position: fixed`, `z-index`, `clip`, scroll areas, colors, RTL properties. |
+| Images in text | A small image (at most 3 lines high, 70 % of the width) stays in its line; formulas in technical books. One CSS pixel is 1/16 of the text size, for images too. Larger images are interpolated. Types: JPEG, PNG, GIF (not interlaced). |
+| Lines | Justified text: `evenLines` chooses all breaks of a paragraph together, for the smallest sum of gaps (3 % more layout time on the Mac; `Options::evenLines`). A heading with a word wider than the line gets smaller letters. |
+| Damaged chapters | `EntityFilter`, before the parser, repairs what browsers accept: `<img>` without an end, end tags that are missing or too many, a bare `<`, a file that ends too early. |
 | Text | Anti-aliasing is a reader option, **off by default** (`Options.antialias`; host `--aa`; on the X4 in Text Settings). Off: black and white, ink at ≥ 50 % coverage (`FrameFormat::X4Sharp`). On: aa4, 4 gray levels. Size in pt (default 14). Glyph positions in 1/16 px. Hyphenation off by default. |
 | Fonts | `.cpfont` read on demand through small caches. Real small caps, old-style and fraction figures, ff/ffi/ffl ligatures (U+EB00 blocks and U+FB00–FB04, `fonts/src/core/source.ts`). Families: `XO-Bitter`, `XO-Bitter-CJK`, `XO-NotoSans` (Noto Sans with small caps and old-style figures). Equal images are stored once. A family has the files for its reading sizes: for 14 pt text 10, 12, 14, 16, 20 and 38 pt (ADR 0005). |
 
@@ -59,9 +63,9 @@ Build: `~/.platformio/penv/bin/pio run -e xoreader` in the repository folder. Pl
 | Memory | While a page shows | During a layout |
 |---|---|---|
 | Work block, 24 KB | page data (up to 6 KB; more gets a 12 KB block of its own while the page is drawn) + glyph store (14 KB of records and packed images, kept from page to page) | page index 8 KB + XML parser |
-| CrossPoint's 48,000 B frame buffer, lent | - (it shows the page) | layout engine 14.5 KB + its buffers 26.5 KB; also book open, unzip and image decode |
+| CrossPoint's 48,000 B frame buffer, lent | - (it shows the page) | layout engine 15.3 KB + its buffers 25.9 KB, and up to 6 KB for tables, images, `:has()` and `<style>` of the chapter; also book open, unzip and image decode |
 | Book data (`BookIndex`: hashes of the chapters, the CSS files and each 64th file; the lists are in `zip.bin` and `book.bin` in the cache folder), 0.5-4 KB, and stylesheet, up to 32 KB | - | yes, sized to the book |
-| Font tables: kerning, classes, advances, records, about 35 KB | - (the page file holds the kerning, the glyph store the records) | yes (`CpFamily::beginLayout`/`endLayout`) |
+| Font tables: kerning, records, for each style its kerning classes (1.5 KB), for each size and style the advances (1.4 KB, 12 at most, more than 4 only while 32 KB are free): 20-35 KB | - (the page file holds the kerning, the glyph store the records) | yes (`CpFamily::beginLayout`/`endLayout`) |
 
 | Measured on the X4 (2026-12-22, Book V, 467-page endnote chapter, empty cache) | Before the night | Now |
 |---|---|---|
@@ -191,9 +195,9 @@ The X4 runs the firmware with the index of a book of 2026-12-23 with cache folde
 New after the night of 2026-12-22:
 
 - **The lowest free memory during a layout** had a short dip of 11-20 KB below the known blocks (34-43 KB free). Not seen in the preparation runs (50.5 KB at the lowest). Measure again, then find the block or remove this item.
-- **CSS that the library uses and the engine does not read** (count of 632 books, rules that match an element only): `page-break-after: avoid` 319, `page-break-inside: avoid` 321, `::before`/`::after` with text (few, most are empty), `white-space: nowrap` 215 and `pre`/`pre-wrap` about 30, `page-break-before: always` 62, `clear` 36, `line-through` 13, floats 51 left and 13 right (only drop caps float now), embedded fonts 90. Human wants CSS 2.1 as EPUB 3 means it: the plan is open.
+- **CSS that is left:** a monospace font for code, counters, embedded fonts (90 of 632 books), language rules other than English for hyphenation, `float` of a block without a width (an ordinary block now).
 - **A stylesheet over 32 KB loses its last rules** (`budget.sheet`; about 10 of a library of 632 books). Not examined how these books look.
-- **Chapters that are not well-formed XML do not open** (5 of these 632 books; in two of them, nearly every chapter). In 2 more books, a file is missing.
+- **Two of the 632 books have a chapter whose file is missing.** That chapter cannot open.
 - **Measure Book E again** (103 chapters, 28 KB stylesheet block): 11.9 KB free at the lowest during a layout, before the index. About 35 KB are expected now.
 - **Battery use of the background work** is not measured.
 - **Not tested on the X4 yet:** "Go to %", which now goes to the page and not only to the chapter start.
@@ -336,6 +340,12 @@ These numbers come from the "spike", with another memory set-up. Section 2 has t
 49. **An entry of `BookIndex` is valid for the next 3 lookups only.** Copy it (and its name) when more files are looked up in between, as `startBuild` and `openNote` do.
 50. **A size that a glyph changes must not stay for the next one.** The old Python font build drew small caps from capitals at 83 % of the size, and then "ff" and the figures in italic at the same 83 %. A comparison with a second implementation found it.
 51. **Two sessions of Claude in one folder disturb each other** (2026-12-22: staged files, reference pages, fonts in `out/`). Look at `git status` before each commit. Use `git worktree add .claude/worktrees/NAME` for the second one. It needs the submodule, `out/fonts` and `tests/golden/corpus.local.txt`.
+52. **A layout can get too large for the lent block, and only the X4 shows it.** Each new feature made the layout engine larger. At 47.7 of 48 KB, chapters with tables or many images had 0 pages. The second set-up (the tables in a block of their own) had a size that nobody had changed. Now a `static_assert` limits engine and tables to 42 KB, the block gets its size from `ChapterLayoutSession::bufferBytes()`, and `test.sh` runs the second set-up (`XO_LENT=48000`). Look at `peak` in the `[PREP]` lines after a change of the layout: at most 46.1 KB in the worst chapters.
+53. **A list with a limit loses data without a sign.** A paragraph kept 6 links (125 of 632 books have more), 96 changes of style, 3 KB of text. Now a full table sends the complete lines to the page, and the last line stays (`flushAndContinue`, `moveTextToStart`). Use the same way for a new limit, and test it with the chapter "long" of `css21.epub`.
+54. **`pngle_feed` can leave bytes.** They must come again before the next ones, or a PNG with many parts fails when a read ends in a header. Other decoders with a "consumed" result work in the same way: look at it.
+55. **The firmware does not use the engine's copy of expat, but CrossPoint's `lib/expat`** (another version; `XO_EXTERNAL_EXPAT`). Do not patch expat. Build the firmware before a commit, also for a change that the host tests cover.
+56. **Technical books are a test of their own:** many font sizes and styles, small images in lines, tables, code. With tables for 6 styles, a chapter read font tables 2,584 times (3.8 s). The number is in `platformio.ini` (`XO_MAX_STYLES`), not only in `CpFont.h`. The `[IO] prep` line has "tables loaded N times": a high number is a warning.
+57. **Test with the complete library, not only with the 10 books of the corpus.** 632 books found the faults 52 to 54, and the damaged chapters.
 
 ## 7. Working agreements with the user
 

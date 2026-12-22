@@ -1017,6 +1017,7 @@ JRESULT jd_prepare (
 						return JDR_FMT3;					/* Err: Supports only 4:4:4, 4:2:0 or 4:2:2 */
 					}
 					jd->msx = b >> 4; jd->msy = b & 15;		/* Size of MCU [blocks] */
+					if (jd->ncomp == 1) jd->msx = jd->msy = 1;	/* XOReader: one component: blocks one by one (T.81 A.2.2) */
 				} else {		/* Cb/Cr component */
 					if (b != 0x11) return JDR_FMT3;			/* Err: Sampling factor of Cb/Cr must be 1 */
 				}

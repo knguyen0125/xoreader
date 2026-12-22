@@ -157,6 +157,21 @@ class SdCacheStorage : public CacheStorage {
     if (!r->file.seekSet(offset)) return -1;
     return r->file.read(dst, len);
   }
+  // Each search by name costs 10-20 ms: a temporary file and its renaming
+  // took 75 of the 95 ms of a small image.
+  bool beginWriteNew(const char* name) override {
+    closeRead(name);
+    const std::string to = path(name);
+    writeFile_ = Storage.open(to.c_str(), O_RDWR | O_CREAT | O_TRUNC);
+    if (!writeFile_) {  // the first file of its folder
+      Storage.ensureDirectoryExists(to.substr(0, to.rfind('/')).c_str());
+      writeFile_ = Storage.open(to.c_str(), O_RDWR | O_CREAT | O_TRUNC);
+    }
+    if (!writeFile_) return beginWrite(name);
+    writeName_ = name;
+    tmpName_ = nullptr;
+    return true;
+  }
   bool beginWrite(const char* name) override {
     writeName_ = name;
     for (const char* tmp : {"write.tmp", "write2.tmp"}) {  // the second one if the first cannot be written
@@ -177,6 +192,10 @@ class SdCacheStorage : public CacheStorage {
   }
   bool endWrite() override {
     if (!writeFile_) return false;
+    if (tmpName_ == nullptr) {
+      writeFile_.flush();
+      return writeFile_.close();
+    }
     // Before the layout frees its memory: what a chapter needs.
     LOG_INF("XO", "[MEM] end of writing %s: free %u, largest %u", writeName_.c_str(),
             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
@@ -302,10 +321,10 @@ void logIo(const char* what, const IoStats& before, const xo::CpFamily::Stats& f
              w = d(gIo.cacheWrite, before.cacheWrite);
   LOG_INF("XO",
           "[IO] %s: font %u reads %u ms, book %u reads %u ms, cache read %u/%u ms, write %u/%u ms; "
-          "font reads for tables %u, classes %u, kerning %u, records %u, images %u",
+          "font reads for tables %u, classes %u, kerning %u, records %u, images %u; tables loaded %u times",
           what, f.first, f.second, b.first, b.second, r.first, r.second, w.first, w.second, fa.byKind[0] - fb.byKind[0],
           fa.byKind[1] - fb.byKind[1], fa.byKind[2] - fb.byKind[2], fa.byKind[3] - fb.byKind[3],
-          fa.byKind[4] - fb.byKind[4]);
+          fa.byKind[4] - fb.byKind[4], fa.layoutLoads - fb.layoutLoads);
 }
 
 void logHeap(const char* what) {

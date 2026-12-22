@@ -48,6 +48,9 @@ class CacheStorage {
 
   // Streaming write of one file at a time.
   virtual bool beginWrite(const char* name) = 0;
+  // XOReader: the same for a new file whose size proves that it is complete:
+  // it can be written under its own name, without a temporary file.
+  virtual bool beginWriteNew(const char* name) { return beginWrite(name); }
   virtual bool write(const void* data, uint32_t len) = 0;
   virtual bool endWrite() = 0;
 
