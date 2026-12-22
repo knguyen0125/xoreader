@@ -46,6 +46,10 @@ enum class CssOrigin : uint8_t { BuiltIn = 0, User = 1, Book = 2 };
 
 // One declaration block, with "unset" sentinels so a later rule overrides
 // only what it declares.
+// XOReader: a % margin or padding is a share of the container's width, which
+// only the layout knows: kCssOfWidth + 10 * the number, in place of % of em.
+constexpr int16_t kCssOfWidth = 2000;
+
 struct CssDecl {
   uint16_t sizePct = 0;           // 0 = unset; % of the parent font size
   bool sizeRootRelative = false;  // true = % of reader root size, for rem

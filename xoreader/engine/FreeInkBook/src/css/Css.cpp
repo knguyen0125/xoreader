@@ -52,6 +52,13 @@ struct Cursor {
 };
 
 // Parses "<number><unit>" into % of em. Returns false if unusable.
+int16_t clampPct(int32_t pct, int32_t lo, int32_t hi);
+// The value of a margin or padding: % of em, or a share of the width.
+int16_t sideLength(const char* v, uint32_t len, int32_t pct) {
+  if (len > 1 && v[len - 1] == '%' && pct > 0) return static_cast<int16_t>(kCssOfWidth + 10 * (pct < 100 ? pct : 100));
+  return clampPct(pct, 0, 1000);
+}
+
 bool lengthToPct(const char* v, uint32_t len, int32_t* out, bool* rootRelativeOut = nullptr) {
   if (rootRelativeOut != nullptr) *rootRelativeOut = false;
   uint32_t i = 0;
@@ -355,20 +362,20 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
   } else if (propIs("margin-left")) {
     if (valueIs("auto")) decl->marginLeftAuto = 1;
     else if (lengthToPct(value, valueLen, &pct)) {
-      decl->marginLeftPct = clampPct(pct, 0, 1000);
+      decl->marginLeftPct = sideLength(value, valueLen, pct);
       decl->marginLeftNegPct = pct < 0 ? clampPct(-pct, 0, 1000) : 0;  // XOReader
       decl->marginLeftAuto = 0;
     }
   } else if (propIs("margin-right")) {
     if (valueIs("auto")) decl->marginRightAuto = 1;
     else if (lengthToPct(value, valueLen, &pct)) {
-      decl->marginRightPct = clampPct(pct, 0, 1000);
+      decl->marginRightPct = sideLength(value, valueLen, pct);
       decl->marginRightAuto = 0;
     }
   } else if (propIs("padding-right")) {
-    if (lengthToPct(value, valueLen, &pct)) decl->paddingRightPct = clampPct(pct, 0, 1000);
+    if (lengthToPct(value, valueLen, &pct)) decl->paddingRightPct = sideLength(value, valueLen, pct);
   } else if (propIs("padding-top")) {
-    if (lengthToPct(value, valueLen, &pct)) decl->paddingTopPct = clampPct(pct, 0, 1000);
+    if (lengthToPct(value, valueLen, &pct)) decl->paddingTopPct = sideLength(value, valueLen, pct);
   } else if (propLen >= 6 && strncmp(prop, "border", 6) == 0) {
     // XOReader: border, border-<side>, border-width, border-style and
     // border-<side>-width or -style.
@@ -415,7 +422,7 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
       }
     }
   } else if (propIs("padding-bottom")) {
-    if (lengthToPct(value, valueLen, &pct)) decl->paddingBottomPct = clampPct(pct, 0, 1000);
+    if (lengthToPct(value, valueLen, &pct)) decl->paddingBottomPct = sideLength(value, valueLen, pct);
   } else if (propIs("list-style-type") || propIs("list-style")) {
     // XOReader: list markers.
     static const char* const kTypes[] = {"none", "disc", "circle", "square", "decimal", "lower-roman",
@@ -470,9 +477,9 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
       decl->marginTopWidthPct = 0;
     }
   } else if (propIs("margin-bottom")) {
-    if (lengthToPct(value, valueLen, &pct)) decl->marginBottomPct = clampPct(pct, 0, 1000);
+    if (lengthToPct(value, valueLen, &pct)) decl->marginBottomPct = sideLength(value, valueLen, pct);
   } else if (propIs("padding-left")) {
-    if (lengthToPct(value, valueLen, &pct)) decl->paddingLeftPct = clampPct(pct, 0, 1000);
+    if (lengthToPct(value, valueLen, &pct)) decl->paddingLeftPct = sideLength(value, valueLen, pct);
   } else if (propIs("margin") || propIs("padding")) {
     const char* parts[4] = {nullptr, nullptr, nullptr, nullptr};
     uint32_t lens[4] = {0, 0, 0, 0};
@@ -488,19 +495,24 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
     const bool hasRight = lengthToPct(parts[rightIdx], lens[rightIdx], &right);
     const auto isAuto = [&](uint32_t k) { return lens[k] == 4 && strncmp(parts[k], "auto", 4) == 0; };
     if (propIs("margin")) {
-      if (hasTop) decl->marginTopPct = clampPct(top, 0, 1000);
-      if (hasBottom) decl->marginBottomPct = clampPct(bottom, 0, 1000);
-      if (hasLeft) decl->marginLeftPct = clampPct(left, 0, 1000);
+      if (hasTop && lens[0] > 1 && parts[0][lens[0] - 1] == '%') {
+        decl->marginTopWidthPct = static_cast<int8_t>(top < 0 ? 0 : top > 100 ? 100 : top);
+      } else if (hasTop) {
+        decl->marginTopPct = clampPct(top, 0, 1000);
+        decl->marginTopWidthPct = 0;
+      }
+      if (hasBottom) decl->marginBottomPct = sideLength(parts[bottomIdx], lens[bottomIdx], bottom);
+      if (hasLeft) decl->marginLeftPct = sideLength(parts[leftIdx], lens[leftIdx], left);
       if (hasLeft) decl->marginLeftNegPct = left < 0 ? clampPct(-left, 0, 1000) : 0;  // XOReader
-      if (hasRight) decl->marginRightPct = clampPct(right, 0, 1000);
+      if (hasRight) decl->marginRightPct = sideLength(parts[rightIdx], lens[rightIdx], right);
       // XOReader: auto side margins (centered blocks).
       if (hasLeft || isAuto(leftIdx)) decl->marginLeftAuto = isAuto(leftIdx) ? 1 : 0;
       if (hasRight || isAuto(rightIdx)) decl->marginRightAuto = isAuto(rightIdx) ? 1 : 0;
     } else {
-      if (hasLeft) decl->paddingLeftPct = clampPct(left, 0, 1000);
-      if (hasRight) decl->paddingRightPct = clampPct(right, 0, 1000);
-      if (hasBottom) decl->paddingBottomPct = clampPct(bottom, 0, 1000);
-      if (hasTop) decl->paddingTopPct = clampPct(top, 0, 1000);
+      if (hasLeft) decl->paddingLeftPct = sideLength(parts[leftIdx], lens[leftIdx], left);
+      if (hasRight) decl->paddingRightPct = sideLength(parts[rightIdx], lens[rightIdx], right);
+      if (hasBottom) decl->paddingBottomPct = sideLength(parts[bottomIdx], lens[bottomIdx], bottom);
+      if (hasTop) decl->paddingTopPct = sideLength(parts[0], lens[0], top);
     }
   } else if (propIs("display")) {
     if (valueIs("none")) {

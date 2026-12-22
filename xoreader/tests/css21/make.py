@@ -187,6 +187,16 @@ CHAPTERS["damaged"] = ("", """
 <p>The last paragraph.</p>
 """)
 
+CHAPTERS["margins"] = ("""
+.deep { margin: 0 35% } .pad { padding: 0 1em } .right { margin-right: 2em } .gap { padding-left: 1.1em }
+""", """
+<h1>A heading of a book with justified text</h1>
+<p class="x">Expected: the heading has normal gaps. The next text is in the middle, and no word is cut.</p>
+<div class="deep"><p>To everybody, and especially to extraordinary grandmothers.</p></div>
+<p class="x">Expected: spaces around "padded", after "wide" and before "End".</p>
+<p>A<span class="pad">padded</span>word, and a <span class="right">wide</span>gap. <b>Chapter 12</b><span class="gap"></span><b>End</b></p>
+""" + "<ul><li><p>One</p>" * 6 + "<p>Expected: six levels, and the text keeps enough width for its words.</p>" + "</li></ul>" * 6)
+
 BASE = """
 body { text-align: justify } p { margin: 0; text-indent: 1em } p.x { margin: 1em 0 .3em 0; text-indent: 0; font-style: italic; text-align: left }
 """

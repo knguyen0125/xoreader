@@ -923,6 +923,7 @@ class LayoutEngine : public XmlHandler {
     root.letterSpacingPct = 0;
     root.whiteSpace = 0;
     root.orphans = root.widows = 0;
+    root.spaceAfterRootPct = 0;
     root.lineThrough = root.listInside = false;
     root.lineHeightPct = 0;
     root.rightInsetPx = 0;
@@ -1047,10 +1048,20 @@ class LayoutEngine : public XmlHandler {
                     params_.paragraphSpacingPct / 10000
               : 0;
     }
-    if (!block && decl.marginLeftPct >= 0) {
-      pendingMarginRootPct_ += static_cast<uint32_t>(currentSizePct()) *
-                               static_cast<uint16_t>(decl.marginLeftPct) / 100;
-      noteStyleChange();
+    const bool image = strcmp(local, "img") == 0 || strcmp(local, "image") == 0;
+    if (!block && !stack_[stackTop_].displayNone && !(image && (decl.floatLeft > 0 || decl.displayBlock == 1))) {
+      // The side margins and padding of a span: space before it, and after it.
+      const auto rootPct = [this](int32_t pct) {
+        const int32_t v = static_cast<int32_t>(currentSizePct()) * pct / 100;
+        return static_cast<uint16_t>(v < 2000 ? v : 2000);
+      };
+      const int32_t before = (decl.marginLeftPct > 0 ? decl.marginLeftPct : 0) + (decl.paddingLeftPct > 0 ? decl.paddingLeftPct : 0);
+      const int32_t after = (decl.marginRightPct > 0 ? decl.marginRightPct : 0) + (decl.paddingRightPct > 0 ? decl.paddingRightPct : 0);
+      if (stackOverflow_ == 0 && !image) stack_[stackTop_].spaceAfterRootPct = rootPct(after);
+      if (before > 0) {
+        pendingMarginRootPct_ += rootPct(before);
+        noteStyleChange();
+      }
     }
 
     // id="" anchors: record the chapter char offset for link/footnote jumps.
@@ -1185,7 +1196,9 @@ class LayoutEngine : public XmlHandler {
     const bool block = cssOverflow_ == 0 && cssDepth_ > 0 ? cssBlock_[cssDepth_ - 1] : isBlockElement(local);
     if ((generated_ & kPseudoAfter) != 0 && cssOverflow_ == 0) placeGenerated(kPseudoAfter);
     if (!block && pendingSpace_) appendPendingSpace();
+    const uint16_t spaceAfter = stackOverflow_ == 0 && !block ? stack_[stackTop_].spaceAfterRootPct : 0;
     popState();
+    pendingMarginRootPct_ += spaceAfter;
     // A container's bottom margin (its own paragraph's margin is applied when
     // that paragraph is flushed) carries to the next paragraph with text.
     if (block && cssOverflow_ == 0 && cssDepth_ > 0 && latchOwner_ != cssDepth_) {
@@ -1383,6 +1396,7 @@ class LayoutEngine : public XmlHandler {
     bool listInside;           // XOReader: list-style-position: inside (inherited)
     uint8_t orphans;           // XOReader: 0: LayoutParams (inherited)
     uint8_t widows;
+    uint16_t spaceAfterRootPct;  // XOReader: right margin and padding of a span, % of the base size
   };
 
   struct ParaStyle {
@@ -1410,17 +1424,19 @@ class LayoutEngine : public XmlHandler {
 
   // --- style stack ----------------------------------------------------------
 
+  static uint16_t sizePctFor(const ElemState& parent, const CssDecl& decl) {
+    if (decl.sizePct == 0) return parent.sizePct;
+    const uint32_t scaled = decl.sizeRootRelative ? decl.sizePct : static_cast<uint32_t>(parent.sizePct) * decl.sizePct / 100;
+    return static_cast<uint16_t>(scaled < 30 ? 30 : (scaled > 250 ? 250 : scaled));
+  }
+
   void pushState(const CssDecl& decl, bool block) {
     const ElemState& parent = stack_[stackTop_];
     ElemState next = parent;
-    if (decl.sizePct != 0) {
-      const uint32_t scaled = decl.sizeRootRelative
-                                  ? decl.sizePct
-                                  : static_cast<uint32_t>(parent.sizePct) * decl.sizePct / 100;
-      next.sizePct = static_cast<uint16_t>(scaled < 30 ? 30 : (scaled > 250 ? 250 : scaled));
-    }
+    next.sizePct = sizePctFor(parent, decl);
     if (decl.weightBold == 1) next.flags |= StyleBold;
     if (decl.weightBold == 0) next.flags &= static_cast<uint8_t>(~StyleBold);
+    next.spaceAfterRootPct = 0;
     if (decl.styleItalic == 1) next.flags |= StyleItalic;
     if (decl.styleItalic == 0) next.flags &= static_cast<uint8_t>(~StyleItalic);
     if (decl.underline == 1) next.flags |= StyleUnderline;
@@ -1484,9 +1500,23 @@ class LayoutEngine : public XmlHandler {
         left = parent.insetPx + extra;
         right = parent.rightInsetPx + extra;
       }
+      // The text keeps a width of 8 em: margins of a wide screen cut the
+      // words on a small one. Both sides get smaller in the same way. (In a
+      // table, the columns decide: a quarter of the page.)
       const int32_t parentSum = parent.insetPx + parent.rightInsetPx;
-      const int32_t most = parentSum > content * 3 / 4 ? parentSum : content * 3 / 4;
-      if (left + right > most) right = most - left > 0 ? most - left : 0;
+      int32_t least = inTableRows() ? 0 : params_.baseSizePx * 8;
+      if (least > content) least = content;
+      if (least < content / 4) least = content / 4;
+      const int32_t most = parentSum > content - least ? parentSum : content - least;
+      if (left + right > most) {
+        const int32_t ownLeft = left - parent.insetPx, ownRight = right - parent.rightInsetPx;
+        if (ownLeft < 0 || ownRight < 0 || ownLeft + ownRight == 0) {
+          right = most - left > 0 ? most - left : 0;
+        } else {
+          left = parent.insetPx + (most - parentSum) * ownLeft / (ownLeft + ownRight);
+          right = most - left;
+        }
+      }
       next.insetPx = static_cast<int16_t>(left);
       next.rightInsetPx = static_cast<int16_t>(right);
     }
@@ -1830,6 +1860,13 @@ class LayoutEngine : public XmlHandler {
     linkPoolUsed_ = used;
   }
 
+  // A heading is short and large: justified, it has very wide gaps. Books set
+  // "justify" for all text, and the headings inherit it.
+  static TextAlign usedAlign(const ElemState& state, const char* local) {
+    const bool heading = local[0] == 'h' && local[1] >= '1' && local[1] <= '6' && local[2] == 0;
+    return state.align == TextAlign::Justify && (heading || state.sizePct >= 125) ? TextAlign::Left : state.align;
+  }
+
   void latchParagraph(const char* local, const CssDecl& decl) {
     // XOReader: a container whose own paragraph stays empty (hgroup, section,
     // blockquote before its first p) passes its top margin on to the next
@@ -1839,7 +1876,7 @@ class LayoutEngine : public XmlHandler {
     const ElemState& state = stack_[stackTop_];
     para_.sizePct = state.sizePct;
     para_.baseFlags = state.flags;
-    para_.align = state.align;
+    para_.align = usedAlign(state, local);
     para_.indentPx = state.insetPx;
     para_.rightIndentPx = state.rightInsetPx;
     para_.hangPx = 0;
@@ -1889,7 +1926,7 @@ class LayoutEngine : public XmlHandler {
     const ElemState& state = stack_[stackTop_];
     para_.sizePct = state.sizePct;
     para_.baseFlags = state.flags;
-    para_.align = state.align;
+    para_.align = usedAlign(state, "");
     para_.indentPx = state.insetPx;
     para_.rightIndentPx = state.rightInsetPx;
     para_.hangPx = 0;
@@ -4512,7 +4549,7 @@ class LayoutEngine : public XmlHandler {
     ctx.hasCount = hasArgCount_;
     const CssStylesheet* sheets[4] = {&uaSheet_, params_.userStylesheet, params_.stylesheet,
                                       chapterSheet_.ruleCount > 0 ? &chapterSheet_ : nullptr};
-    return cascadeFor(sheets, 4, ctx, nullptr, pseudo);
+    return withWidths(cascadeFor(sheets, 4, ctx, nullptr, pseudo));
   }
 
   CssDecl cssCascade(const CssDecl* inlineDecl) {
@@ -4525,7 +4562,24 @@ class LayoutEngine : public XmlHandler {
     ctx.hasCount = hasArgCount_;
     const CssStylesheet* sheets[4] = {&uaSheet_, params_.userStylesheet, params_.stylesheet,
                                       chapterSheet_.ruleCount > 0 ? &chapterSheet_ : nullptr};
-    return cascadeFor(sheets, 4, ctx, inlineDecl);
+    return withWidths(cascadeFor(sheets, 4, ctx, inlineDecl));
+  }
+  // Margins and padding in % of the container's width, as % of em (kCssOfWidth).
+  CssDecl withWidths(CssDecl d) const {
+    int16_t* const values[] = {&d.marginLeftPct, &d.marginRightPct, &d.marginBottomPct, &d.paddingLeftPct,
+                               &d.paddingRightPct, &d.paddingTopPct, &d.paddingBottomPct};
+    int32_t width = 0, em = 0;
+    for (int16_t* v : values) {
+      if (*v < kCssOfWidth) continue;
+      if (em == 0) {
+        const ElemState& parent = stack_[stackTop_];
+        width = params_.pageWidth - params_.marginLeft - params_.marginRight - parent.insetPx - parent.rightInsetPx;
+        em = sizePxForPct(sizePctFor(parent, d));
+      }
+      const int32_t pct = width > 0 && em > 0 ? width * (*v - kCssOfWidth) / 10 / em : 0;
+      *v = static_cast<int16_t>(pct < 1000 ? pct : 1000);
+    }
+    return d;
   }
   CssStylesheet chapterSheet_{};
   char linkPool_[1024];  // paths and fragments
