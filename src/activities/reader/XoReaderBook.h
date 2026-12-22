@@ -102,9 +102,14 @@ class XoReaderBook {
   // (black and white, portrait). The caller refreshes the display. `base`: the
   // first frame of a page in gray levels, then drawPageGrays() after its refresh.
   bool drawPage(GfxRenderer& renderer, size_t index, uint32_t page, bool base = false);
-  // Shows the gray edges of the text over that frame, then puts the frame back
-  // into the frame buffer; `drawOver` draws what is not the page's (status bar).
-  bool drawPageGrays(GfxRenderer& renderer, size_t index, uint32_t page, const std::function<void()>& drawOver);
+  // Shows the gray levels over that frame, then puts the frame back into the
+  // frame buffer; `drawOver` draws what is not the page's (status bar). `text`:
+  // also the gray edges of the text (after base = true), else only the images.
+  // An image always needs this: in the first frame all its grays are black.
+  bool drawPageGrays(GfxRenderer& renderer, size_t index, uint32_t page, bool text,
+                     const std::function<void()>& drawOver);
+  // The page that drawPage drew last has an image.
+  bool drawnImages() const { return drawnImages_; }
 
   // --- Notes and words (XoPanelActivity). Screen coordinates, portrait. ----
   struct Link {
@@ -175,6 +180,7 @@ class XoReaderBook {
   std::string path_;
   Layout layout_;
   uint32_t drawnTextAt_ = kNoChar;
+  bool drawnImages_ = false;
   std::vector<Link> links_;
   bool cacheDeleted_ = false;
   xo::Reader::PanelPlace place_;

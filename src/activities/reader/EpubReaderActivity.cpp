@@ -3879,8 +3879,8 @@ void EpubReaderActivity::renderBookXo(const int marginTop, const int marginRight
     xoKeptText.reset();
     if (book->drawnTextAt() != XoReaderBook::kNoChar) currentPageVisibleOffset = book->drawnTextAt();
   }
-  if (SETTINGS.smoothText != 0) {
-    showSmoothPageXo(*book);
+  if (SETTINGS.smoothText != 0 || book->drawnImages()) {
+    showGrayPageXo(*book);
   } else {
     ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
   }
@@ -3897,9 +3897,10 @@ void EpubReaderActivity::renderBookXo(const int marginTop, const int marginRight
   }
 }
 
-// The page in gray levels: the black and white frame, then the gray edges in a
-// second, short refresh. A press that came meanwhile goes first.
-void EpubReaderActivity::showSmoothPageXo(XoReaderBook& book) {
+// The page in gray levels: the black and white frame, then the grays in a
+// second, short refresh: of images, and of the text when the setting is on. A
+// press that came meanwhile goes first.
+void EpubReaderActivity::showGrayPageXo(XoReaderBook& book) {
   if (pagesUntilFullRefresh <= 1) {
     renderer.displayBuffer(HalDisplay::HALF_REFRESH);
     renderer.preconditionGrayscale();
@@ -3910,7 +3911,7 @@ void EpubReaderActivity::showSmoothPageXo(XoReaderBook& book) {
   }
   if (pendingManualTurn != 0 || buttonContactClosed() ||
       !book.drawPageGrays(renderer, static_cast<size_t>(xoDrawnSpine), static_cast<uint32_t>(xoDrawnPage),
-                          [this] { renderStatusBar(); })) {
+                          SETTINGS.smoothText != 0, [this] { renderStatusBar(); })) {
     renderer.cleanupGrayscaleWithFrameBuffer();
   }
 }

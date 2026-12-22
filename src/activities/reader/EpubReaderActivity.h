@@ -257,7 +257,7 @@ class EpubReaderActivity final : public ReaderActivity {
   bool openChapterXo(XoReaderBook& book);
   // The page on the screen, drawn into the frame buffer again (no refresh).
   void redrawPageXo(XoReaderBook& book, bool statusBar);
-  void showSmoothPageXo(XoReaderBook& book);
+  void showGrayPageXo(XoReaderBook& book);
   // While the reader reads: completes this chapter and prepares the next ones
   // (render task). prepareTickXo() asks for it in the main loop, and
   // noteInputXo() stops it at the first contact of a button.

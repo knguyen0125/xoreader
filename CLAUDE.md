@@ -103,7 +103,8 @@ Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the no
 | Screen | `XoTextSettingsActivity` (tabs Font, Size, Layout, Style). Its sample is laid out by the engine as a panel over an open book: the reader's, else `/xo/book.epub`, else the newest recent book. A change takes 0.2 s (0.4-0.6 s after a new font or size) + the refresh. |
 | Position | The reading position is a character of the chapter's text (`progress.bin`, offset), so a change of the settings opens the same text (`Reader::pageForChar`, `buildToChar`). It stays until a page turn (`xoKeptText`). |
 | Old page files | When the settings change, the background work deletes the pages of the old ones, after it prepared the next chapters (`Reader::removeOldPages`, about 70 ms for each chapter; `gens.bin` lists the settings that have pages). Every prepared book must be prepared again. |
-| Anti-aliasing | Style tab, off by default. The page shows after the normal refresh; the gray edges come 0.43 s later (planes 0.21, refresh 0.145, restore 0.07 s). A press before them skips them. |
+| Anti-aliasing | Style tab, off by default. The page shows after the normal refresh; the gray edges come 0.43 s later (planes 0.21, refresh 0.145, restore 0.07 s). A press before them skips them. Human saw no difference in the text (2026-12-22), although the gray refresh ran on every page: the hinted, darkened font has only 18 % gray ink pixels (1.7 % of the page); without hinting 32 %. |
+| Images | Always in 4 gray levels, with the same second refresh (0.4-0.8 s more on such pages), also when text anti-aliasing is off. In the first frame every gray of an image is black. A panel over a page (note, definition) has only that frame. |
 
 **Reading without a wait (2026-12-22).** Chapters are laid out before the reader needs them.
 
@@ -160,6 +161,7 @@ The X4 runs the firmware with Text Settings of 2026-12-22 (copy: `out/x4-backup/
 New after the night of 2026-12-22:
 
 - **The lowest free memory during a layout** had a short dip of 11-20 KB below the known blocks (34-43 KB free). Not seen in the preparation runs (50.5 KB at the lowest). Measure again, then find the block or remove this item.
+- **Very low memory with a book that has much book data.** Book E (103 chapters, 256 TOC entries, 28 KB stylesheet block): 45 KB free after the open, 4.9 KB at the lowest during the preparation, 9.9 KB (largest piece 3.7 KB) while a layout is paused. A failed allocation restarts the X4. Idea: no pause when less than about 24 KB stays free, and no preparation ahead when the open leaves too little.
 - **Battery use of the background work** is not measured.
 - **Not tested on the X4 yet:** "Go to %", which now goes to the page and not only to the chapter start.
 - **"Links and Footnotes" was missing in the menu once** (2026-12-22): Confirm was pressed while the "Indexing" box showed. Likely the menu was built before the links of the page were read. Not examined further.

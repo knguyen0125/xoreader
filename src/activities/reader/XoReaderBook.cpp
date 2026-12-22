@@ -593,6 +593,7 @@ bool XoReaderBook::drawPage(GfxRenderer& renderer, size_t index, uint32_t page, 
   const auto status = reader_->drawOpenPage(target);
   readLinks();
   drawnTextAt_ = reader_->openPageData().charStart;
+  drawnImages_ = reader_->openPageHasImages();
   const size_t storeUsed = fonts_->pageStoreUsed(), storeCap = fonts_->pageStoreCap();
   reader_->endPage();
   logHeap("after draw");
@@ -603,31 +604,32 @@ bool XoReaderBook::drawPage(GfxRenderer& renderer, size_t index, uint32_t page, 
   return status == freeink::book::BookStatus::Ok;
 }
 
-bool XoReaderBook::drawPageGrays(GfxRenderer& renderer, const size_t index, const uint32_t page,
+bool XoReaderBook::drawPageGrays(GfxRenderer& renderer, const size_t index, const uint32_t page, const bool text,
                                  const std::function<void()>& drawOver) {
   const uint32_t t0 = millis();
   bool opened = false;
   withFrameBufferScratch(renderer, *reader_, [&] { opened = reader_->beginPage(index, page); });
   if (opened) {
     FrameTarget target{renderer.getFrameBuffer(), 800, 480, 100, FrameFormat::X4GrayLsb, FrameRotation::Portrait};
+    const auto parts = text ? xo::Reader::Parts::All : xo::Reader::Parts::ImagesOnly;
     renderer.clearScreen(0x00);
-    reader_->drawOpenPage(target);
+    reader_->drawOpenPage(target, parts);
     renderer.copyGrayscaleLsbBuffers();
     target.format = FrameFormat::X4GrayMsb;
     renderer.clearScreen(0x00);
-    reader_->drawOpenPage(target);
+    reader_->drawOpenPage(target, parts);
     renderer.copyGrayscaleMsbBuffers();
     const uint32_t t1 = millis();
     renderer.displayGrayBuffer();
     const uint32_t t2 = millis();
-    target.format = FrameFormat::X4Bw;
+    target.format = text ? FrameFormat::X4Bw : FrameFormat::X4Sharp;
     renderer.clearScreen();
     reader_->drawOpenPage(target);
     reader_->endPage();
     drawOver();
     renderer.cleanupGrayscaleWithFrameBuffer();
-    LOG_DBG("XO", "[PAGE] grays: planes %u ms, refresh %u ms, restore %u ms", static_cast<unsigned>(t1 - t0),
-            static_cast<unsigned>(t2 - t1), static_cast<unsigned>(millis() - t2));
+    LOG_DBG("XO", "[PAGE] grays of %s: planes %u ms, refresh %u ms, restore %u ms", text ? "the page" : "images",
+            static_cast<unsigned>(t1 - t0), static_cast<unsigned>(t2 - t1), static_cast<unsigned>(millis() - t2));
   }
   return opened;
 }
