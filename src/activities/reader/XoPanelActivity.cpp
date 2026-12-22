@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstdlib>
 
+#include "ClippingStore.h"
 #include "CrossPointSettings.h"
 #include "MappedInputManager.h"
 #include "components/UITheme.h"
@@ -37,7 +38,7 @@ void XoPanelActivity::onEnter() {
     if (mode_ == Mode::Notes) {
       links_ = book->pageLinks();
     } else {
-      words_ = book->pageWords(renderer, chapter_, page_);
+      readWords();
       // Start in the middle of the page: on average the shortest way.
       const int middle = renderer.getScreenHeight() / 2;
       while (selected_ + 1 < words_.words.size() && words_.words[selected_].baselineY < middle) ++selected_;
@@ -71,6 +72,77 @@ XoPanelActivity::Box XoPanelActivity::boxOf(const size_t index) const {
   return {static_cast<int16_t>(x), static_cast<int16_t>(y), static_cast<int16_t>(right - x), static_cast<int16_t>(end - y)};
 }
 
+void XoPanelActivity::readWords() {
+  words_ = XoReaderBook::current()->pageWords(renderer, chapter_, page_);
+  if (mode_ != Mode::Clip) return;
+  // A list marker has no place in the text.
+  auto& words = words_.words;
+  words.erase(std::remove_if(words.begin(), words.end(), [](const auto& w) { return w.from == w.to; }), words.end());
+}
+
+// Clip: the first or the last word of the next page in `direction`.
+bool XoPanelActivity::turnPage(const int direction) {
+  XoReaderBook* book = XoReaderBook::current();
+  if (mode_ != Mode::Clip || book == nullptr) return false;
+  RenderLock lock;
+  const uint32_t pages = book->chapter(chapter_).pages, before = page_;
+  for (;;) {  // over pages with no words
+    if (direction < 0 ? page_ == 0 : page_ + 1 >= pages) {
+      page_ = before;
+      readWords();
+      return false;
+    }
+    page_ += direction;
+    readWords();
+    if (!words_.words.empty()) break;
+  }
+  selected_ = direction < 0 ? words_.words.size() - 1 : 0;
+  underValid_ = false;
+  return true;
+}
+
+// The marks for drawPage: the clippings that exist, and the selection.
+void XoPanelActivity::markClip() {
+  XoReaderBook* book = XoReaderBook::current();
+  if (mode_ != Mode::Clip || book == nullptr) return;
+  auto marks = clippings_;
+  if (started_) {
+    const auto& word = words_.words[selected_];
+    marks.insert(marks.begin(), {std::min(start_.first, word.from), std::max(start_.second, word.to)});
+  }
+  book->setHighlights(chapter_, std::move(marks));
+}
+
+void XoPanelActivity::finishClip() {
+  XoReaderBook* book = XoReaderBook::current();
+  if (book == nullptr) {
+    cancel_ = true;
+    return;
+  }
+  const auto& word = words_.words[selected_];
+  ClippingResult clip;
+  clip.startOffset = std::min(start_.first, word.from);
+  clip.endOffset = std::max(start_.second, word.to);
+  const uint32_t first = std::min(startPage_, page_), last = std::max(startPage_, page_);
+  bool ok = false;
+  {
+    RenderLock lock;
+    ok = book->clipText(renderer, chapter_, first, last, &clip.startOffset, &clip.endOffset, CLIPPING_TEXT_MAX, &clip.text);
+    underValid_ = false;
+  }
+  if (!ok) {
+    showMessage(StrId::STR_CLIPPING_TOO_LONG);
+    return;
+  }
+  clip.startPageOffset = static_cast<uint16_t>(first);  // here: the pages of the chapter
+  clip.endPageOffset = static_cast<uint16_t>(last);
+  clip.wordCount = static_cast<uint16_t>(1 + std::count(clip.text.begin(), clip.text.end(), ' '));
+  ActivityResult result;
+  result.data = std::move(clip);
+  setResult(std::move(result));
+  finish();
+}
+
 // The nearest item on the next line in `direction`.
 void XoPanelActivity::moveLine(const int direction) {
   const Box from = boxOf(selected_);
@@ -89,6 +161,7 @@ void XoPanelActivity::moveLine(const int direction) {
       bestX = dx;
     }
   }
+  if (best == selected_ && turnPage(direction)) return;
   selected_ = best;
 }
 
@@ -110,6 +183,17 @@ void XoPanelActivity::confirm() {
   if (mode_ == Mode::Notes) {
     openLink_ = true;
     view_ = View::Panel;
+    requestUpdate();
+  } else if (mode_ == Mode::Clip) {
+    if (started_) {
+      finishClip();
+      return;
+    }
+    const auto& word = words_.words[selected_];
+    started_ = true;
+    start_ = {word.from, word.to};
+    startPage_ = page_;
+    underValid_ = false;  // draw the page with the marks
     requestUpdate();
   } else {
     lookUp();
@@ -234,6 +318,13 @@ void XoPanelActivity::loop() {
   }
 
   if (back) {
+    if (started_) {  // select the first word again
+      ready_ = false;
+      started_ = false;
+      underValid_ = false;
+      requestUpdate();
+      return;
+    }
     close();
     return;
   }
@@ -243,12 +334,26 @@ void XoPanelActivity::loop() {
     return;
   }
   const size_t before = selected_;
-  if (right && selected_ + 1 < count()) ++selected_;
-  if (left && selected_ > 0) --selected_;
+  const uint32_t pageBefore = page_;
+  if (right) {
+    if (selected_ + 1 < count()) {
+      ++selected_;
+    } else {
+      turnPage(1);
+    }
+  }
+  if (left) {
+    if (selected_ > 0) {
+      --selected_;
+    } else {
+      turnPage(-1);
+    }
+  }
   if (up) moveLine(-1);
   if (down) moveLine(1);
-  if (selected_ != before) {
+  if (selected_ != before || page_ != pageBefore) {
     ready_ = false;
+    if (started_) underValid_ = false;  // the marks change
     requestUpdate();
   }
 }
@@ -256,6 +361,7 @@ void XoPanelActivity::loop() {
 bool XoPanelActivity::drawPage() {
   XoReaderBook* book = XoReaderBook::current();
   underValid_ = false;
+  markClip();
   if (book != nullptr && book->drawPage(renderer, chapter_, page_)) return true;
   renderer.clearScreen();
   return false;
@@ -268,7 +374,12 @@ void XoPanelActivity::drawMark() {
   XoReaderBook::drawMark(renderer, b);
 }
 
+// The hints are at the buttons: only in portrait is that below the text. Else
+// they would hide a part of the page.
+bool XoPanelActivity::hintsFit() const { return renderer.getOrientation() == GfxRenderer::Portrait; }
+
 void XoPanelActivity::drawHints() {
+  if (!hintsFit()) return;
   if (view_ == View::Panel) {
     const bool more = panelPages_ > 1;
     const auto labels = mappedInput.mapLabels(tr(STR_BACK), mode_ == Mode::Notes ? tr(STR_OPEN) : "",
@@ -276,7 +387,8 @@ void XoPanelActivity::drawHints() {
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
     return;
   }
-  const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_OPEN), tr(STR_DIR_LEFT), tr(STR_DIR_RIGHT));
+  const char* ok = mode_ != Mode::Clip ? tr(STR_OPEN) : started_ ? tr(STR_CLIP) : tr(STR_SELECT);
+  const auto labels = mappedInput.mapLabels(tr(STR_BACK), ok, tr(STR_DIR_LEFT), tr(STR_DIR_RIGHT));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 }
 
@@ -298,7 +410,7 @@ void XoPanelActivity::renderPanel() {
     cancel_ = true;
     return;
   }
-  const int bottom = renderer.getScreenHeight() - UITheme::getInstance().getMetrics().buttonHintsHeight;
+  const int bottom = renderer.getScreenHeight() - (hintsFit() ? UITheme::getInstance().getMetrics().buttonHintsHeight : 0);
   if (openLink_ || openText_) {
     panelPage_ = 0;
     panelPages_ = 0;

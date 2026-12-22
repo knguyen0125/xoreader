@@ -69,6 +69,7 @@ class XoTextSettingsActivity final : public UiTabListActivity {
   void setTab(Tab tab, bool onTabBar);
   void readFamilies();
   void readSizes();
+  int selectedFamily() const;  // 0: the font of the firmware
   void rebuildRows();
   void showValues(Row row);
   std::string valueOf(Row row) const;

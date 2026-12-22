@@ -122,7 +122,15 @@ Section::Section(const std::shared_ptr<Epub>& epub, const int spineIndex, GfxRen
     : epub(epub),
       spineIndex(spineIndex),
       renderer(renderer),
-      filePath(epub->getCachePath() + "/sections/" + std::to_string(spineIndex) + ".bin") {}
+#if XO_ENGINE
+      // XOReader has page files of its own. No file has this name: a file that
+      // CrossPoint's engine made earlier has other pages.
+      filePath(epub->getCachePath() + "/sections/" + std::to_string(spineIndex) + ".none") {
+}
+#else
+      filePath(epub->getCachePath() + "/sections/" + std::to_string(spineIndex) + ".bin") {
+}
+#endif
 
 // Suspend any in-progress build so every section.reset() / navigation / sleep path
 // persists the pages already laid out as a partial .bin instead of discarding them

@@ -306,6 +306,14 @@ bool EpubReaderActivity::loadBook() {
     return false;
   }
   epub = std::move(loadedEpub);
+#if XO_ENGINE
+  {
+    std::vector<std::string> titles = {epub->getTitle(), epub->getAuthor()};
+    for (int i = 0; i < std::min(epub->getTocItemsCount(), 8); ++i) titles.push_back(epub->getTocItem(i).title);
+    RenderLock lock;
+    sdFontSystem.useUiScriptsFor(renderer, titles);
+  }
+#endif
   vocabularyMetadata.reset();
 #if CROSSPOINT_VECTOR_FONTS
   bookFontSystem.open(epub, renderer);
@@ -590,6 +598,10 @@ void EpubReaderActivity::openDictionaryWordSelect() {
 
 void EpubReaderActivity::startClipSelection(const int initialX, const int initialY,
                                             const ClipSelectionActivity::Mode mode) {
+#if XO_ENGINE
+  startClipSelectionXo();
+  return;
+#endif
   const auto restoreSelection = pendingLookupSelection;
   pendingLookupSelection = {};
   if (!section || !epub || section->currentPage < 0 || section->currentPage >= section->pageCount) return;
@@ -638,7 +650,7 @@ void EpubReaderActivity::startClipSelection(const int initialX, const int initia
   marginLeft += SETTINGS.screenMargin;
 
   std::string chapterTitle;
-  const int tocIndex = epub->getTocIndexForSpineIndex(currentSpineIndex);
+  const int tocIndex = titleTocIndex();
   if (tocIndex >= 0) chapterTitle = epub->getTocItem(tocIndex).title;
   std::string bookTitle = epub->getTitle();
   std::string author = epub->getAuthor();
@@ -740,6 +752,52 @@ void EpubReaderActivity::startClipSelection(const int initialX, const int initia
     requestUpdate();
   });
 }
+
+#if XO_ENGINE
+std::vector<std::pair<uint32_t, uint32_t>> EpubReaderActivity::clippingsXo() const {
+  std::vector<std::pair<uint32_t, uint32_t>> ranges;
+  for (size_t i = 0; i < CLIPPINGS.clippingCount(); ++i) {
+    const Clipping* clipping = CLIPPINGS.clippingAt(i);
+    if (clipping->spineIndex != currentSpineIndex || clipping->endOffset == UINT32_MAX) continue;
+    ranges.push_back({clipping->startOffset, clipping->endOffset});
+  }
+  return ranges;
+}
+
+void EpubReaderActivity::startClipSelectionXo() {
+  if (!section || !epub || section->currentPage < 0 || section->currentPage >= section->pageCount) return;
+  auto panel = makeUniqueNoThrow<XoPanelActivity>(
+      renderer, mappedInput, XoPanelActivity::Mode::Clip, static_cast<size_t>(currentSpineIndex),
+      static_cast<uint32_t>(section->currentPage), clippingsXo());
+  if (!panel) return;
+  startActivityForResult(std::move(panel), [this](const ActivityResult& result) {
+    if (result.isCancelled || !section) {
+      requestUpdate();
+      return;
+    }
+    const auto& clip = std::get<ClippingResult>(result.data);
+    const int tocIndex = titleTocIndex();
+    const std::string chapterTitle = tocIndex >= 0 ? epub->getTocItem(tocIndex).title : "";
+    // The word numbers and the layout signature are for clippings without a place in the text.
+    const auto added = CLIPPINGS.addClipping(
+        static_cast<uint16_t>(currentSpineIndex), clip.startPageOffset, clip.endPageOffset, section->estimatedTotalPages(),
+        0, 0, clip.wordCount, chapterTitle.c_str(), UINT16_MAX, clip.text, 0, clip.startOffset, clip.endOffset);
+    const bool exported = added == ClippingStore::AddResult::Added &&
+                          ClippingsManager::saveClipping(epub->getTitle(), epub->getAuthor(), chapterTitle,
+                                                         clip.startPageOffset + 1, clip.text);
+    LOG_INF("XO", "clipping: chapter %d, text %u-%u, %u B", currentSpineIndex, static_cast<unsigned>(clip.startOffset),
+            static_cast<unsigned>(clip.endOffset), static_cast<unsigned>(clip.text.size()));
+    clippingMessage = added == ClippingStore::AddResult::LimitReached ? StrId::STR_CLIPPING_LIMIT_REACHED
+                      : exported                                      ? StrId::STR_CLIPPING_SAVED
+                      : added == ClippingStore::AddResult::Added      ? StrId::STR_CLIPPING_EXPORT_FAILED
+                                                                      : StrId::STR_CLIPPING_FAILED;
+    showClippingMessage = true;
+    clippingMessageTime = millis();
+    if (clip.endPageOffset < section->pageCount) section->currentPage = clip.endPageOffset;
+    requestUpdate();
+  });
+}
+#endif
 
 bool EpubReaderActivity::pageHasFootnotes() const {
 #if XO_ENGINE
@@ -1308,6 +1366,18 @@ void EpubReaderActivity::applyProgressChange(const ProgressChangeResult& sync) {
         ProgressMapper::toCrossPoint(epub, {sync.xpath, sync.percentage}, renderer, currentSpineIndex, totalPages);
     targetSpineIndex = fallback.spineIndex;
     targetPage = fallback.pageNumber;
+#if XO_ENGINE
+    if (fallback.hasVisibleTextOffset && targetSpineIndex >= 0 && targetSpineIndex < epub->getSpineItemsCount()) {
+      RenderLock lock;
+      clearDeferredReposition();
+      currentSpineIndex = targetSpineIndex;
+      pendingOffsetJump = fallback.visibleTextOffset;
+      nextPageNumber = 0;
+      section.reset();
+      requestUpdate();
+      return;
+    }
+#endif
   }
 
   RenderLock lock;
@@ -1326,8 +1396,18 @@ void EpubReaderActivity::applyProgressChange(const ProgressChangeResult& sync) {
   requestUpdate();
 }
 
+int EpubReaderActivity::titleTocIndex() const {
+#if XO_ENGINE
+  if (xoTocSpine == currentSpineIndex && xoTocIndex >= 0) return xoTocIndex;
+#endif
+  return epub->getTocIndexForSpineIndex(currentSpineIndex);
+}
+
 int EpubReaderActivity::currentTocIndex() const {
   if (!epub) return 0;
+#if XO_ENGINE
+  return std::max(0, titleTocIndex());
+#endif
   if (section) return std::max(0, section->getTocIndexForPage(section->currentPage));
   // Child screens may have released the section; its saved anchor map remains readable.
   Section cachedSection(epub, currentSpineIndex, renderer);
@@ -1431,7 +1511,17 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
     }
     case EpubReaderMenuActivity::MenuAction::DISPLAY_QR: {
       if (section && section->currentPage >= 0 && section->currentPage < section->pageCount) {
+#if XO_ENGINE
+        std::string fullText;
+        if (XoReaderBook* book = XoReaderBook::current()) {
+          RenderLock lock;
+          book->pageText(renderer, static_cast<size_t>(currentSpineIndex), static_cast<uint32_t>(section->currentPage),
+                         0, UINT32_MAX, &fullText);
+          pageBufferStale = true;
+        }
+#else
         std::string fullText = section->getTextFromSectionFile();
+#endif
         if (!fullText.empty()) {
           startActivityForResult(std::make_unique<QrDisplayActivity>(renderer, mappedInput, fullText),
                                  [this](const ActivityResult&) { openReaderMenu(); });
@@ -1545,7 +1635,7 @@ bool EpubReaderActivity::launchKOReaderSync() {
 
   CrossPointPosition localPos = getCurrentPosition();
   SavedProgressPosition localKoPos;
-  const int tocIdx = epub->getTocIndexForSpineIndex(currentSpineIndex);
+  const int tocIdx = titleTocIndex();
   std::string localChapterName = (tocIdx >= 0) ? epub->getTocItem(tocIdx).title : "";
   const std::string savedEpubPath = epub->getPath();
 
@@ -1558,6 +1648,9 @@ bool EpubReaderActivity::launchKOReaderSync() {
 
   LOG_DBG("KOSync", "Releasing epub for sync (heap before: %u)", (unsigned)ESP.getFreeHeap());
   {
+#if XO_ENGINE
+    XoReaderBook::freeForOthers();
+#endif
     if (section) {
       nextPageNumber = section->currentPage;
     }
@@ -1893,8 +1986,7 @@ void EpubReaderActivity::renderBook() {
   const ReaderRenderSpec renderSpec = SETTINGS.readerRenderSpec(viewportWidth, viewportHeight);
 #if XO_ENGINE
   renderBookXo(orientedMarginTop, orientedMarginRight, orientedMarginBottom, orientedMarginLeft);
-  return;
-#endif
+#else
 
   if (!section) {
     idlePrewarmOffset = 0;
@@ -2178,6 +2270,8 @@ void EpubReaderActivity::renderBook() {
       lastSavedPageCount = estimatedTotalPages;
     }
   }
+
+#endif
 
   showPendingSyncSaveError();
 
@@ -2760,7 +2854,7 @@ void EpubReaderActivity::renderStatusBar() const {
   } else if (sb.titleMode == CrossPointSettings::STATUS_BAR_TITLE::CHAPTER_TITLE) {
     // The lookup reads book.bin; a page render draws the bar several times.
     if (statusTitleSpine != currentSpineIndex && epub) {
-      const int tocIndex = epub->getTocIndexForSpineIndex(currentSpineIndex);
+      const int tocIndex = titleTocIndex();
       statusTitle = tocIndex != -1 ? epub->getTocItem(tocIndex).title : tr(STR_UNNAMED);
       statusTitleSpine = currentSpineIndex;
     }
@@ -2794,7 +2888,7 @@ bool EpubReaderActivity::usesToolbarMenu() const {
 
 std::string EpubReaderActivity::currentChapterTitle() const {
   if (!epub) return "";
-  const int tocIndex = epub->getTocIndexForSpineIndex(currentSpineIndex);
+  const int tocIndex = titleTocIndex();
   if (tocIndex != -1) {
     return epub->getTocItem(tocIndex).title;
   }
@@ -3661,15 +3755,23 @@ void EpubReaderActivity::addBookmark() {
     currentPage = section->currentPage;
   }
 
+#if XO_ENGINE
+  SavedProgressPosition progress;
+  {
+    // The way to the place in the chapter's XHTML needs about 45 KB.
+    RenderLock lock;
+    XoReaderBook::freeForOthers();
+    GfxRenderer::FrameBufferLoan loan(renderer);
+    pageBufferStale = true;
+    progress = ProgressMapper::toSavedProgress(epub, getCurrentPosition());
+  }
+#else
   SavedProgressPosition progress = ProgressMapper::toSavedProgress(epub, getCurrentPosition());
-  const ProgressRange pageRange = getPageProgressRange(epub, currentSpineIndex, currentPage, pageCount);
+#endif
 
   const size_t bookmarkCountBeforeToggle = cachedBookmarks.size();
   cachedBookmarks.erase(std::remove_if(cachedBookmarks.begin(), cachedBookmarks.end(),
-                                       [&](const BookmarkEntry& b) {
-                                         return bookmarkMatchesProgress(b, currentSpineIndex, currentPage, pageCount,
-                                                                        pageRange);
-                                       }),
+                                       [&](const BookmarkEntry& b) { return bookmarkIsHere(b, currentPage, pageCount); }),
                         cachedBookmarks.end());
   if (cachedBookmarks.size() != bookmarkCountBeforeToggle) {
     bookmarkRemoved = true;
@@ -3677,7 +3779,15 @@ void EpubReaderActivity::addBookmark() {
   } else {
     std::string pageText;
     if (currentPage >= 0 && currentPage < pageCount) {
+#if XO_ENGINE
+      if (XoReaderBook* book = XoReaderBook::current()) {
+        RenderLock lock;
+        book->pageText(renderer, static_cast<size_t>(currentSpineIndex), static_cast<uint32_t>(currentPage), 0,
+                       UINT32_MAX, &pageText);
+      }
+#else
       pageText = section->getTextFromSectionFile();
+#endif
     }
     BookmarkEntry entry;
     entry.percentage = progress.percentage;
@@ -3706,15 +3816,26 @@ void EpubReaderActivity::addBookmark() {
   requestUpdate();
 }
 
+bool EpubReaderActivity::bookmarkIsHere(const BookmarkEntry& bookmark, const int page, const int pageCount) const {
+#if XO_ENGINE
+  // By its place in the text: the page numbers and percentages of other text settings differ.
+  const XoReaderBook* book = XoReaderBook::current();
+  if (bookmark.hasVisibleTextOffset && book != nullptr && xoDrawnSpine == currentSpineIndex && xoDrawnPage == page) {
+    return bookmark.computedSpineIndex == currentSpineIndex && book->drawnTextHas(bookmark.visibleTextOffset);
+  }
+#endif
+  return bookmarkMatchesProgress(bookmark, currentSpineIndex, page, pageCount,
+                                 getPageProgressRange(epub, currentSpineIndex, page, pageCount));
+}
+
 void EpubReaderActivity::updateBookmarkFlag() {
   if (!section || !epub || cachedBookmarks.empty()) {
     currentPageBookmarked = false;
     return;
   }
   const int pageCount = section->estimatedTotalPages();
-  const ProgressRange pageRange = getPageProgressRange(epub, currentSpineIndex, section->currentPage, pageCount);
   currentPageBookmarked = std::any_of(cachedBookmarks.begin(), cachedBookmarks.end(), [&](const BookmarkEntry& b) {
-    return bookmarkMatchesProgress(b, currentSpineIndex, section->currentPage, pageCount, pageRange);
+    return bookmarkIsHere(b, section->currentPage, pageCount);
   });
 }
 
@@ -3771,6 +3892,13 @@ CrossPointPosition EpubReaderActivity::getCurrentPosition() const {
   CrossPointPosition localPos = {currentSpineIndex, currentPage, totalPages};
   localPos.hasResolvedSpineIndex = true;
   localPos.hasMappedPage = true;
+#if XO_ENGINE
+  if (currentPageVisibleOffset.has_value() && xoDrawnSpine == currentSpineIndex && xoDrawnPage == currentPage) {
+    localPos.visibleTextOffset = *currentPageVisibleOffset;
+    localPos.hasVisibleTextOffset = true;
+    return localPos;
+  }
+#endif
   if (section && currentPage >= 0 && currentPage < section->pageCount) {
     if (const auto offset = section->getVisibleTextOffsetForPage(static_cast<uint16_t>(currentPage))) {
       localPos.visibleTextOffset = *offset;
@@ -3823,16 +3951,32 @@ XoReaderBook::Layout EpubReaderActivity::layoutXo(const int marginTop, const int
   layout.letterSpacingQ = static_cast<int8_t>(SETTINGS.getCharacterSpacing() * 4);
   layout.bookStyle = SETTINGS.embeddedStyle != 0;
   layout.focusReading = SETTINGS.focusReadingEnabled != 0;
-  layout.dropCaps = SETTINGS.dropCaps != 0;
+  // The largest letters of the firmware's font (18 pt) are too small for drop caps.
+  layout.dropCaps = SETTINGS.dropCaps != 0 && !layout.fontDir.empty();
   layout.smallCaps = SETTINGS.smallCaps != 0;
   layout.oldstyleFigures = SETTINGS.oldstyleFigures != 0;
   layout.ligatures = SETTINGS.ligatures != 0;
+  switch (SETTINGS.imageRendering) {
+    case CrossPointSettings::IMAGES_PLACEHOLDER:
+      layout.images = 1;
+      break;
+    case CrossPointSettings::IMAGES_SUPPRESS:
+      layout.images = 2;
+      break;
+    case CrossPointSettings::IMAGES_DISPLAY_BW:
+      layout.dotImages = true;
+      break;
+    default:
+      break;
+  }
   return layout;
 }
 
 XoReaderBook* EpubReaderActivity::openBookXo(const std::string& path, GfxRenderer& renderer, const int marginTop,
                                              const int marginRight, const int marginBottom, const int marginLeft) {
-  const XoReaderBook::Layout layout = layoutXo(marginTop, marginRight, marginBottom, marginLeft);
+  XoReaderBook::Layout layout = layoutXo(marginTop, marginRight, marginBottom, marginLeft);
+  layout.pageWidth = static_cast<int16_t>(renderer.getScreenWidth());
+  layout.pageHeight = static_cast<int16_t>(renderer.getScreenHeight());
   return XoReaderBook::get(path, layout, renderer);
 }
 
@@ -3841,14 +3985,7 @@ void EpubReaderActivity::renderBookXo(const int marginTop, const int marginRight
   XoReaderBook* book = openBookXo(epub->getPath(), renderer, marginTop, marginRight, marginBottom, marginLeft);
   if (book == nullptr) {
     renderer.clearScreen();
-    if (sdFontSystem.registry().findFamily(SETTINGS.sdFontFamilyName) == nullptr) {
-      const int width = renderer.getScreenWidth(), height = renderer.getScreenHeight();
-      UITheme::drawCenteredWrappedText(renderer, Rect{40, height / 3, width - 80, height / 3}, UI_12_FONT_ID,
-                                       tr(STR_NO_READER_FONT), 6, true);
-      renderer.displayBuffer();
-    } else {
-      GUI.drawPopup(renderer, tr(STR_INDEX_FAILED));
-    }
+    GUI.drawPopup(renderer, tr(STR_INDEX_FAILED));
     automaticPageTurnActive = false;
     return;
   }
@@ -3930,6 +4067,9 @@ bool EpubReaderActivity::openChapterXo(XoReaderBook& book) {
     } else if (pendingPageJump.has_value()) {
       want.all = *pendingPageJump == kLastPage;
       want.page = *pendingPageJump;
+    } else if (pendingOffsetJump.has_value()) {
+      want.textAt = *pendingOffsetJump;
+      want.page = nextPageNumber < 0 ? 0 : static_cast<uint32_t>(nextPageNumber);
     } else {
       want.all = pendingPercentJump;
       want.page = nextPageNumber < 0 ? 0 : static_cast<uint32_t>(nextPageNumber);
@@ -3993,12 +4133,54 @@ bool EpubReaderActivity::openChapterXo(XoReaderBook& book) {
 
 void EpubReaderActivity::redrawPageXo(XoReaderBook& book, const bool statusBar) {
   renderer.clearScreen();
+  book.setHighlights(static_cast<size_t>(xoDrawnSpine), xoDrawnSpine == currentSpineIndex ? clippingsXo() : std::vector<XoReaderBook::Range>{});
   if (!book.drawPage(renderer, static_cast<size_t>(xoDrawnSpine), static_cast<uint32_t>(xoDrawnPage),
                      SETTINGS.smoothText != 0)) {
     LOG_ERR("ERS", "XOReader could not draw ch %d p %d", xoDrawnSpine, xoDrawnPage);
   }
-  if (statusBar) renderStatusBar();
+  if (statusBar) {
+    updateBookmarkFlag();
+    updateTocXo(book);
+    renderStatusBar();
+  }
   pageBufferStale = false;
+}
+
+// A chapter file with more than one entry in the table of contents: the
+// entry of the page on the screen.
+void EpubReaderActivity::updateTocXo(XoReaderBook& book) {
+  if (!section || !epub) return;
+  if (xoTocSpine != currentSpineIndex || xoTocSerial != book.serial()) {
+    xoTocSpine = currentSpineIndex;
+    xoTocSerial = book.serial();
+    xoTocPages = 0;
+    xoToc.clear();
+    xoTocIndex = epub->getTocIndexForSpineIndex(currentSpineIndex);
+    const int items = epub->getTocItemsCount();
+    for (int i = std::max(0, xoTocIndex); i < items && epub->getTocItem(i).spineIndex == currentSpineIndex; ++i) {
+      xoToc.push_back({i, -1});
+    }
+  }
+  if (xoToc.size() < 2) return;
+  if (xoTocPages != section->pageCount) {
+    xoTocPages = section->pageCount;
+    for (XoTocEntry& entry : xoToc) {
+      if (entry.page >= 0) continue;
+      const std::string anchor = epub->getTocItem(entry.index).anchor;
+      entry.page = anchor.empty() ? 0 : book.pageForAnchor(static_cast<size_t>(currentSpineIndex), anchor);
+      if (entry.page < 0 && section->xoMoreToCome()) break;  // the next ones are further on
+    }
+  }
+  int index = xoToc.front().index;
+  int32_t latest = -1;
+  for (const XoTocEntry& entry : xoToc) {
+    if (entry.page >= 0 && entry.page <= section->currentPage && entry.page >= latest) {
+      index = entry.index;
+      latest = entry.page;
+    }
+  }
+  if (index != xoTocIndex) statusTitleSpine = -1;  // another title
+  xoTocIndex = index;
 }
 
 void EpubReaderActivity::noteInputXo() {

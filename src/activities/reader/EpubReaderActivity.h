@@ -192,6 +192,9 @@ class EpubReaderActivity final : public ReaderActivity {
   void jumpToPercent(int percent);
   void onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction action);
   int currentTocIndex() const;
+  // The table of contents' entry for titles: of the page, when the chapter file has more than one.
+  int titleTocIndex() const;
+  bool bookmarkIsHere(const BookmarkEntry& bookmark, int page, int pageCount) const;
   // Live section position, or the values cached before a child screen
   // released the section.
   ChapterPosition chapterPosition() const;
@@ -281,6 +284,20 @@ class EpubReaderActivity final : public ReaderActivity {
   int xoDrawnSpine = 0;
   int xoDrawnPage = 0;
   int xoPreparedSpine = -1;  // nothing is left to prepare from here
+  // The table of contents' entries in the chapter on the screen, with their
+  // pages (-1: not known yet), and the one of the page on the screen.
+  struct XoTocEntry {
+    int index;
+    int32_t page;
+  };
+  void updateTocXo(XoReaderBook& book);
+  void startClipSelectionXo();
+  std::vector<std::pair<uint32_t, uint32_t>> clippingsXo() const;  // of this chapter, as places in its text
+  std::vector<XoTocEntry> xoToc;
+  uint32_t xoTocSerial = 0;
+  int xoTocSpine = -1;
+  int xoTocPages = 0;
+  int xoTocIndex = -1;
 #endif
   bool drawClippingHighlights(const Page& page, int fontId, int orientedMarginTop, int orientedMarginLeft) const;
   void renderStatusBar() const;

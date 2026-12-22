@@ -24,13 +24,21 @@
 // that is no note goes to its place at once.
 // Words: Left and Right select a word, Up and Down a line, Confirm looks the
 // word up.
-// Result: cancelled, or a FootnoteResult with the place to go to.
+// Clip: the same way to select the first and the last word, also on another
+// page of the chapter. The words between them are marked.
+// Result: cancelled, a FootnoteResult with the place to go to, or a
+// ClippingResult.
 class XoPanelActivity final : public Activity {
  public:
-  enum class Mode : uint8_t { Notes, Words };
+  enum class Mode : uint8_t { Notes, Words, Clip };
 
-  XoPanelActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, Mode mode, size_t chapter, uint32_t page)
-      : Activity("XoPanel", renderer, mappedInput), mode_(mode), chapter_(chapter), page_(page) {}
+  XoPanelActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, Mode mode, size_t chapter, uint32_t page,
+                  std::vector<XoReaderBook::Range> clippings = {})
+      : Activity("XoPanel", renderer, mappedInput),
+        mode_(mode),
+        chapter_(chapter),
+        page_(page),
+        clippings_(std::move(clippings)) {}
 
   void onEnter() override;
   void loop() override;
@@ -47,16 +55,22 @@ class XoPanelActivity final : public Activity {
   void confirm();
   void close();
   void lookUp();
+  void readWords();
+  bool turnPage(int direction);
+  void markClip();
+  void finishClip();
   void showMessage(StrId message);
   bool drawPage();
   void drawMark();
   void drawHints();
+  bool hintsFit() const;
   void renderSelect();
   void renderPanel();
 
   const Mode mode_;
   const size_t chapter_;
-  const uint32_t page_;
+  uint32_t page_;
+  const uint32_t firstPage_ = page_;
   std::vector<XoReaderBook::Link> links_;
   XoReaderBook::PageWords words_;
   size_t selected_ = 0;
@@ -67,6 +81,11 @@ class XoPanelActivity final : public Activity {
   bool openText_ = false;      // render: lay out definition_ first
   bool jump_ = false;          // loop: leave, to the selected link's place
   bool cancel_ = false;        // loop: leave
+  // Clip: the word where the selection started, and its page.
+  bool started_ = false;
+  XoReaderBook::Range start_{};
+  uint32_t startPage_ = 0;
+  std::vector<XoReaderBook::Range> clippings_;  // the marks of the clippings that exist
   uint32_t panelPage_ = 0;
   uint32_t panelPages_ = 0;
   StrId message_ = StrId::STR_DICT_NOT_FOUND;

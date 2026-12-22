@@ -120,6 +120,7 @@ void ReaderActivity::onExit() {
   // the heap's large free piece (114 KB -> 45 KB), and the next book did
   // not fit.
   XoReaderBook::close();
+  sdFontSystem.useUiScripts(renderer);
 #endif
   LOG_INF("MEM", "reader exit: free=%u max_block=%u", (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
 

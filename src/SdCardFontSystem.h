@@ -63,6 +63,15 @@ class SdCardFontSystem {
 
   const SdCardFontRegistry& registry() const { return registry_; }
 
+#if XO_ENGINE
+  /// The font for menus and titles in scripts that the built-in UI fonts lack
+  /// takes about 10 KB. While a book is open whose titles do not need it
+  /// (`texts`: its title, author and chapters), it is not loaded.
+  /// The caller holds RenderLock.
+  void useUiScriptsFor(GfxRenderer& renderer, const std::vector<std::string>& texts);
+  void useUiScripts(GfxRenderer& renderer);
+#endif
+
   /// Mark the registry as needing re-discovery.
   /// Thread-safe: can be called from the web server task.
   void markRegistryDirty() { registryDirty_.store(true, std::memory_order_release); }
@@ -89,6 +98,13 @@ class SdCardFontSystem {
   // family is loaded. Safe to call repeatedly (sizes already loaded are
   // reused).
   void setupUiFallbacks(GfxRenderer& renderer);
+#if XO_ENGINE
+  void loadUiScripts(GfxRenderer& renderer);
+  std::string uiScriptsFor_;  // the selected family at the last search
+  bool uiScriptsOff_ = false;
+  bool uiScriptsKnown_ = false;
+  bool uiScriptsFound_ = false;
+#endif
 
 #if CROSSPOINT_VECTOR_FONTS
   // --- Vector (.ttf/.otf) font path (FreeInkFont via TtfEpdFont) -------------

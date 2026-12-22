@@ -10,7 +10,7 @@ Last updated: 2026-12-22 (source positions, clippings, landscape, Noto Sans as t
 
 XOReader is a custom firmware for Xteink-class e-readers that focuses on typography. See `xoreader/README.md` for the aims and the design principles.
 
-**One repository, two parts.** It is a local clone of CrossPoint (branch `xoreader-engine`), with everything of XOReader's own in the folder `xoreader/`.
+**One repository, two parts.** It is a clone of CrossPoint (branch `xoreader-engine`; remote `origin`: Human's public fork `knguyen0125/xoreader`, nothing is pushed yet), with everything of XOReader's own in the folder `xoreader/`.
 
 | Part | Rules |
 |---|---|
@@ -49,7 +49,7 @@ Paths below are relative to `xoreader/`, but `src/...`, `lib/...` and `platformi
 
 ### Product POC: CrossPoint with the XOReader engine
 
-Build: `~/.platformio/penv/bin/pio run -e xoreader` in the repository folder. PlatformIO links the engine from `xoreader/`. `src/activities/reader/XoReaderBook.{h,cpp}` opens the book with the engine; `EpubReaderActivity::renderBookXo` lays out and draws pages. On the X4 it reads the feature book: page turns, chapter changes, CrossPoint's status bar and menu. Endnotes and word lookup work in a panel over the page (below). Not done yet: clippings, KOReader sync, landscape.
+Build: `~/.platformio/penv/bin/pio run -e xoreader` in the repository folder. PlatformIO links the engine from `xoreader/`. `src/activities/reader/XoReaderBook.{h,cpp}` opens the book with the engine; `EpubReaderActivity::renderBookXo` lays out and draws pages. On the X4 it reads the feature book: page turns, chapter changes, CrossPoint's status bar and menu. Endnotes and word lookup work in a panel over the page (below).
 
 **Memory design (lean mode, `Options::leanMemory`).** What each phase holds:
 
@@ -93,11 +93,27 @@ Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the no
 | Dictionary files | `/dictionaries/<name>/` on the SD card, selected in Settings -> Reader. The user's card has none yet. `scripts/x4-test-dictionary.py` sends a small test one (`/dictionaries/xo-test`). |
 | Host test | `xo-panel --notes / --anchors / --show / --text` (`sim/headless/xo_panel.cpp`), run by `test.sh`. |
 
+**What the reader does with places in the text (2026-12-22).**
+
+| Topic | How it works |
+|---|---|
+| CrossPoint's `Section` | Has no data with the engine: its file name ends in `.none`, so that no old CrossPoint file is read. Code for the engine asks `XoReaderBook` (`drawnTextAt`, `drawnTextHas`, `pageText`). |
+| KOReader sync | `getCurrentPosition()` gives the place of the first character on the page, and CrossPoint makes the XPath from it (checked on the X4: the exact first letter). A place from the server opens through `progress.bin` or `pendingOffsetJump`. **Not tested with a real server: Human does the first sync.** |
+| Bookmarks | Found by their place, so they stay correct after a change of the text settings or the orientation. |
+| Clippings | `XoPanelActivity`, mode Clip: Confirm on the first word, then on the last one, also on other pages of the chapter (4 KB of text at most). `XoReaderBook::setHighlights` marks them on the page. The word numbers in CrossPoint's store are 0: only the places count. |
+| Chapter title | `updateTocXo`: with more than one table of contents entry in a chapter file, the title is the one of the page. |
+| Messages | "Bookmark Added", "Clipping Saved" and the others show again: `renderBook` goes on after `renderBookXo`. |
+| Orientation | All four. `XoReaderBook::frame` turns the page as CrossPoint turns its screens; the page size is part of `Layout`. Only portrait shows button hints over a page (`XoPanelActivity::hintsFit`). A change of the orientation makes new page files. |
+| Text files | `xoBookFile` (`XoTextBook.cpp`) makes a small EPUB from a TXT or Markdown file, in the cache folder of the book. |
+| Images setting | Display, Placeholder (the description in brackets), Suppress, and black and white dots (`FrameTarget::dotImages`, no second refresh). |
+
 **Fonts and Text Settings (2026-12-22).**
 
 | Topic | How it works |
 |---|---|
-| Font families | The engine reads any `.cpfont` family in `/fonts/<family>` or `/.fonts/<family>` (CrossPoint's registry, `SdCardFontSystem::selectReaderFamily`). Also the families of CrossPoint's Manage Fonts: capitals in place of small caps, headings in the nearest size. Without a valid selection: `XO-Bitter-CJK`, `XO-Bitter`, or the first family. CrossPoint's own renderer never loads the reader font (memory). |
+| Font families | The engine reads any `.cpfont` family in `/fonts/<family>` or `/.fonts/<family>` (CrossPoint's registry, `SdCardFontSystem::selectReaderFamily`). Also the families of CrossPoint's Manage Fonts: capitals in place of small caps, headings in the nearest size. Without a selection, or when the family is not on the card: Noto Sans of the firmware. |
+| Noto Sans | The default. `XoFlashFont.cpp` shows CrossPoint's font data in flash (12, 14, 16, 18 pt) to the engine as `.cpfont` files; the engine does not change for it. Images of letters are compressed in groups: up to 26 KB of heap while a page is drawn, freed after it (`releaseFlashImages`). It has no small caps and no old-style figures (capitals and normal figures show), and drop caps are off: 18 pt is too small. Real ones cost about 110 KB of flash, large capitals 59 KB more; Human did not decide. |
+| Menus and titles in Chinese, Japanese and other scripts | `SdCardFontSystem::loadUiScripts` loads a family with these letters (the selected one, `XO-Bitter-CJK`, or another) in 8, 10 and 12 pt: 9.8 KB. `useUiScriptsFor` unloads it while a book is open whose titles do not need it. |
 | Settings | `EpubReaderActivity::layoutXo` turns `SETTINGS` into `XoReaderBook::Layout`; the engine takes them as `xo::Options`. Alignment and line height are a user stylesheet, the others are in `LayoutParams` (`setTextOptions`). New ones: `dropCaps`, `smallCaps`, `oldstyleFigures`, `ligatures` (all on), `smoothText` (off). CrossPoint's other fields keep their meaning; line spacing 7 and indent 6 are "Book's Style". |
 | Indent and extra spacing | For a `<p>` outside lists and tables. A paragraph for which the book sets indent 0 (after a heading, in verse) keeps it. Extra spacing: at least half a line after each paragraph; a larger margin of the book wins. |
 | Screen | `XoTextSettingsActivity` (tabs Font, Size, Layout, Style). Its sample is laid out by the engine as a panel over an open book: the reader's, else `/xo/book.epub`, else the newest recent book. A change takes 0.2 s (0.4-0.6 s after a new font or size) + the refresh. |
@@ -155,7 +171,7 @@ Drive the X4 from the Mac: `scripts/x4-drive.py` flashes, records and sends line
 
 ### Device state now
 
-The X4 runs the firmware with Text Settings of 2026-12-22 (copy: `out/x4-backup/xoreader-text-settings.bin`). It reads its fonts from `/fonts/XO-Bitter-CJK`. Older firmware needs them in `/xo/fonts` with their old names (`ND_Bitter_M_SC_CJK_14.cpfont`...): move them back first (`CMD:MV`). Older versions: `out/x4-backup/xoreader-pause.bin` (commit `3136e4e6`), `xoreader-prepare-ahead.bin` (`efc34f32`), `xoreader-v0.1.0-night-100kb.bin`; CrossPoint 2.1.0: `crosspoint-2.1.0-x3-x4.bin`.
+The X4 runs the firmware with clippings, landscape and Noto Sans of 2026-12-22 (copy: `out/x4-backup/xoreader-clippings-landscape.bin`; the one before: `xoreader-text-settings.bin`). It reads its fonts from `/fonts/XO-Bitter-CJK`. Older firmware needs them in `/xo/fonts` with their old names (`ND_Bitter_M_SC_CJK_14.cpfont`...): move them back first (`CMD:MV`). Older versions: `out/x4-backup/xoreader-pause.bin` (commit `3136e4e6`), `xoreader-prepare-ahead.bin` (`efc34f32`), `xoreader-v0.1.0-night-100kb.bin`; CrossPoint 2.1.0: `crosspoint-2.1.0-x3-x4.bin`.
 
 ### To-do (in priority order)
 
@@ -169,7 +185,10 @@ New after the night of 2026-12-22:
 - **Old test output:** `~/Projects/crosspoint-plugin/out` holds 48 GB. Delete it only if Human says so.
 - **"Book data" costs 200-350 ms before each new chapter** (OPF, TOC, ZIP list and stylesheet are read again). Idea: keep the parsed stylesheet in a cache file.
 - **Test Up and Down in the word selection by hand.** The serial test keys have only Next and Previous.
-- **The menu shows "Create Clipping", which does nothing with the engine yet.**
+- **EPUB files with copy protection** (CrossPoint's `decryptor`) do not open with the engine: it reads the ZIP itself.
+- **Test the first real KOReader sync** (Human).
+- **Clippings: new paragraphs are joined with a space**, not with a line break.
+- **Noto Sans: superscripts and notes are 12 pt at least**, the smallest size in the firmware.
 - **Drop caps with a large line spacing** end below the top of the first line: the largest font file is 27 pt. Idea: one more size with capitals only.
 - **The families of CrossPoint's Manage Fonts are tested on the Mac only** (Literata, Alegreya, NotoSansSC: 6 sizes from 8 to 18 pt, no small caps).
 - **`xoreader-fonts` on GitHub:** a release with the built fonts and a manifest, for Manage Fonts. Human wants it at the end of this work, after a separate approval.

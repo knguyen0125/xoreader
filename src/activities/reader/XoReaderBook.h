@@ -10,6 +10,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "reader.h"  // xo::Reader (XoReaderCore)
@@ -21,12 +22,14 @@ class GfxRenderer;
 class XoReaderBook {
  public:
   struct Layout {
+    int16_t pageWidth = 480;  // of the screen as it is held
+    int16_t pageHeight = 800;
     uint16_t sizePt = 14;
     int16_t marginTop = 20;
     int16_t marginRight = 24;
     int16_t marginBottom = 20;
     int16_t marginLeft = 24;
-    std::string fontDir;            // a folder with the .cpfont files of one family
+    std::string fontDir;            // a folder with the .cpfont files of one family; "": the font of the firmware
     std::string align = "justify";  // these are the ones of xo::Options
     std::string lineHeight = "book";
     bool hyphenate = false;
@@ -36,6 +39,8 @@ class XoReaderBook {
     bool smallCaps = true;
     bool oldstyleFigures = true;
     bool ligatures = true;
+    uint8_t images = 0;
+    bool dotImages = false;  // black and white dots, no second refresh for the grays
     uint8_t wordSpacingPct = 100;
     int8_t letterSpacingQ = 0;
     int16_t indentPct = -1;
@@ -71,8 +76,8 @@ class XoReaderBook {
   struct Want {
     uint32_t page = 0;
     std::string id;  // not empty: the page with this element instead
-    // Not kNoChar: the page with this character of the chapter's text, unless
-    // `page` starts with it (the layout is the same as before).
+    // Not kNoChar: the page with this character of the chapter's text. `page`
+    // counts when more pages have it (pages with only an image).
     uint32_t textAt = kNoChar;
     bool all = false;  // the whole chapter (its last page, a percentage)
   };
@@ -109,7 +114,7 @@ class XoReaderBook {
   bool drawPageGrays(GfxRenderer& renderer, size_t index, uint32_t page, bool text,
                      const std::function<void()>& drawOver);
   // The page that drawPage drew last has an image.
-  bool drawnImages() const { return drawnImages_; }
+  bool drawnImages() const { return drawnImages_ && !layout_.dotImages; }
 
   // --- Notes and words (XoPanelActivity). Screen coordinates, portrait. ----
   struct Link {
@@ -123,6 +128,7 @@ class XoReaderBook {
     uint16_t sizePx;
     uint16_t textAt;  // in PageWords::text, up to its zero byte
     bool hyphen;      // goes on in the next word (cut at the line end)
+    uint32_t from, to;  // its place in the chapter's text; from = to: none
   };
   struct PageWords {
     std::vector<Word> words;
@@ -155,8 +161,27 @@ class XoReaderBook {
   static void drawMark(GfxRenderer& renderer, const Box& box);
   // The page for Want::textAt in a chapter that has its layout, or -1.
   int32_t pageForText(size_t index, const Want& want);
-  // The first character of the page that drawPage drew last, or kNoChar.
+  // The places in the chapter's text (Page::charStart) of the page that
+  // drawPage drew last, or kNoChar: its first character, and where the text of
+  // the page starts and ends.
   uint32_t drawnTextAt() const { return drawnTextAt_; }
+  bool drawnTextHas(uint32_t at) const {
+    return drawnTextAt_ != kNoChar && (at == drawnTextAt_ || (at >= drawnTextFrom_ && at < drawnTextEnd_));
+  }
+  // Appends the text of a page between two places. True: its last word goes
+  // on on the next page. The screen content is lost.
+  bool pageText(GfxRenderer& renderer, size_t index, uint32_t page, uint32_t from, uint32_t to, std::string* out);
+  // The text between two places on the pages `first` to `last`, with the
+  // punctuation around it (moves the places). False: longer than `limit`.
+  bool clipText(GfxRenderer& renderer, size_t index, uint32_t first, uint32_t last, uint32_t* from, uint32_t* to,
+                size_t limit, std::string* out);
+  // Parts of the text of the chapter on the screen that drawPage and
+  // drawPageGrays mark (clippings).
+  using Range = std::pair<uint32_t, uint32_t>;
+  void setHighlights(size_t index, std::vector<Range> ranges) {
+    highlightChapter_ = index;
+    highlights_ = std::move(ranges);
+  }
   // The page with the element `id` in a chapter that has its layout, or -1.
   int32_t pageForAnchor(size_t index, const std::string& id) { return reader_->pageForAnchor(index, id.c_str()); }
 
@@ -169,6 +194,8 @@ class XoReaderBook {
   void logLayout(const char* what, size_t index, uint32_t t0) const;
   uint32_t serial_ = 0;
   bool preparing_ = false;
+  bool flashFont_ = false;     // the font of the firmware (XoFlashFont)
+  void releaseFlashImages();  // after a page: up to about 26 KB
 
   struct Files;
   std::unique_ptr<Files> files_;
@@ -176,10 +203,17 @@ class XoReaderBook {
   std::unique_ptr<xo::Reader> reader_;
   xo::Reader::PanelBox panelBox() const;
   void readLinks();
+  // The panel's frame buffer (800 x 480, 1 bit per pixel), turned as CrossPoint's screens are.
+  freeink::book::FrameTarget frame(const GfxRenderer& renderer, freeink::book::FrameFormat format) const;
+  void drawHighlights(GfxRenderer& renderer, size_t index);
+  size_t highlightChapter_ = 0;
+  std::vector<Range> highlights_;
 
   std::string path_;
   Layout layout_;
   uint32_t drawnTextAt_ = kNoChar;
+  uint32_t drawnTextFrom_ = 0;
+  uint32_t drawnTextEnd_ = 0;
   bool drawnImages_ = false;
   std::vector<Link> links_;
   bool cacheDeleted_ = false;

@@ -10,6 +10,7 @@
 #include <Logging.h>
 #include <Memory.h>
 #include <TtfEpdFont.h>
+#include <Utf8.h>
 #include <esp_heap_caps.h>
 
 #include <algorithm>
@@ -137,24 +138,12 @@ void snapFontPointSizeTo(const uint8_t availablePointSize) {
 }
 
 #if XO_ENGINE
-// XOReader reads the font files itself (XoReaderBook). Here: only a selection
-// that exists. Without one: XOReader's own family, or the first family.
+// XOReader reads the font files itself (XoReaderBook). Here: only a text size
+// that the selected family has. No family, or one that is not on the card: the
+// font of the firmware.
 void selectReaderFamily(const SdCardFontRegistry& registry) {
-  const SdCardFontFamilyInfo* family = registry.findFamily(SETTINGS.sdFontFamilyName);
-  for (const char* name : {"XO-Bitter-CJK", "XO-Bitter"}) {
-    if (family == nullptr) family = registry.findFamily(name);
-  }
-  for (const auto& f : registry.getFamilies()) {
-    if (family == nullptr && !f.vector) family = &f;
-  }
-  if (family == nullptr) return;
-  if (family->name != SETTINGS.sdFontFamilyName && family->name.size() < sizeof(SETTINGS.sdFontFamilyName)) {
-    LOG_DBG("SDFS", "Reader font: %s", family->name.c_str());
-    strcpy(SETTINGS.sdFontFamilyName, family->name.c_str());
-    SETTINGS.saveToFile();
-  }
-  const auto* size = family->findNearestSize(SETTINGS.fontPointSize);
-  if (size != nullptr) snapFontPointSizeTo(size->pointSize);
+  snapFontPointSizeTo(
+      snapToNearestPointSize(readerFontPointSizes(&registry, SETTINGS.sdFontFamilyName), SETTINGS.fontPointSize));
 }
 #endif
 
@@ -220,6 +209,7 @@ void SdCardFontSystem::begin(GfxRenderer& renderer, const EpdFontFamily& small, 
 
 #if XO_ENGINE
   selectReaderFamily(registry_);
+  loadUiScripts(renderer);
 #else
   // If user has a saved SD font selection, load it
   if (SETTINGS.sdFontFamilyName[0] != '\0') {
@@ -338,8 +328,11 @@ void SdCardFontSystem::ensureLoaded(GfxRenderer& renderer, [[maybe_unused]] cons
 
 void SdCardFontSystem::ensureReaderFontLoaded(GfxRenderer& renderer, const bool registryWasDirty) {
 #if XO_ENGINE
-  (void)renderer;
-  (void)registryWasDirty;
+  if (registryWasDirty) {  // the files can be new ones
+    unloadCpfonts(renderer);
+    uiScriptsKnown_ = false;
+  }
+  loadUiScripts(renderer);
   selectReaderFamily(registry_);
   return;
 #endif
@@ -417,6 +410,74 @@ void SdCardFontSystem::ensureReaderFontLoaded(GfxRenderer& renderer, const bool 
     handleMissingFamily();
   }
 }
+
+#if XO_ENGINE
+void SdCardFontSystem::useUiScriptsFor(GfxRenderer& renderer, const std::vector<std::string>& texts) {
+  const auto ui = renderer.getFontMap().find(UI_12_FONT_ID);
+  const bool covered = ui != renderer.getFontMap().end() &&
+                       std::all_of(texts.begin(), texts.end(), [&](const std::string& text) {
+                         const auto* p = reinterpret_cast<const uint8_t*>(text.c_str());
+                         while (const uint32_t cp = utf8NextCodepoint(&p)) {
+                           if (cp >= 0x80 && !ui->second.hasCodepoint(cp)) return false;
+                         }
+                         return true;
+                       });
+  if (!covered) {
+    useUiScripts(renderer);
+  } else if (activeUiFontName_[0] == '\0') {
+    uiScriptsOff_ = true;
+    unloadCpfonts(renderer);
+  }
+}
+
+void SdCardFontSystem::useUiScripts(GfxRenderer& renderer) {
+  uiScriptsOff_ = false;
+  loadUiScripts(renderer);
+}
+
+// Menus, titles and the status bar in scripts that the firmware's fonts lack
+// (Chinese, Japanese, Korean, Greek...): a family on the card that has them,
+// in the sizes of the UI only. The selected family comes first.
+void SdCardFontSystem::loadUiScripts(GfxRenderer& renderer) {
+  constexpr uint8_t kSize = 10;
+  if (activeUiFontName_[0] != '\0' || uiScriptsOff_) return;
+  // The answer of the last search, also when no family has the scripts.
+  if (uiScriptsKnown_ && uiScriptsFor_ == SETTINGS.sdFontFamilyName &&
+      (!uiScriptsFound_ || !manager_.currentFamilyName().empty())) {
+    return;
+  }
+  uiScriptsKnown_ = true;
+  uiScriptsFor_ = SETTINGS.sdFontFamilyName;
+  uiScriptsFound_ = false;
+  std::vector<const SdCardFontFamilyInfo*> families;
+  for (const char* name : {static_cast<const char*>(SETTINGS.sdFontFamilyName), "XO-Bitter-CJK"}) {
+    const auto* family = registry_.findFamily(name);
+    if (family != nullptr) families.push_back(family);
+  }
+  for (const auto& family : registry_.getFamilies()) families.push_back(&family);
+  const size_t before = ESP.getFreeHeap();
+  for (const auto* family : families) {
+    if (family->vector || family->findFile(kSize) == nullptr) continue;
+    if (manager_.currentFamilyName() == family->name) {  // loaded already
+      uiScriptsFound_ = true;
+      return;
+    }
+    unloadCpfonts(renderer);
+    if (!manager_.loadFamily(*family, renderer, kSize)) continue;
+    const auto font = renderer.getFontMap().find(manager_.getFontId(family->name));
+    if (font == renderer.getFontMap().end() || !font->second.hasCodepoint(0x4E00)) continue;
+    uiScriptsFound_ = true;
+    setupUiFallbacks(renderer);
+    // Clippings and definitions are in the reading font of the firmware.
+    for (const int id : {NOTOSANS_12_FONT_ID, NOTOSANS_14_FONT_ID, NOTOSANS_16_FONT_ID, NOTOSANS_18_FONT_ID}) {
+      if (cpfontUiIds_[2] != 0) renderer.setFallbackFont(id, cpfontUiIds_[2]);
+    }
+    LOG_INF("SDFS", "UI scripts from %s: %u B", family->name.c_str(), static_cast<unsigned>(before - ESP.getFreeHeap()));
+    return;
+  }
+  unloadCpfonts(renderer);
+}
+#endif
 
 void SdCardFontSystem::setupUiFallbacks(GfxRenderer& renderer) {
   const std::string& familyName = manager_.currentFamilyName();
@@ -695,6 +756,9 @@ bool SdCardFontSystem::loadCpfontVariant(const SdCardFontFamilyInfo& family, con
 }
 
 int SdCardFontSystem::resolveFontId(const char* familyName, uint8_t /*pointSize*/) const {
+#if XO_ENGINE
+  return 0;  // the engine has the reading font; the manager's fonts are for the UI
+#endif
 #if CROSSPOINT_VECTOR_FONTS
   // A loaded vector (.ttf) family answers first — it isn't in the .cpfont manager.
   if (ttfFontId_ != 0 && familyName && ttfFamily_ == familyName) return ttfFontId_;

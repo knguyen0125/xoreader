@@ -15,6 +15,7 @@
 
 #include "CrossPointSettings.h"
 #include "MappedInputManager.h"
+#include "ReaderFontSizes.h"
 #include "ReaderLineSpacing.h"
 #include "RecentBooksStore.h"
 #include "SdCardFontSystem.h"
@@ -156,8 +157,7 @@ void XoTextSettingsActivity::onEnter() {
   readFamilies();
   readSizes();
   for (auto& n : tabNavs) n.selected = 1;
-  const auto family = std::find(families_.begin(), families_.end(), SETTINGS.sdFontFamilyName);
-  if (family != families_.end()) tabNavs[0].selected = static_cast<int>(family - families_.begin()) + 1;
+  tabNavs[0].selected = selectedFamily() + 1;
   tabNavs[static_cast<int>(tab_)].selected = 0;  // the tab bar
   rebuildRows();
 }
@@ -168,17 +168,20 @@ void XoTextSettingsActivity::onExit() {
 }
 
 void XoTextSettingsActivity::readFamilies() {
-  families_.clear();
+  families_.assign(1, "");  // the font of the firmware
   for (const auto& family : sdFontSystem.registry().getFamilies()) {
     if (!family.vector) families_.push_back(family.name);
   }
 }
 
+int XoTextSettingsActivity::selectedFamily() const {
+  const auto family = std::find(families_.begin(), families_.end(), SETTINGS.sdFontFamilyName);
+  return family != families_.end() ? static_cast<int>(family - families_.begin()) : 0;
+}
+
 void XoTextSettingsActivity::readSizes() {
   sizes_.clear();
-  const auto* family = sdFontSystem.registry().findFamily(SETTINGS.sdFontFamilyName);
-  if (family == nullptr) return;
-  for (const uint8_t pt : family->availableSizes()) {
+  for (const uint8_t pt : readerFontPointSizes(&sdFontSystem.registry(), SETTINGS.sdFontFamilyName)) {
     if (pt >= kMinSize && pt <= kMaxSize) sizes_.push_back(pt);
   }
   const auto size = std::find(sizes_.begin(), sizes_.end(), SETTINGS.fontPointSize);
@@ -206,7 +209,7 @@ void XoTextSettingsActivity::rebuildRows() {
   items_.assign(count, fui::ListItem{});
   for (int i = 0; i < count; ++i) {
     if (tab_ == Tab::Font) {
-      labels_[i] = families_[i];
+      labels_[i] = families_[i].empty() ? tr(STR_NOTO_SANS) : families_[i];
     } else if (tab_ == Tab::Size) {
       labels_[i] = std::to_string(sizes_[i]) + " pt";
     } else {
@@ -250,7 +253,7 @@ void XoTextSettingsActivity::buildScreen(UiScreen& screen) {
 
   for (size_t i = 0; i < items_.size(); ++i) {
     if (tab_ == Tab::Font) {
-      values_[i] = families_[i] == SETTINGS.sdFontFamilyName ? tr(STR_SELECTED) : "";
+      values_[i] = static_cast<int>(i) == selectedFamily() ? tr(STR_SELECTED) : "";
     } else if (tab_ == Tab::Size) {
       values_[i] = sizes_[i] == SETTINGS.fontPointSize ? tr(STR_SELECTED) : "";
     } else {
@@ -321,7 +324,7 @@ void XoTextSettingsActivity::navigateButtons() {
   UiTabListActivity::navigateButtons();
   if (!fromTabs || ringPos() != 1 || (tab_ != Tab::Font && tab_ != Tab::Size)) return;
   for (int i = 0; i < listCount(); ++i) {
-    if (tab_ == Tab::Font ? families_[i] == SETTINGS.sdFontFamilyName : sizes_[i] == SETTINGS.fontPointSize) {
+    if (tab_ == Tab::Font ? i == selectedFamily() : sizes_[i] == SETTINGS.fontPointSize) {
       moveRingTo(i + 1);
       return;
     }
@@ -438,6 +441,10 @@ void XoTextSettingsActivity::layoutSample() {
   if (book == nullptr) return;
   int top, right, bottom, left;
   EpubReaderActivity::pageMargins(renderer, false, &top, &right, &bottom, &left);
+  // In landscape the button hints are at a side: the sample stays clear of them.
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
+  const int side = std::max(safe.x, renderer.getScreenWidth() - safe.x - safe.width);
+  if (side > 0) left = std::max(left, side + 8);
   sampleReady_ = book->layoutSample(renderer, EpubReaderActivity::layoutXo(top, right, bottom, left), kSample,
                                     kSampleCss, static_cast<int16_t>(sampleHeight_ - metrics_.verticalSpacing));
 }
@@ -451,12 +458,6 @@ void XoTextSettingsActivity::render(RenderLock&& lock) {
 
 void XoTextSettingsActivity::drawChrome() {
   GUI.drawHeader(renderer, UITheme::getInstance().getHeaderRect(renderer, true, false), tr(STR_TEXT_SETTINGS));
-  if (families_.empty()) {
-    const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
-    UITheme::drawCenteredWrappedText(renderer, Rect{safe.x + 24, sampleTop_, safe.width - 48, sampleHeight_},
-                                     UI_10_FONT_ID, tr(STR_NO_READER_FONT), 5, true);
-    return;
-  }
   XoReaderBook* book = XoReaderBook::current();
   if (sampleReady_ && book != nullptr) book->drawSample(renderer, static_cast<int16_t>(sampleTop_));
 }
