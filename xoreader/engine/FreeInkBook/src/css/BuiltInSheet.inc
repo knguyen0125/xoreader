@@ -52,7 +52,7 @@ constexpr CssCompound kBuiltInCompounds[] = {
   {0xac307ed6u, 0x00000000u, {0x00000000u, 0x00000000u, 0x00000000u}, 0x00000000u, 0x00000000u, static_cast<CssAttrOp>(0), 0, static_cast<CssCombinator>(0), 0},
   {0x9865b509u, 0x00000000u, {0x00000000u, 0x00000000u, 0x00000000u}, 0x00000000u, 0x00000000u, static_cast<CssAttrOp>(0), 0, static_cast<CssCombinator>(0), 0},
 };
-static_assert(sizeof(CssDecl) == 86, "run scripts/gen-builtin-sheet.sh");
+static_assert(sizeof(CssDecl) == 92, "run scripts/gen-builtin-sheet.sh");
 constexpr uint8_t kBuiltInDecls[] = {
   7, 0, 200, 3, 1, 12, 100, 13, 0, 14, 50, 15, 0, 25, 0, 7, 0, 160, 3, 1, 12, 90, 13, 0,
   14, 45, 15, 0, 25, 0, 7, 0, 130, 3, 1, 12, 80, 13, 0, 14, 40, 15, 0, 25, 0, 7, 0, 115,

@@ -76,7 +76,7 @@ struct CssDecl {
   int8_t displayNone = -1;        // -1 unset, 1 = display:none, 0 = shown
   int8_t displayBlock = -1;       // -1 unset, 1 = block, 0 = inline, 2 = as the element is (inline-block)
   int8_t underline = -1;
-  int8_t vertAlign = -1;          // -1 unset, 0 baseline, 1 super, 2 sub
+  int8_t vertAlign = -1;          // -1 unset, 0 baseline, 1 super, 2 sub; XOReader, for images: 3 middle, 4 top, 5 bottom
   int8_t smallCaps = -1;          // -1 unset, 0 normal, 1 small-caps, 2 all-small-caps
   int8_t textTransform = -1;      // XOReader: -1 unset, 0 none, 1 uppercase, 2 lowercase, 3 capitalize
   int8_t lineThrough = -1;        // XOReader: -1 unset, 1 text-decoration: line-through
@@ -99,7 +99,11 @@ struct CssDecl {
   int8_t breakInside = -1;
   int8_t orphans = -1;            // XOReader: -1 unset, else lines (inherited)
   int8_t widows = -1;
-  int8_t floatLeft = -1;          // XOReader: -1 unset, 1 float: left, 0 none or right
+  int8_t floatLeft = -1;          // XOReader: -1 unset, 0 none, 1 float: left, 2 float: right
+  int8_t clear = -1;              // XOReader: -1 unset, 0 none, 1 left, 2 right, 3 both
+  int16_t widthEm = -1;           // XOReader: -1 unset or a %; width in % of em
+  int16_t heightEm = -1;
+  int16_t vertShift = 0;          // XOReader: vertical-align as a length: % of em upwards
   // Stylesheets store declarations packed by byte position (packCssDecl),
   // the built-in sheet too: after a change to this struct, run
   // scripts/gen-builtin-sheet.sh (test.sh checks it).

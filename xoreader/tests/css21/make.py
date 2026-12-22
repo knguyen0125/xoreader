@@ -8,8 +8,10 @@ compares the pages with tests/golden.
 Each case starts with an "Expected" line, so that a person can check a page.
 The same bytes each time.
 """
+import struct
 import sys
 import zipfile
+import zlib
 
 CHAPTERS = {}  # name: (css, body)
 
@@ -130,9 +132,50 @@ td, th { border: 1px solid; padding: .2em .4em; text-align: left } table { margi
 <table><tr><th>Intermediate result</th><th>Final result</th></tr><tr><td>WHERE true OR (true AND false)</td><td>true</td></tr><tr><td>WHERE false AND (false OR incomprehensibility)</td><td>false</td></tr></table>
 """)
 
+CHAPTERS["images"] = ("""
+.mid { vertical-align: middle } .low { vertical-align: -.5em } .em { height: 1em } .big { width: 6em }
+""", """
+<p class="x">Expected: small images in the line, on its base line, as high as capitals.</p>
+<p>Let <img src="small.png" alt=""/> be a number, and let <img src="small.png" alt=""/> be another number, so that the text needs two lines.</p>
+<p class="x">Expected: the image is in the middle of the line; the second one is lower.</p>
+<p>One <img class="mid" src="tall.png" alt=""/> in the middle, two <img class="low" src="small.png" alt=""/> lower. The line with the tall image has more space, and the other lines have not.</p>
+<p class="x">Expected: 1 em high; then 6 em wide, as a block.</p>
+<p>An image <img class="em" src="wide.png" alt=""/> of one em.</p>
+<p><img class="big" src="wide.png" alt=""/></p>
+<p class="x">Expected: an image alone is in the middle.</p>
+<p><img src="small.png" alt=""/></p>
+""")
+
+CHAPTERS["floats"] = ("""
+.l { float: left; width: 8em; margin-right: 1em } .r { float: right; width: 40% } .c { clear: both }
+.side { float: right; width: 40%; border: 1px solid; padding: .3em } .side p { text-indent: 0; text-align: left }
+.dc { float: left; font-size: 3em } .auto { float: left }
+""", """
+<p class="x">Expected: the image is at the left, with text beside it and then below it.</p>
+<p><img class="l" src="wide.png" alt=""/>""" + fill(3)[3:] + """
+<p class="x c">Expected: the image is at the right.</p>
+<p><img class="r" src="wide.png" alt=""/>""" + fill(2)[3:] + """
+<p class="x c">Expected: a box at the right with text beside it, over two paragraphs.</p>
+<div class="side"><p>A remark in a box, with some lines.</p></div>
+<p>The first paragraph beside the box.</p>""" + fill(3) + """
+<p class="x c">Expected: this starts below the box, and a drop cap follows.</p>
+<p><span class="dc">T</span>his paragraph has a drop cap that is a floating span, as many books make it.</p>
+<p class="x">Expected: a floating block without a width is an ordinary block.</p>
+<div class="auto"><p>Ordinary block.</p></div>
+<p>The next paragraph.</p>
+""")
+
 BASE = """
 body { text-align: justify } p { margin: 0; text-indent: 1em } p.x { margin: 1em 0 .3em 0; text-indent: 0; font-style: italic; text-align: left }
 """
+
+
+def png(w, h):
+    """A gray box with a black border."""
+    rows = b"".join(b"\0" + bytes(0 if x < 2 or y < 2 or x >= w - 2 or y >= h - 2 else 170 for x in range(w)) for y in range(h))
+    part = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+    head = part(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 0, 0, 0, 0))
+    return b"\x89PNG\r\n\x1a\n" + head + part(b"IDAT", zlib.compress(rows)) + part(b"IEND", b"")
 
 
 def main():
@@ -146,6 +189,9 @@ def main():
                         '<style>%s%s</style></head><body>%s</body></html>' % (name, BASE, css, body)))
         items.append('<item id="%s" href="%s.xhtml" media-type="application/xhtml+xml"/>' % (name, name))
         spine.append('<itemref idref="%s"/>' % name)
+    for name, w, h in (("small", 12, 16), ("tall", 20, 40), ("wide", 120, 60)):
+        entries.append((name + ".png", png(w, h)))
+        items.append('<item id="%s.png" href="%s.png" media-type="image/png"/>' % (name, name))
     entries.append(("c.opf",
                     '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="u"><metadata '
                     'xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="u">css21</dc:identifier><dc:title>CSS 2.1</dc:title>'
@@ -154,7 +200,7 @@ def main():
     with zipfile.ZipFile(sys.argv[1], "w") as z:
         z.writestr(zipfile.ZipInfo("mimetype", (1980, 1, 1, 0, 0, 0)), "application/epub+zip")
         for name, text in entries:
-            z.writestr(zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0)), text.encode())
+            z.writestr(zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0)), text if isinstance(text, bytes) else text.encode())
 
 
 main()

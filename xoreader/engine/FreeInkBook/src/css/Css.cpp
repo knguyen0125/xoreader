@@ -343,9 +343,11 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
     else if (valueIs("pre-wrap") || valueIs("break-spaces")) decl->whiteSpace = 3;
     else if (valueIs("pre-line")) decl->whiteSpace = 4;
   } else if (propIs("float")) {
-    // XOReader: only float: left is used (drop caps).
     if (valueIs("left")) decl->floatLeft = 1;
-    else if (valueIs("none") || valueIs("right")) decl->floatLeft = 0;
+    else if (valueIs("right")) decl->floatLeft = 2;
+    else if (valueIs("none")) decl->floatLeft = 0;
+  } else if (propIs("clear")) {
+    decl->clear = valueIs("left") ? 1 : valueIs("right") ? 2 : valueIs("both") ? 3 : 0;
   } else if (propIs("letter-spacing")) {
     // XOReader: extra space after each character, in % of em.
     if (valueIs("normal")) decl->letterSpacingPct = 0;
@@ -524,6 +526,13 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
     if (valueIs("super")) decl->vertAlign = 1;
     else if (valueIs("sub")) decl->vertAlign = 2;
     else if (valueIs("baseline")) decl->vertAlign = 0;
+    else if (valueIs("middle")) decl->vertAlign = 3;
+    else if (valueIs("top") || valueIs("text-top")) decl->vertAlign = 4;
+    else if (valueIs("bottom") || valueIs("text-bottom")) decl->vertAlign = 5;
+    else if (lengthToPct(value, valueLen, &pct)) {
+      decl->vertAlign = 0;
+      decl->vertShift = clampPct(pct, -500, 500);
+    }
   } else if (propIs("position")) {
     decl->positionAbsolute = (valueIs("absolute") || valueIs("fixed")) ? 1 : 0;
   } else if (propIs("left") || propIs("top") || propIs("right")) {
@@ -532,6 +541,16 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
   } else if (propIs("width")) {
     if (valueLen > 1 && value[valueLen - 1] == '%' && lengthToPct(value, valueLen, &pct) && pct > 0) {
       decl->widthPct = static_cast<int8_t>(pct > 100 ? 100 : pct);
+      decl->widthEm = -1;
+    } else if (valueIs("auto")) {
+      decl->widthPct = -1;
+      decl->widthEm = -1;
+    } else if (lengthToPct(value, valueLen, &pct) && pct > 0) {
+      decl->widthEm = clampPct(pct, 1, 10000);
+    }
+  } else if (propIs("height")) {
+    if (valueLen > 1 && value[valueLen - 1] != '%' && lengthToPct(value, valueLen, &pct) && pct > 0) {
+      decl->heightEm = clampPct(pct, 1, 10000);
     }
   }
 }
@@ -925,6 +944,10 @@ void CssDecl::applyOver(const CssDecl& over) {
   }
   if (over.weightBold >= 0) weightBold = over.weightBold;
   if (over.whiteSpace >= 0) whiteSpace = over.whiteSpace;
+  if (over.clear >= 0) clear = over.clear;
+  if (over.widthEm >= 0) widthEm = over.widthEm;
+  if (over.heightEm >= 0) heightEm = over.heightEm;
+  if (over.vertAlign >= 0) vertShift = over.vertShift;
   if (over.lineThrough >= 0) lineThrough = over.lineThrough;
   if (over.listInside >= 0) listInside = over.listInside;
   if (over.contentSet >= 0) {
