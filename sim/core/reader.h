@@ -86,6 +86,8 @@ struct ChapterInfo {
   bool partial = false;
   bool buildChecked = false;  // the cache files were looked at
   bool secondFile = false;    // the best pages are in the cache file with the "b" name
+  bool imagesReady = false;   // every image of its pages is decoded, or it has none (prepareChapter)
+  uint32_t totalPages = 0;    // partial: an estimate of the pages of the whole chapter; else = pages
 };
 
 // What the last layoutChapter/buildChapter call did (all 0: from the cache).
@@ -298,6 +300,38 @@ class Reader {
   // chapter (if that is more than before) and returns. It also returns when
   // the chapter is complete. `stop` may be empty (never stop).
   const ChapterInfo& buildChapter(size_t index, uint32_t untilPages, const std::function<bool()>& stop);
+  // Looks for the chapter's cache file, without a layout: `pages` and
+  // `partial` are then as in the file (0 pages, not laidOut: there is none).
+  const ChapterInfo& findChapter(size_t index);
+#if XO_ENGINE
+  // As buildChapter: stops `morePages` pages after the page with the element
+  // `id` (the whole chapter when it has no such element).
+  const ChapterInfo& buildToAnchor(size_t index, const char* id, uint32_t morePages);
+  // A layout that the host can give up at any moment (a button press, a time
+  // limit): the function is asked between pages and while files are unzipped,
+  // scanned and decoded. Then interrupted() is true, and the chapter keeps
+  // the pages it had or the new ones, whichever are more. Empty: never.
+  void setInterrupt(std::function<bool()> ask) { interrupt_ = std::move(ask); }
+  bool interrupted() const { return interrupted_; }
+  // The pages of the layout that runs now (for the interrupt function).
+  uint32_t buildingPages() const { return buildingPages_; }
+
+  // --- Preparation: chapters laid out before the reader needs them. -------
+  // beginPrepare(), then prepareChapter() for each chapter, then
+  // endPrepare(). The book data and the font tables stay in memory from the
+  // first chapter to endPrepare(): draw no page in between. prepareChapter()
+  // lays the whole chapter out and decodes the images of its pages; it needs
+  // setLayoutScratch() around it, as layoutChapter() does. Stopped: call it
+  // again later, it goes on with what is missing.
+  enum class Prepared : uint8_t { Done, Stopped, Failed };
+  void beginPrepare() { preparing_ = true; }
+  Prepared prepareChapter(size_t index, const std::function<bool()>& stop);
+  void endPrepare();
+  bool prepared(size_t index) const {
+    const ChapterInfo& c = chapters_[index];
+    return c.laidOut && !c.partial && c.imagesReady;
+  }
+#endif
   // True when layoutChapter(index) needs no layout: done, or a cache file exists.
   bool chapterReady(size_t index) {
     const ChapterInfo& c = chapters_[index];
@@ -352,13 +386,47 @@ class Reader {
     uint32_t at = 0, length = 0;
   };
   ReadAhead ahead_;
+  // The interrupt: asked at most until it says yes, then every read of the
+  // book and its unzipped files fails while guardReads_ is on. So each scan,
+  // unzip and decode ends soon, and its result is thrown away.
+  std::function<bool()> interrupt_;
+  bool interrupted_ = false;
+  uint32_t buildingPages_ = 0;
+  bool guardReads_ = false;
+  bool preparing_ = false;
+  bool leanFonts_ = false;     // the font tables for a layout are loaded
+  uint32_t wantAnchor_ = 0;    // buildToAnchor: the id's hash
+  uint32_t wantMorePages_ = 0;
+  bool pollInterrupt() {
+    if (!interrupted_ && interrupt_ && interrupt_()) interrupted_ = true;
+    return interrupted_;
+  }
+  struct GuardedSource : public freeink::book::BookSource {
+    Reader* reader = nullptr;
+    freeink::book::BookSource* source = nullptr;
+    int32_t readAt(uint64_t offset, void* dst, uint32_t len) override {
+      return reader->guardReads_ && reader->pollInterrupt() ? -1 : source->readAt(offset, dst, len);
+    }
+    uint64_t size() const override { return source->size(); }
+  };
+  GuardedSource guarded_;
+  Prepared prepareImages(size_t index);
+  // ready.bin in the cache folder: a bit for each prepared chapter, so that
+  // the next start does not look for images on every page again.
+  std::vector<uint8_t> readyBits_;
+  bool readyChanged_ = false;
+  void loadReadyFile();
+  void saveReadyFile();
+  bool readyBit(size_t i) const { return i / 8 < readyBits_.size() && (readyBits_[i / 8] >> (i % 8) & 1) != 0; }
   class CacheFileSource : public freeink::book::BookSource {
    public:
     freeink::book::CacheStorage* store = nullptr;
     ReadAhead* ahead = nullptr;
+    Reader* reader = nullptr;
     std::string name;
     uint64_t bytes = 0;
     int32_t readAt(uint64_t offset, void* dst, uint32_t len) override {
+      if (reader->guardReads_ && reader->pollInterrupt()) return -1;
       const uint32_t at = static_cast<uint32_t>(offset);
       if (ahead == nullptr || !ahead->data || len >= ReadAhead::kSize) return store->readAt(name.c_str(), at, dst, len);
       if (ahead->owner != this || at < ahead->at || at + len > ahead->at + ahead->length) {

@@ -14,6 +14,7 @@
 //     --indent E       XOReader: book | size in em; add "!" to force
 //     --para-space E   XOReader: book | size in em; add "!" to force
 //     --line-height N  XOReader: book (default: the book's CSS) | a number; overrides the book
+//     --interrupt N    XOReader: prepare each chapter in pieces first (N: random seed); the pages must not change
 //     --cpfont DIR     XOReader: .cpfont family (default out/fonts/ND_Bitter_M_SC)
 //     --fonts DIR      baseline: TTF folder (default assets/fonts/Bitter)
 //   Pages are rendered in the X4's 4 gray levels (aa4).
@@ -76,6 +77,12 @@ int main(int argc, char** argv) {
   // stylesheet only during a layout). Sizes for 8-byte pointers: lent 64 KB,
   // work 28 KB (X4: 48 KB and 24 KB).
   bool crosspoint = false;
+  // --interrupt SEED: each chapter is first prepared in pieces, as the
+  // firmware does while the reader reads: a "press" stops the work after a
+  // random number of questions, again and again, until it is done. The pages
+  // must be the same as without it.
+  [[maybe_unused]] unsigned interruptSeed = 0;
+  [[maybe_unused]] uint32_t interrupts = 0;
   int x4LimitKb = 0;
   uint32_t planePages = 0;
   uint64_t planeDiff = 0;
@@ -98,6 +105,7 @@ int main(int argc, char** argv) {
     else if (arg == "--x4-limit" && a + 1 < argc) x4LimitKb = atoi(argv[++a]);
     else if (arg == "--work" && a + 1 < argc) workKb = atoi(argv[++a]);
     else if (arg == "--crosspoint") crosspoint = true;
+    else if (arg == "--interrupt" && a + 1 < argc) interruptSeed = static_cast<unsigned>(atoi(argv[++a]));
     else if (arg == "--keep-glyphs" && a + 1 < argc) options.keptGlyphStore = static_cast<size_t>(atoi(argv[++a])) * 1024;
     else if (arg == "--left") options.justify = false;
     else if (arg == "--fonts" && a + 1 < argc) options.fontDir = argv[++a];
@@ -165,6 +173,29 @@ int main(int argc, char** argv) {
       reader.buildChapter(c, 2, [] { return true; });
       reader.buildChapter(c, 0, [&asks] { return ++asks > 2; });
     }
+#if XO_ENGINE
+    if (interruptSeed != 0) {
+      if (c == 0) srand(interruptSeed);
+      if (rand() % 3 == 0) reader.buildChapter(c, 3, [] { return true; });
+      uint32_t most = 4;
+      reader.beginPrepare();
+      for (int tries = 0; tries < 200; ++tries) {
+        uint32_t left = 1 + static_cast<uint32_t>(rand()) % most;
+        const auto r = reader.prepareChapter(c, [&left] { return --left == 0; });
+        if (r != xo::Reader::Prepared::Stopped) break;
+        ++interrupts;
+        most += most / 2;
+        if (rand() % 2 == 0) {  // the reader draws a page
+          reader.endPrepare();
+          const xo::ChapterInfo& now = reader.findChapter(c);
+          if (now.laidOut && now.pages > 0 && reader.beginPage(c, now.pages - 1)) reader.endPage();
+          reader.beginPrepare();
+        }
+      }
+      reader.endPrepare();
+      if (!reader.prepared(c)) fprintf(stderr, "chapter %zu is not prepared\n", c);
+    }
+#endif
     // The href first: in the lean set-up the book data is released after a layout.
     const std::string href = reader.chapter(c).href;
     const xo::ChapterInfo& info = reader.layoutChapter(c);
@@ -275,6 +306,7 @@ int main(int argc, char** argv) {
   printf("%s: %zu chapters (%u ok, %u failed), %u pages, layout %.0f ms, %u PNG -> %s\n", baseName(bookPath).c_str(),
          reader.chapterCount(), okChapters, failedChapters, totalPages, totalMs, written, bookDir.c_str());
 #if XO_ENGINE
+  if (interruptSeed != 0) printf("  interrupts: %u\n", interrupts);
   if (crosspoint) {
     printf("  crosspoint: layout peak %zu B (lent), layout buffers %zu B, XML pool %zu B, XML heap %zu B, 1-bit frames: %llu pixels differ\n", layoutPeak,
            bufferPeak, xmlPoolPeak, xmlHeapPeak, static_cast<unsigned long long>(sharpDiff));

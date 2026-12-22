@@ -117,6 +117,7 @@ BookSource* Reader::redirectEntry(const ZipEntry& entry, void* user) {
   self->nextSource_ = static_cast<uint8_t>((self->nextSource_ + 1) % 8);
   s.store = self->store_;
   s.ahead = &self->ahead_;
+  s.reader = self;
   if (self->ahead_.owner == &s) self->ahead_.owner = nullptr;
   s.name = name;
   s.bytes = entry.uncompressedSize;
@@ -306,7 +307,13 @@ size_t Reader::countSheet() {
 
 bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& options, std::string* error) {
   options_ = options;
+#if XO_ENGINE
+  guarded_.reader = this;
+  guarded_.source = &source;
+  src_ = &guarded_;
+#else
   src_ = &source;
+#endif
   store_ = &cache;
 #if XO_ENGINE
   extracted_.clear();
@@ -372,6 +379,9 @@ bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& op
   }
   chapters_.resize(book_.spineCount());
   for (size_t s = 0; s < chapters_.size(); ++s) chapters_[s].href = book_.spineItem(s)->href;
+#if XO_ENGINE
+  loadReadyFile();
+#endif
   return true;
 }
 
@@ -421,7 +431,9 @@ void Reader::endLean() {
   releaseBook();
 #if XO_ENGINE
   ahead_ = ReadAhead{};
-  if (family_ != nullptr && family_->layoutCachesInUse()) saveLayoutFonts();
+  leanFonts_ = false;
+  // After an interrupt the reader waits for a page: do not write the file.
+  if (family_ != nullptr && family_->layoutCachesInUse() && !interrupted_) saveLayoutFonts();
   if (family_ != nullptr) family_->endLayout();
 #endif
 }
@@ -633,6 +645,139 @@ bool Reader::loadFonts(std::string* error) {
 #endif
 }
 
+const ChapterInfo& Reader::findChapter(size_t index) {
+  ChapterInfo& info = chapters_[index];
+  if (info.buildChecked) return info;
+  info.buildChecked = true;
+  // A cache file from an earlier run (complete, or a partial build) is
+  // reused, as on a device. Either of the two names may hold it.
+  if (options_.leanMemory) indexArena_.init(indexSmall_, sizeof(indexSmall_));
+  for (const bool second : {false, true}) {
+    const std::string name = cacheName(index, second);
+    PageCacheReader existing;
+    indexArena_.reset();
+    if (store_->exists(name.c_str()) &&
+        openCacheReader(existing, *store_, name.c_str(), generation_, indexArena_, lazyIndex()) == BookStatus::Ok &&
+        existing.pageCount() >= (info.laidOut ? info.pages : 0)) {
+      info.secondFile = second;
+      info.pages = existing.pageCount();
+      info.partial = existing.isPartial();
+      info.totalPages = info.pages;
+      if (info.partial && existing.buildBytesConsumed() > 0) {
+        const uint64_t all = static_cast<uint64_t>(info.pages) * existing.buildBytesTotal() / existing.buildBytesConsumed();
+        if (all > info.pages) info.totalPages = static_cast<uint32_t>(all);
+      }
+      info.laidOut = true;
+      if (!info.partial) break;
+    }
+  }
+#if XO_ENGINE
+  if (info.laidOut && !info.partial && readyBit(index)) info.imagesReady = true;
+#endif
+  return info;
+}
+
+#if XO_ENGINE
+const ChapterInfo& Reader::buildToAnchor(size_t index, const char* id, uint32_t morePages) {
+  wantAnchor_ = ZipCatalog::hashPath(id);
+  wantMorePages_ = morePages;
+  const ChapterInfo& info = buildChapter(index, UINT32_MAX, [] { return true; });
+  wantAnchor_ = 0;
+  return info;
+}
+
+Reader::Prepared Reader::prepareChapter(size_t index, const std::function<bool()>& stop) {
+  ChapterInfo& info = chapters_[index];
+  if (prepared(index)) return Prepared::Done;
+  interrupt_ = stop;
+  Prepared result = Prepared::Done;
+  buildChapter(index, UINT32_MAX, {});
+  if (interrupted_) {
+    result = Prepared::Stopped;
+  } else if (info.status != BookStatus::Ok) {
+    info.imagesReady = true;  // no second try
+    result = Prepared::Failed;
+  } else if (!info.imagesReady) {
+    result = prepareImages(index);
+  }
+  interrupt_ = nullptr;
+  if (result == Prepared::Done && !readyBit(index) && index / 8 < readyBits_.size()) {
+    readyBits_[index / 8] |= static_cast<uint8_t>(1u << (index % 8));
+    readyChanged_ = true;
+  }
+  return result;
+}
+
+namespace {
+constexpr const char* kReadyFile = "ready.bin";  // the generation hash, then the bits
+}
+
+void Reader::loadReadyFile() {
+  readyChanged_ = false;
+  readyBits_.assign((chapters_.size() + 7) / 8, 0);
+  uint32_t generation = 0;
+  if (store_->fileSize(kReadyFile) != static_cast<int64_t>(sizeof(generation) + readyBits_.size()) ||
+      store_->readAt(kReadyFile, 0, &generation, sizeof(generation)) != static_cast<int32_t>(sizeof(generation)) ||
+      generation != generation_) {
+    return;
+  }
+  const auto n = static_cast<uint32_t>(readyBits_.size());
+  if (store_->readAt(kReadyFile, sizeof(generation), readyBits_.data(), n) != static_cast<int32_t>(n)) {
+    readyBits_.assign(n, 0);
+  }
+}
+
+void Reader::saveReadyFile() {
+  if (!readyChanged_ || !store_->beginWrite(kReadyFile)) return;
+  const bool ok = store_->write(&generation_, sizeof(generation_)) &&
+                  store_->write(readyBits_.data(), static_cast<uint32_t>(readyBits_.size()));
+  if (!store_->endWrite() || !ok) store_->remove(kReadyFile);
+  readyChanged_ = false;
+}
+
+Reader::Prepared Reader::prepareImages(size_t index) {
+  ChapterInfo& info = chapters_[index];
+  Prepared result = Prepared::Done;
+  for (uint32_t p = 0; p < info.pages && result == Prepared::Done; ++p) {
+    if (pollInterrupt()) {
+      result = Prepared::Stopped;
+      break;
+    }
+    initRenderArena(true);  // a page's data can need the whole block
+    Page page{};
+    size_t mark = 0;
+    if (!openPage(index, p, &page, &mark)) continue;
+    for (uint16_t i = 0; i < page.imageCount; ++i) {
+      const PageImage& image = page.images[i];
+      if (image.href == nullptr || strncmp(image.href, "#xo:", 4) == 0 || imageLevelsReady(image)) continue;
+      std::string error;
+      if (!loadBook(&error)) {
+        result = Prepared::Failed;
+        break;
+      }
+      guardReads_ = true;
+      ensureImageLevels(image);
+      guardReads_ = false;
+      if (interrupted_) {
+        result = Prepared::Stopped;
+        break;
+      }
+    }
+  }
+  if (result != Prepared::Stopped) info.imagesReady = true;
+  initRenderArena(false);
+  if (options_.leanMemory && !preparing_) releaseBook();
+  return result;
+}
+
+void Reader::endPrepare() {
+  if (!preparing_) return;
+  preparing_ = false;
+  if (options_.leanMemory) endLean();
+  if (!interrupted_) saveReadyFile();  // else the next time: the reader waits for a page
+}
+#endif
+
 const ChapterInfo& Reader::layoutChapter(size_t index) { return buildChapter(index, UINT32_MAX, {}); }
 
 const ChapterInfo& Reader::buildChapter(size_t index, uint32_t untilPages, const std::function<bool()>& stop) {
@@ -644,28 +789,16 @@ const ChapterInfo& Reader::buildChapter(size_t index, uint32_t untilPages, const
     ~Release() {
       if (reader != nullptr) reader->endLean();
     }
+#if XO_ENGINE
+  } release{options_.leanMemory && !preparing_ ? this : nullptr};
+  interrupted_ = false;
+  buildingPages_ = 0;
+#else
   } release{options_.leanMemory ? this : nullptr};
+#endif
   if (info.laidOut && !info.partial) return info;
-
-  // First call: a cache file from an earlier run (complete, or a partial
-  // build) is reused, as on a device. Either of the two names may hold it.
   if (!info.buildChecked) {
-    info.buildChecked = true;
-    if (options_.leanMemory) indexArena_.init(indexSmall_, sizeof(indexSmall_));
-    for (const bool second : {false, true}) {
-      const std::string name = cacheName(index, second);
-      PageCacheReader existing;
-      indexArena_.reset();
-      if (store_->exists(name.c_str()) &&
-          openCacheReader(existing, *store_, name.c_str(), generation_, indexArena_, lazyIndex()) == BookStatus::Ok &&
-          existing.pageCount() >= (info.laidOut ? info.pages : 0)) {
-        info.secondFile = second;
-        info.pages = existing.pageCount();
-        info.partial = existing.isPartial();
-        info.laidOut = true;
-        if (!info.partial) break;
-      }
-    }
+    findChapter(index);
     if (info.laidOut && (!info.partial || info.pages >= untilPages)) return info;
   }
   if (info.laidOut && info.partial && info.pages >= untilPages && stop && stop()) return info;
@@ -678,10 +811,13 @@ const ChapterInfo& Reader::buildChapter(size_t index, uint32_t untilPages, const
     return info;
   }
 #if XO_ENGINE
-  if (options_.leanMemory) {
+  if (pollInterrupt()) return info;
+  if (options_.leanMemory && !leanFonts_) {
     savePageGlyphs();
     loadLayoutFonts();
+    leanFonts_ = true;
     ahead_.data.reset(new (std::nothrow) uint8_t[ReadAhead::kSize]);  // without it: direct reads
+    if (pollInterrupt()) return info;
   }
 #endif
   stats_.loadMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tl).count();
@@ -694,7 +830,11 @@ const ChapterInfo& Reader::buildChapter(size_t index, uint32_t untilPages, const
   }
 #if XO_ENGINE
   const auto tx = std::chrono::steady_clock::now();
+  guardReads_ = true;
   extractChapterFiles(info, *entry);
+  guardReads_ = false;
+  if (interrupted_) return info;
+  const bool hasImages = (params_.chapterFlags & freeink::book::ChapterScan::kImages) != 0;
   stats_.extractMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tx).count();
 #endif
   // Build into the name that does not hold the current pages, so they stay
@@ -746,6 +886,7 @@ const ChapterInfo& Reader::buildChapter(size_t index, uint32_t untilPages, const
   const size_t beforeBuffers = renderArena_.mark();
   MemBlock ownBuffers;
   Arena ownArena;
+  guardReads_ = true;  // the search for images reads the whole chapter
   BookStatus status = session.begin(*src_, &book_.zip(), *src_, *entry, info.href, params_, layoutArena_, writer,
                                     nullptr, nullptr,
                                     layoutScratch_ != nullptr && !options_.leanMemory ? &renderArena_ : nullptr);
@@ -757,6 +898,8 @@ const ChapterInfo& Reader::buildChapter(size_t index, uint32_t untilPages, const
     status = session.begin(*src_, &book_.zip(), *src_, *entry, info.href, params_, layoutArena_, writer, nullptr,
                            nullptr, &ownArena);
   }
+  guardReads_ = false;
+  if (interrupted_ && status == BookStatus::Ok) status = BookStatus::IoError;
 #else
   BookStatus status = session.begin(*src_, &book_.zip(), *src_, *entry, info.href, params_, layoutArena_, writer);
 #endif
@@ -767,6 +910,18 @@ const ChapterInfo& Reader::buildChapter(size_t index, uint32_t untilPages, const
       stopped = true;
       break;
     }
+#if XO_ENGINE
+    buildingPages_ = session.pagesEmitted();
+    uint32_t at = 0;
+    if (wantAnchor_ != 0 && status == BookStatus::Ok && writer.charForAnchor(wantAnchor_, &at)) {
+      wantAnchor_ = 0;
+      untilPages = session.pagesEmitted() + wantMorePages_;
+    }
+    if (status == BookStatus::Ok && !session.done() && pollInterrupt()) {
+      stopped = true;
+      break;
+    }
+#endif
   }
   const uint32_t built = session.pagesEmitted();
   const uint32_t before = info.laidOut ? info.pages : 0;
@@ -774,11 +929,21 @@ const ChapterInfo& Reader::buildChapter(size_t index, uint32_t untilPages, const
   if (status == BookStatus::Ok && session.done()) {
     writer.setTotalChars(session.totalChars());
     saved = writer.finish();
-    if (saved) info.partial = false;
+    if (saved) {
+      info.partial = false;
+      info.totalPages = built;
+#if XO_ENGINE
+      if (!hasImages) info.imagesReady = true;
+#endif
+    }
   } else if (status == BookStatus::Ok && stopped && built > before) {
     writer.setTotalChars(0);
     saved = writer.suspend(static_cast<uint32_t>(session.bytesConsumed()), static_cast<uint32_t>(session.bytesTotal()));
-    if (saved) info.partial = true;
+    if (saved) {
+      info.partial = true;
+      const uint64_t all = session.bytesConsumed() > 0 ? built * session.bytesTotal() / session.bytesConsumed() : built;
+      info.totalPages = all > built ? static_cast<uint32_t>(all) : built;
+    }
   } else {
     store_->endWrite();  // not better than the pages we have: drop it
     store_->remove(target.c_str());
@@ -800,6 +965,10 @@ const ChapterInfo& Reader::buildChapter(size_t index, uint32_t untilPages, const
     if (info.laidOut && info.secondFile != second) store_->remove(cacheName(index, info.secondFile).c_str());
     info.secondFile = second;
     info.pages = built;
+#if XO_ENGINE
+  } else if (interrupted_) {
+    return info;  // as it was
+#endif
   } else if (!info.laidOut || status != BookStatus::Ok) {
     if (status == BookStatus::Ok) status = BookStatus::IoError;
     info.status = status;

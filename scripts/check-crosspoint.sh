@@ -7,12 +7,14 @@
 #
 # XO_LENT=48000 uses the X4 lent block size (layout needs more on a 64-bit
 # host than on the X4; unzip and image decode need the same).
+# XO_INTERRUPT=N: the CrossPoint set-up prepares each chapter in pieces, with
+# random stops (xo-render --interrupt N).
 set -e
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 PAGES=12
 [ "$1" = "--pages" ] && { PAGES="$2"; shift 2; }
 BIN="$ROOT/build/xo/bin/xo-render"
-OUT="$ROOT/out/crosspoint-check"
+OUT="$ROOT/out/crosspoint-check${XO_INTERRUPT:+-interrupt}"
 mkdir -p "$OUT"
 one() {
   book="$1"
@@ -20,7 +22,7 @@ one() {
   rm -rf "$OUT/$id"
   mkdir -p "$OUT/$id"
   "$BIN" --work 64 --pages "$PAGES" --out "$OUT/$id/n" --cache "$OUT/$id/nc" "$book" >"$OUT/$id/n.txt" 2>&1 &
-  "$BIN" --crosspoint --pages "$PAGES" --out "$OUT/$id/c" --cache "$OUT/$id/cc" "$book" >"$OUT/$id/c.txt" 2>&1 &
+  "$BIN" --crosspoint ${XO_INTERRUPT:+--interrupt "$XO_INTERRUPT"} --pages "$PAGES" --out "$OUT/$id/c" --cache "$OUT/$id/cc" "$book" >"$OUT/$id/c.txt" 2>&1 &
   wait
   total=0; differ=0; list=""
   for f in "$OUT/$id"/n/*/*.png; do

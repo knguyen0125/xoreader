@@ -37,13 +37,14 @@ echo "   xo and baseline variants built"
 echo "== memory checker (CrossPoint set-up)"
 if BUILD_NAME=asan XO_EXTRA_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=address" scripts/build.sh >"$ROOT/out/asan-build.txt" 2>&1; then
   if build/asan/bin/xo-render --crosspoint --pages 3 --out out/asan --cache "out/asan/cache-$$" "$FEATURE" >out/asan.txt 2>&1 \
+    && build/asan/bin/xo-render --crosspoint --interrupt 7 --pages 3 --out out/asan --cache "out/asan/cache2-$$" "$FEATURE" >>out/asan.txt 2>&1 \
     && ! grep -q "ERROR: AddressSanitizer\|runtime error" out/asan.txt; then
     echo "   clean"
   else
     grep -m4 "ERROR: AddressSanitizer\|runtime error" out/asan.txt | sed 's/^/   /'
     fail=1
   fi
-  rm -rf "out/asan/cache-$$"
+  rm -rf "out/asan/cache-$$" "out/asan/cache2-$$"
 else
   echo "   the build failed: out/asan-build.txt"
   fail=1
@@ -140,6 +141,15 @@ if grep -v '^PASS' "$OUT/crosspoint.txt"; then
   fail=1
 else
   echo "   $(wc -l <"$OUT/crosspoint.txt" | tr -d ' ') books: every page the same as in the normal set-up"
+fi
+
+# Chapters prepared in the background, with a stop at any moment.
+echo "== preparation with random stops"
+echo "$crossbooks$FEATURE" | tr '\n' '\0' | XO_INTERRUPT=5 xargs -0 scripts/check-crosspoint.sh --pages 2 >"$OUT/interrupt.txt"
+if grep -v '^PASS' "$OUT/interrupt.txt"; then
+  fail=1
+else
+  echo "   $(wc -l <"$OUT/interrupt.txt" | tr -d ' ') books: every page the same"
 fi
 
 # Endnotes, page words and definition panels (xo-panel). "text" pages are
