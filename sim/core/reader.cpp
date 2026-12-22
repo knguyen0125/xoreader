@@ -430,13 +430,19 @@ void Reader::savePageGlyphs() {
 void Reader::endLean() {
   releaseBook();
 #if XO_ENGINE
+  endLayoutFonts();
+#endif
+}
+
+#if XO_ENGINE
+void Reader::endLayoutFonts() {
   ahead_ = ReadAhead{};
   leanFonts_ = false;
   // After an interrupt the reader waits for a page: do not write the file.
   if (family_ != nullptr && family_->layoutCachesInUse() && !interrupted_) saveLayoutFonts();
   if (family_ != nullptr) family_->endLayout();
-#endif
 }
+#endif
 
 void Reader::releaseBook() {
   if (!bookLoaded_) return;
@@ -695,7 +701,14 @@ Reader::Prepared Reader::prepareChapter(size_t index, const std::function<bool()
   if (interrupted_) {
     result = Prepared::Stopped;
   } else if (info.status != BookStatus::Ok) {
-    info.imagesReady = true;  // no second try
+    // No second try here. Without pages (memory was low, for example) the
+    // reader tries again when it opens the chapter.
+    if (info.pages == 0) {
+      info.laidOut = false;
+      info.status = BookStatus::Ok;
+    } else {
+      info.imagesReady = true;
+    }
     result = Prepared::Failed;
   } else if (!info.imagesReady) {
     result = prepareImages(index);
@@ -755,6 +768,9 @@ Reader::Prepared Reader::prepareImages(size_t index) {
         result = Prepared::Failed;
         break;
       }
+      // The decoder needs the memory of the layout's font tables (about
+      // 30 KB); the next chapter loads them again from fonts.bin.
+      if (leanFonts_) endLayoutFonts();
       guardReads_ = true;
       ensureImageLevels(image);
       guardReads_ = false;

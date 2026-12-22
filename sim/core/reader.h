@@ -329,7 +329,7 @@ class Reader {
   void endPrepare();
   bool prepared(size_t index) const {
     const ChapterInfo& c = chapters_[index];
-    return c.laidOut && !c.partial && c.imagesReady;
+    return c.laidOut && c.imagesReady && (!c.partial || c.status != BookStatus::Ok);  // a failed one: no second try
   }
 #endif
   // True when layoutChapter(index) needs no layout: done, or a cache file exists.
@@ -468,6 +468,7 @@ class Reader {
   // the cache folder (lean set-up).
   void loadLayoutFonts();
   void saveLayoutFonts();
+  void endLayoutFonts();  // saves them, then frees the font tables of a layout
   static freeink::book::BookSource* redirectEntry(const freeink::book::ZipEntry& entry, void* user);
 #endif
   bool openPage(size_t chapterIndex, uint32_t pageIndex, Page* page, size_t* mark);
