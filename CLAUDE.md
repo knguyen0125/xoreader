@@ -168,7 +168,7 @@ New after the night of 2026-12-22:
 - **Test Up and Down in the word selection by hand.** The serial test keys have only Next and Previous.
 - **The menu shows "Create Clipping", which does nothing with the engine yet.**
 - **Drop caps with a large line spacing** end below the top of the first line: the largest font file is 27 pt. Idea: one more size with capitals only.
-- **A font family of CrossPoint's Manage Fonts is tested on the Mac only** (`ND_Bitter_M`, 6 sizes, no small caps).
+- **The families of CrossPoint's Manage Fonts are tested on the Mac only** (Literata, Alegreya, NotoSansSC: 6 sizes from 8 to 18 pt, no small caps).
 - **`xoreader-fonts` on GitHub:** a release with the built fonts and a manifest, for Manage Fonts. Human wants it at the end of this work, after a separate approval.
 - **Side indents of quotes and lists** (2 em and 1.5 em): Human thinks that they are a little too large on the X4, and put this aside for now.
 - **Font file format:** records and images of common letters next to each other would cut the remaining reads of cold pages.
