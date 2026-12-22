@@ -2,25 +2,25 @@
 
 XOReader is a custom firmware for Xteink-class e-readers. It focuses on typography and on the pleasure of reading.
 
-Status: proof of concept in the simulator. The FreeInk-only baseline is in [baseline/README.md](baseline/README.md). The POC (extended FreeInkBook, settings as CSS, `.cpfont` fonts with real small caps) is in [poc/README.md](poc/README.md): 22 of 22 Standard Ebooks checks pass, against 8 for the baseline.
+Status: it runs on the Xteink X4, inside a clone of CrossPoint (this repository). This folder holds XOReader's own part: the book engine, the reader core, the host tools and the tests. It uses no CrossPoint code. `../CLAUDE.md` has the present state, the measurements and the pitfalls.
 
 ## Simulator
 
-The simulator runs the FreeInk SDK's book engine (FreeInkBook) and font code (FreeInkFont) on a computer, with Xteink X4 settings.
+The simulator runs XOReader's book engine (from FreeInkBook) and the FreeInk SDK's font code (FreeInkFont) on a computer, with Xteink X4 settings.
 
 | Tool | Use |
 |---|---|
-| `build/<variant>/bin/xo-render` | Lays out an EPUB and writes the pages as PNG files, with a JSON report |
-| `build/<variant>/bin/xo-sim` | A 480 × 800 SDL2 window: arrow keys turn pages and chapters, `M` changes the render mode, `S` saves the page |
-| `build/<variant>/bin/se-probe` | Checks how the engine applies Standard Ebooks CSS |
+| `build/xo/bin/xo-render` | Lays out an EPUB and writes the pages as PNG files, with a JSON report |
+| `build/xo/bin/xo-sim` | A 480 × 800 SDL2 window: arrow keys turn pages and chapters, `M` changes the render mode, `S` saves the page |
+| `build/xo/bin/se-probe` | Checks how the engine applies Standard Ebooks CSS |
 
 ```sh
 git submodule update --init
-scripts/build.sh                 # XOReader engine; VARIANT=baseline for the SDK engine. Needs C++17; xo-sim needs SDL2
+scripts/build.sh                 # needs C++17; xo-sim needs SDL2
 scripts/build-cpfonts.sh         # .cpfont fonts for the XOReader build (needs the crosspoint-reader font pipeline)
 scripts/run-sim.sh --size 14 book.epub   # body size in pt (default 14); hyphenation off (--hyphenate); black and white (--aa: 4 gray levels)
 tests/se-features/build.sh               # SE feature test book: lint, build, render (needs the se toolkit)
-scripts/render-corpus.sh         # baseline over a folder of EPUBs
+scripts/render-corpus.sh         # a report over a folder of EPUBs
 ```
 
 ## Aims
@@ -72,7 +72,7 @@ XOReader is built on the FreeInk SDK. The book engine is XOReader's own: either 
 
 These questions are not decided. Each one probably needs its own ADR.
 
-1. **Where the FreeInkBook changes live.** [ADR 0003](decisions/0003-extend-freeinkbook.md) extends FreeInkBook. The changes can go upstream as pull requests, into a fork of the FreeInk SDK, or into a copy inside XOReader. Decide before the first code change.
+1. **Where the FreeInkBook changes live.** [ADR 0003](decisions/0003-extend-freeinkbook.md) extends FreeInkBook. The changes can go upstream as pull requests, into a fork of the FreeInk SDK, or into a copy inside XOReader. Now: a copy inside XOReader (`engine/FreeInkBook`).
 2. **Upstream or own code?** XOReader's platform work (drivers, board support, FreeInkUI fixes) belongs upstream in the FreeInk SDK. Decide whether book-engine changes also go upstream to FreeInkBook, or stay in XOReader.
 3. **"Offload elsewhere" needs a boundary.** Fonts built on a computer are safe. A layout cache built on a computer is not: it breaks after every firmware update or settings change, and the cache folder name depends on a 32-bit hash of the SD path. Device-side preparation while charging gives the same speed without that risk.
 4. **Measurable targets.** "Fast" needs numbers: page turn time, first-page time of a new chapter, chapter build time on the X4. None are set.
