@@ -35,7 +35,11 @@ NetworkModeSelectionActivity::NetworkModeSelectionActivity(GfxRenderer& renderer
     : UiListActivity("NetworkModeSelection", renderer, mappedInput) {
   // Home shows OPDS in its Plugins slot while plugins are off and a server
   // exists, so the row is listed here only in the other cases.
+#if XO_ENGINE
+  constexpr bool opdsOnHome = false;  // XOReader: OPDS is always in this list
+#else
   const bool opdsOnHome = !SETTINGS.pluginsEnabled && OPDS_STORE.hasServers();
+#endif
   // Static for the screen's lifetime, so built once here rather than every
   // buildScreen() call.
   for (const ModeRow& row : MODE_ROWS) {

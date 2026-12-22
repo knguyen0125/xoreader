@@ -16,6 +16,9 @@ namespace fui = freeink::ui;
 
 void MappedInputManager::update(const bool deferHomeButtonAction) const {
   remoteInput.reset();
+#if XO_ENGINE && defined(CROSSPOINT_SERIAL_TEST_HOOKS)
+  remoteHold_ = false;
+#endif
   gpio.update();
   const bool powerHeld = gpio.isPressed(HalGPIO::BTN_POWER);
   const bool powerReleased = gpio.wasReleased(HalGPIO::BTN_POWER);
@@ -489,6 +492,9 @@ bool MappedInputManager::wasReleased(const Button button) const {
 }
 
 bool MappedInputManager::wasLongPressed(const Button button, const unsigned long thresholdMs) const {
+#if XO_ENGINE && defined(CROSSPOINT_SERIAL_TEST_HOOKS)
+  if (remoteHold_ && button == Button::Confirm) return true;
+#endif
   if (!isPressed(button)) return false;
   const uint16_t bit = 1u << static_cast<uint8_t>(button);
   if ((longPressFiredButtons & bit) != 0 || getHeldTime() < thresholdMs) return false;

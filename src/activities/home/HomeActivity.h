@@ -24,7 +24,11 @@ class HomeActivity final : public Activity {
   // NetworkModeSelectionActivity lists OPDS in exactly the other cases.
   HomeMenuItem slotItem() const {
     if (hasPlugins) return HomeMenuItem::PLUGINS;
+#if XO_ENGINE
+    return HomeMenuItem::NONE;  // XOReader: OPDS is always in File Transfer
+#else
     return hasOpdsServers ? HomeMenuItem::OPDS_BROWSER : HomeMenuItem::NONE;
+#endif
   }
   bool hasContinueReading = false;
   int continueReadingProgress = -1;
@@ -59,8 +63,6 @@ class HomeActivity final : public Activity {
     if (item == HomeMenuItem::FILE_TRANSFER || item == HomeMenuItem::OPDS_BROWSER) return i;
     ++i;
     if (item == HomeMenuItem::SETTINGS_MENU) return i;
-    ++i;
-    if (item == HomeMenuItem::PREPARE_BOOKS) return i;
     return 0;
   }
 
@@ -72,9 +74,6 @@ class HomeActivity final : public Activity {
     if (slot != HomeMenuItem::NONE && idx == i++) return slot;
     if (idx == i++) return HomeMenuItem::FILE_TRANSFER;
     if (idx == i++) return HomeMenuItem::SETTINGS_MENU;
-#if XO_ENGINE
-    if (idx == i) return HomeMenuItem::PREPARE_BOOKS;
-#endif
     return HomeMenuItem::NONE;
   }
   void onRecentBookSelected(const std::string& path);

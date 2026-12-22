@@ -24,6 +24,7 @@ enum class SettingAction {
   Network,
   Bluetooth,
   ClearCache,
+  PrepareBooks,  // XOReader
   RefreshLibrary,
   CheckForUpdates,
   SdFirmwareUpdate,

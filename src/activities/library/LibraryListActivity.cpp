@@ -2,6 +2,7 @@
 
 #include <BoardConfig.h>
 #include <FreeInkUIIcon.h>
+#include <FsHelpers.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <I18n.h>
@@ -17,6 +18,9 @@
 #include "CrossPointSettings.h"
 #include "MappedInputManager.h"
 #include "RecentBooksStore.h"
+#if XO_ENGINE
+#include "activities/reader/XoPrepareActivity.h"
+#endif
 #include "activities/util/ConfirmationActivity.h"
 #include "activities/util/KeyboardEntryActivity.h"
 #include "components/UIScale.h"
@@ -297,10 +301,30 @@ void LibraryListActivity::showRecentBookOptions(const int entry) {
 
   const char* STORE_OPTIONS[] = {tr(STR_OPEN), tr(STR_REMOVE_FROM_RECENTS), tr(STR_DELETE), tr(STR_LIBRARY_REBUILD)};
   const char* INDEX_OPTIONS[] = {tr(STR_OPEN), tr(STR_DELETE), tr(STR_LIBRARY_REBUILD)};
+#if XO_ENGINE
+  // XOReader: "Prepare Book" is the second row for an EPUB book.
+  const bool canPrepare = FsHelpers::hasEpubExtension(path);
+  std::vector<const char*> options(isStoreRow ? STORE_OPTIONS : INDEX_OPTIONS,
+                                   isStoreRow ? STORE_OPTIONS + 4 : INDEX_OPTIONS + 3);
+  if (canPrepare) options.insert(options.begin() + 1, tr(STR_PREPARE_BOOK));
+#endif
   app.clearTapFlash();
+#if XO_ENGINE
+  optionPopup.show(tr(STR_LIBRARY), title.c_str(), options.data(), static_cast<int>(options.size()), 0,
+                   [this, path, title, isStoreRow, canPrepare](int choice) {
+                     swallowHeldReleases();
+                     if (canPrepare && choice == 1) {
+                       auto prepare = XoPrepareActivity::forBook(renderer, mappedInput, path);
+                       if (prepare)
+                         startActivityForResult(std::move(prepare), [this](const ActivityResult&) { requestUpdate(); });
+                       return;
+                     }
+                     if (canPrepare && choice > 1) --choice;
+#else
   optionPopup.show(tr(STR_LIBRARY), title.c_str(), isStoreRow ? STORE_OPTIONS : INDEX_OPTIONS, isStoreRow ? 4 : 3, 0,
                    [this, path, title, isStoreRow](const int choice) {
                      swallowHeldReleases();
+#endif
                      switch (choice) {
                        case 0:
                          openBookByPath(path);

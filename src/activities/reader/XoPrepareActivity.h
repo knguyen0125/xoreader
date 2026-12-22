@@ -1,6 +1,6 @@
 #pragma once
 
-// XOReader: lays out all chapters of a book (or of the recent books) before
+// XOReader: lays out all chapters of a book (or of recent books) before
 // the reader needs them, with a progress screen. Every chapter then opens as
 // a page turn. Built only in env:xoreader.
 
@@ -23,8 +23,12 @@ class XoPrepareActivity final : public Activity {
  public:
   // The book that is open in the reader below.
   XoPrepareActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::shared_ptr<Epub> book);
-  // The recent books, the newest first; leaves to the home screen.
+  // The kBooksAtOnce newest recent books that are not ready; the next time, the next ones.
   static std::unique_ptr<XoPrepareActivity> forRecentBooks(GfxRenderer& renderer, MappedInputManager& mappedInput);
+  // One book that is not open. The caller stays below this screen.
+  static std::unique_ptr<XoPrepareActivity> forBook(GfxRenderer& renderer, MappedInputManager& mappedInput,
+                                                    const std::string& path);
+  static constexpr size_t kBooksAtOnce = 5;
 
   void onEnter() override;
   void onExit() override;
@@ -34,7 +38,8 @@ class XoPrepareActivity final : public Activity {
   bool acceptsRemoteInput() const override { return true; }
 
  private:
-  XoPrepareActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::vector<std::string> paths);
+  XoPrepareActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::vector<std::string> paths,
+                    bool recent);
   bool openNextBook();
   void closeBook();
   void step();
@@ -45,12 +50,15 @@ class XoPrepareActivity final : public Activity {
   static constexpr size_t kLargeChapter = 128 * 1024;
 
   const bool overReader_;
+  const bool recent_;               // several books, not one that the user selected
   std::vector<std::string> paths_;  // empty over the reader
   std::shared_ptr<Epub> epub_;
   XoReaderBook* book_ = nullptr;
   size_t bookIndex_ = 0;  // of the open book
   size_t opened_ = 0;     // books opened or tried
   size_t failed_ = 0;
+  size_t worked_ = 0;     // books that were not ready
+  bool working_ = false;  // the open book is one of them
   int chapter_ = 0;
   uint32_t drawnMs_ = 0;
   bool drawn_ = false;

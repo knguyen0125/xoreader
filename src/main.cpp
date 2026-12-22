@@ -1087,7 +1087,13 @@ void loop() {
                                     : key == "NEXT"  ? RemoteButton::Next
                                     : key == "PREV"  ? RemoteButton::Previous
                                                      : RemoteButton::None;
+#if XO_ENGINE
+        // CMD:KEY HOLD: a long press of Confirm.
+        const bool accepted =
+            key == "HOLD" ? mappedInputManager.injectTestHold() : mappedInputManager.injectRemoteClick(button);
+#else
         const bool accepted = mappedInputManager.injectRemoteClick(button);
+#endif
         remoteActed |= accepted;
         logSerial.print(accepted ? "KEY_OK\n" : "KEY_ERR\n");
 #if XO_ENGINE

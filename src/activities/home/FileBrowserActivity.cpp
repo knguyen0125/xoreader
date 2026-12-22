@@ -15,6 +15,9 @@
 #include "CrossPointState.h"
 #include "MappedInputManager.h"
 #include "RecentBooksStore.h"
+#if XO_ENGINE
+#include "activities/reader/XoPrepareActivity.h"
+#endif
 #include "activities/util/ConfirmationActivity.h"
 #include "activities/util/KeyboardEntryActivity.h"
 #include "components/UITheme.h"
@@ -393,10 +396,26 @@ void FileBrowserActivity::showEntryActions() {
   snprintf(fileNameBuffer.get(), NAME_BUFFER_SIZE, "%.*s", nameLength, entry.c_str());
   utf8ComposeNfcInPlace(fileNameBuffer.get());
 
+#if XO_ENGINE
+  // XOReader: "Prepare Book" is the second row for an EPUB book.
+  const bool canPrepare = !isDirectory && FsHelpers::hasEpubExtension(entry);
+  std::vector<const char*> fileActionOptions = {tr(STR_OPEN), tr(STR_DELETE)};
+  if (!isDirectory) fileActionOptions.push_back(tr(STR_RENAME));
+  if (canPrepare) fileActionOptions.insert(fileActionOptions.begin() + 1, tr(STR_PREPARE_BOOK));
+  RenderLock lock(*this);
+  optionPopup.show("", fileNameBuffer.get(), fileActionOptions.data(), static_cast<int>(fileActionOptions.size()),
+                   /*currentIndex=*/0, [this, canPrepare](int index) {
+                     if (canPrepare && index == 1) {
+                       prepareSelected();
+                       return;
+                     }
+                     if (canPrepare && index > 1) --index;
+#else
   const char* fileActionOptions[] = {tr(STR_OPEN), tr(STR_DELETE), tr(STR_RENAME)};
   RenderLock lock(*this);
   optionPopup.show("", fileNameBuffer.get(), fileActionOptions, isDirectory ? 2 : 3, /*currentIndex=*/0,
                    [this](const int index) {
+#endif
                      if (index == 0) {
                        activateSelected();
                      } else if (index == 1) {
@@ -408,6 +427,16 @@ void FileBrowserActivity::showEntryActions() {
   lock.unlock();
   requestUpdate();
 }
+
+#if XO_ENGINE
+void FileBrowserActivity::prepareSelected() {
+  if (files.empty() || nav.selected < 0 || nav.selected >= listCount()) return;
+  std::string path = basepath;
+  if (path.back() != '/') path += "/";
+  auto prepare = XoPrepareActivity::forBook(renderer, mappedInput, path + files[nav.selected]);
+  if (prepare) startActivityForResult(std::move(prepare), [this](const ActivityResult&) { requestUpdate(); });
+}
+#endif
 
 void FileBrowserActivity::deleteSelected() {
   if (files.empty() || nav.selected < 0 || nav.selected >= listCount()) return;

@@ -24,9 +24,6 @@
 #include "MappedInputManager.h"
 #include "OpdsServerStore.h"
 #include "RecentBooksStore.h"
-#if XO_ENGINE
-#include "activities/reader/XoPrepareActivity.h"
-#endif
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/BookProgress.h"
@@ -39,9 +36,6 @@ int HomeActivity::getMenuItemCount() const {
   if (slotItem() != HomeMenuItem::NONE) {
     count++;
   }
-#if XO_ENGINE
-  if (!coverGridUi) count++;  // Prepare Books
-#endif
   return count;
 }
 
@@ -384,11 +378,6 @@ void HomeActivity::loop() {
       case HomeMenuItem::SETTINGS_MENU:
         onSettingsOpen();
         break;
-#if XO_ENGINE
-      case HomeMenuItem::PREPARE_BOOKS:
-        activityManager.replaceActivity(XoPrepareActivity::forRecentBooks(renderer, mappedInput));
-        break;
-#endif
       default:
         break;
     }
@@ -608,11 +597,6 @@ void HomeActivity::render(RenderLock&&) {
     menuItems.insert(menuItems.begin() + 2, hasPlugins ? tr(STR_PLUGINS) : tr(STR_OPDS_BROWSER));
     menuIcons.insert(menuIcons.begin() + 2, hasPlugins ? Plugins : Book);
   }
-
-#if XO_ENGINE
-  menuItems.push_back(tr(STR_PREPARE_BOOKS));
-  menuIcons.push_back(Book);
-#endif
 
   if (metrics.homeContinueReadingInMenu && !recentBooks.empty()) {
     // Insert Continue Reading at the top if enabled in theme

@@ -20,13 +20,12 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 
-XoPrepareActivity::XoPrepareActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
-                                     std::shared_ptr<Epub> book)
-    : Activity("XoPrepare", renderer, mappedInput), overReader_(true), epub_(std::move(book)) {}
+XoPrepareActivity::XoPrepareActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::shared_ptr<Epub> book)
+    : Activity("XoPrepare", renderer, mappedInput), overReader_(true), recent_(false), epub_(std::move(book)) {}
 
 XoPrepareActivity::XoPrepareActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
-                                     std::vector<std::string> paths)
-    : Activity("XoPrepare", renderer, mappedInput), overReader_(false), paths_(std::move(paths)) {}
+                                     std::vector<std::string> paths, const bool recent)
+    : Activity("XoPrepare", renderer, mappedInput), overReader_(false), recent_(recent), paths_(std::move(paths)) {}
 
 std::unique_ptr<XoPrepareActivity> XoPrepareActivity::forRecentBooks(GfxRenderer& renderer,
                                                                      MappedInputManager& mappedInput) {
@@ -34,7 +33,13 @@ std::unique_ptr<XoPrepareActivity> XoPrepareActivity::forRecentBooks(GfxRenderer
   for (const RecentBook& book : RECENT_BOOKS.getBooks()) {
     if (FsHelpers::hasEpubExtension(book.path) && !RecentBooksStore::isMissing(book)) paths.push_back(book.path);
   }
-  return std::unique_ptr<XoPrepareActivity>(new XoPrepareActivity(renderer, mappedInput, std::move(paths)));
+  return std::unique_ptr<XoPrepareActivity>(new (std::nothrow)
+                                                XoPrepareActivity(renderer, mappedInput, std::move(paths), true));
+}
+
+std::unique_ptr<XoPrepareActivity> XoPrepareActivity::forBook(GfxRenderer& renderer, MappedInputManager& mappedInput,
+                                                              const std::string& path) {
+  return std::unique_ptr<XoPrepareActivity>(new (std::nothrow) XoPrepareActivity(renderer, mappedInput, {path}, false));
 }
 
 void XoPrepareActivity::onEnter() {
@@ -68,11 +73,7 @@ void XoPrepareActivity::loop() {
   if (mappedInput.wasReleased(MappedInputManager::Button::Back) ||
       (finished_.load() && mappedInput.wasReleased(MappedInputManager::Button::Confirm))) {
     stop_ = true;
-    if (overReader_) {
-      finish();
-    } else {
-      onGoHome(HomeMenuItem::PREPARE_BOOKS);
-    }
+    finish();
     return;
   }
   if (!finished_.load() && !stop_.load() && !RenderLock::peek()) requestUpdate();
@@ -92,7 +93,7 @@ void XoPrepareActivity::render(RenderLock&&) {
 }
 
 bool XoPrepareActivity::openNextBook() {
-  while (opened_ < paths_.size() && !stop_.load()) {
+  while (opened_ < paths_.size() && worked_ < kBooksAtOnce && !stop_.load()) {
     bookIndex_ = opened_++;
     const std::string& path = paths_[bookIndex_];
     epub_ = std::shared_ptr<Epub>(makeUniqueNoThrow<Epub>(path, "/.crosspoint").release());
@@ -107,7 +108,7 @@ bool XoPrepareActivity::openNextBook() {
       book_ = EpubReaderActivity::openBookXo(path, renderer, top, right, bottom, left);
     }
     chapter_ = 0;
-    drawn_ = false;  // show its title
+    working_ = false;
     if (book_ != nullptr) return true;
     LOG_ERR("XO", "[PREP] cannot open %s", path.c_str());
     ++failed_;
@@ -144,6 +145,12 @@ void XoPrepareActivity::step() {
     }
     return;
   }
+  if (!working_) {
+    working_ = true;
+    ++worked_;
+    drawn_ = false;  // show its title: a book that is ready shows nothing
+    return;
+  }
   const size_t from = chapter_ > 0 ? epub_->getCumulativeSpineItemSize(chapter_ - 1) : 0;
   const bool large = epub_->getCumulativeSpineItemSize(chapter_) - from > kLargeChapter;
   if (millis() - drawnMs_ > (large ? kDrawEveryMs / 4 : kDrawEveryMs)) draw();
@@ -157,19 +164,25 @@ void XoPrepareActivity::draw() {
   const int line = renderer.getLineHeight(UI_10_FONT_ID) + metrics.verticalSpacing;
   renderer.clearScreen();
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, width, metrics.headerHeight},
-                 overReader_ ? tr(STR_PREPARE_BOOK) : tr(STR_PREPARE_BOOKS));
+                 recent_ ? tr(STR_PREPARE_BOOKS) : tr(STR_PREPARE_BOOK));
   int y = renderer.getScreenHeight() / 3;
   char text[64];
   if (finished_.load()) {
-    const bool none = !overReader_ && paths_.empty();
-    renderer.drawCenteredText(UI_12_FONT_ID, y, none ? tr(STR_PREPARE_NONE) : tr(STR_PREPARE_DONE), true,
-                              EpdFontFamily::BOLD);
+    const char* message = tr(STR_PREPARE_DONE);
+    if (recent_ && paths_.empty()) {
+      message = tr(STR_PREPARE_NONE);
+    } else if (failed_ > 0 && worked_ == 0) {
+      message = nullptr;  // only the line about the books that did not open
+    } else if (recent_ && worked_ == 0) {
+      message = tr(STR_PREPARE_ALL_READY);
+    }
+    if (message != nullptr) renderer.drawCenteredText(UI_12_FONT_ID, y, message, true, EpdFontFamily::BOLD);
     if (failed_ > 0) {
       snprintf(text, sizeof(text), tr(STR_PREPARE_FAILED), static_cast<int>(failed_));
       renderer.drawCenteredText(UI_10_FONT_ID, y + 2 * line, text);
     }
   } else {
-    if (epub_) {
+    if (epub_ && (overReader_ || working_)) {
       UITheme::drawCenteredWrappedText(renderer, Rect{side, y - 3 * line, width - 2 * side, 3 * line}, UI_12_FONT_ID,
                                        epub_->getTitle().c_str(), 2, true, EpdFontFamily::BOLD);
       y += line;
@@ -182,9 +195,8 @@ void XoPrepareActivity::draw() {
                           std::max<size_t>(epub_->getBookSize(), 1));
       y += metrics.progressBarHeight + 3 * line;
     }
-    if (!overReader_ && paths_.size() > 1) {
-      snprintf(text, sizeof(text), tr(STR_PREPARE_BOOK_N), static_cast<int>(bookIndex_ + 1),
-               static_cast<int>(paths_.size()));
+    if (recent_ && worked_ > 0) {
+      snprintf(text, sizeof(text), tr(STR_PREPARE_BOOK_N), static_cast<int>(worked_));
       renderer.drawCenteredText(UI_10_FONT_ID, y, text);
       y += line;
     }

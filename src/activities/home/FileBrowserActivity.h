@@ -20,6 +20,9 @@ class FileBrowserActivity final : public UiListActivity {
   void renameSelectedFile(const std::string& oldPath, const std::string& oldEntry, const std::string& newStem,
                           const std::string& extension);
   void deleteSelected();
+#if XO_ENGINE
+  void prepareSelected();
+#endif
 
   Mode mode = Mode::Books;
 

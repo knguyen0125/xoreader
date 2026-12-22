@@ -4,7 +4,7 @@ This file tells a new agent (or person) what XOReader is, what is done, how to b
 
 **Rule: keep this file current.** When a change adds a feature, a measurement, a pitfall or an open task, update the matching section in the same commit. Update the "Last updated" line.
 
-Last updated: 2026-12-22 (the pause of the background layout is tested on the X4).
+Last updated: 2026-12-22 (Prepare Books in Settings and in the hold menus; OPDS only in File Transfer).
 
 ## 1. What XOReader is
 
@@ -100,7 +100,7 @@ Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the no
 | A press | The main loop sets `xoStop` at the first contact of a button; a blocking `RenderLock` (menu, sleep) also stops the work (`RenderLock::contended()`). The engine asks between pages and at every read of an unzip, scan or decode (`Reader::setInterrupt`, `guardReads_`). |
 | Pause | A stopped layout goes on later from the same place: `Reader::pauseBuild` writes the end of a partial page file and keeps it open, and puts the layout's memory (48 KB and 24 KB blocks) into `/.crosspoint/xo/swap.bin`. Its pages can be drawn meanwhile. About 55 KB (book data, font tables) stay in use until the chapter is complete. A note, a panel, an image decode, another chapter or another screen ends the pause (`dropPaused`, `XoReaderBook::freeForOthers`); the pages so far stay. Limit agreed with Human: 0.2 s more for a page turn. Measured: about 0.08 s (table below, `[PREP] pause:` log line). |
 | Opening a chapter that is not ready | Up to 1.3 s without a box. After 0.8 s the layout stops as soon as the page to show exists; the rest is laid out while the reader reads. Longer: the "Indexing" box. The total page count is an estimate until the chapter is complete. |
-| Prepare Book / Prepare Books | Reader menu (open book), home screen (recent books, newest first): `XoPrepareActivity`, with progress and Cancel. |
+| Prepare Book / Prepare Books | `XoPrepareActivity`, with progress and Cancel. One book: reader menu (the open book), and the hold menu of a book in Library (tab Recent) and Browse Files. Several: Settings -> Reader -> Prepare Books takes the 5 newest books of the Recent list that are not ready, the next press the next 5 (the list keeps 10). A book that is ready costs only its opening (1-3 s). The screen lies over the caller, so less memory is free than from the home screen: 41,240 B at the lowest (3 books, 130 s). |
 | Files | `ready.bin` in the book's cache folder: which chapters are prepared. |
 | Host test | `xo-render --crosspoint --interrupt SEED`: random stops; `test.sh` runs it on 11 books. |
 
@@ -136,7 +136,7 @@ A restored tag of the state before this work: `v0.1.0-night-100kb` in both repos
 
 Testing on the X4: start each run with reader menu -> Delete Book Cache (it deletes CrossPoint's and the engine's cache), so results are not from warm caches. The sleep timer is off on the user's X4 (Settings -> Display).
 
-Drive the X4 from the Mac: `scripts/x4-drive.py` flashes, records and sends lines from a command file (`CMD:KEY NEXT|PREV|CONFIRM|BACK|HOME`, `CMD:SCREENSHOT`, `SLEEP s`); screenshots are saved as PNG. Easier: `scripts/x4-session.sh NAME [firmware.bin]` (flash and record to `out/x4-backup/NAME.log`), then `scripts/x4-keys.sh CONFIRM:4 "NEXT*5:0.8" SHOT`. Start each command line with `@SCREEN` (`@Home`, `@EpubReader`, `@EpubReaderMenu`...): see pitfall 36. `scripts/x4-times.py LOG` lists page turns and background work. More test commands: `CMD:SCREEN`, `CMD:LS path`, `CMD:DICT folder`. On CrossPoint's home screen, BACK is "Resume"; in the reader, CONFIRM opens the menu.
+Drive the X4 from the Mac: `scripts/x4-drive.py` flashes, records and sends lines from a command file (`CMD:KEY NEXT|PREV|CONFIRM|BACK|HOME`, `CMD:SCREENSHOT`, `SLEEP s`); screenshots are saved as PNG. Easier: `scripts/x4-session.sh NAME [firmware.bin]` (flash and record to `out/x4-backup/NAME.log`), then `scripts/x4-keys.sh CONFIRM:4 "NEXT*5:0.8" SHOT`. Start each command line with `@SCREEN` (`@Home`, `@EpubReader`, `@EpubReaderMenu`...): see pitfall 36. `scripts/x4-times.py LOG` lists page turns and background work. `HOLD` is a long press of Confirm. More test commands: `CMD:SCREEN`, `CMD:LS path`, `CMD:DICT folder`. On CrossPoint's home screen, BACK is "Resume"; in the reader, CONFIRM opens the menu.
 
 ### Device state now
 
@@ -148,7 +148,7 @@ New after the night of 2026-12-22:
 
 - **The lowest free memory during a layout** had a short dip of 11-20 KB below the known blocks (34-43 KB free). Not seen in the preparation runs (50.5 KB at the lowest). Measure again, then find the block or remove this item.
 - **Battery use of the background work** is not measured.
-- **Not tested on the X4 yet:** a complete run of "Prepare Books" (cancelled in the second book), and "Go to %", which now goes to the page and not only to the chapter start.
+- **Not tested on the X4 yet:** "Go to %", which now goes to the page and not only to the chapter start.
 - **"Links and Footnotes" was missing in the menu once** (2026-12-22): Confirm was pressed while the "Indexing" box showed. Likely the menu was built before the links of the page were read. Not examined further.
 - **Old test output:** `~/Projects/crosspoint-plugin/out` holds 48 GB. Delete it only if Human says so.
 - **"Book data" costs 200-350 ms before each new chapter** (OPF, TOC, ZIP list and stylesheet are read again). Idea: keep the parsed stylesheet in a cache file.

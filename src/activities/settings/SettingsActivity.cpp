@@ -35,6 +35,9 @@
 #include "StatusBarSettingsActivity.h"
 #include "TextSettingsActivity.h"
 #include "activities/network/WifiSelectionActivity.h"
+#if XO_ENGINE
+#include "activities/reader/XoPrepareActivity.h"
+#endif
 #include "activities/util/IntervalSelectionActivity.h"
 #include "components/UITheme.h"
 #include "components/UIThemeTokens.h"
@@ -184,6 +187,9 @@ void SettingsActivity::rebuildSettings() {
     addAction(SettingsSection::General, StrId::STR_CLOCK, SettingAction::ClockSettings);
   }
   addAction(SettingsSection::Reader, StrId::STR_CUSTOMISE_STATUS_BAR, SettingAction::CustomiseStatusBar);
+#if XO_ENGINE
+  addAction(SettingsSection::Reader, StrId::STR_PREPARE_BOOKS, SettingAction::PrepareBooks);
+#endif
   addAction(SettingsSection::Reader, StrId::STR_CLEAR_READING_CACHE, SettingAction::ClearCache);
 
   addAction(SettingsSection::Library, StrId::STR_LIBRARY_REBUILD, SettingAction::RefreshLibrary);
@@ -446,6 +452,13 @@ void SettingsActivity::toggleSelectedSetting() {
       case SettingAction::ClearCache:
         startActivityForResult(std::make_unique<ClearCacheActivity>(renderer, mappedInput), resultHandler);
         break;
+#if XO_ENGINE
+      case SettingAction::PrepareBooks:
+        if (auto activity = XoPrepareActivity::forRecentBooks(renderer, mappedInput)) {
+          startActivityForResult(std::move(activity), resultHandler);
+        }
+        break;
+#endif
       case SettingAction::RefreshLibrary: {
         // Blocking, like the Library screen's own rebuild: the walk needs the
         // card to itself, so the render task stays locked out.
