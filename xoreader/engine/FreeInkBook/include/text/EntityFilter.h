@@ -11,6 +11,11 @@
 // the parse. Entities split across read boundaries are handled by a small
 // carry buffer; the filter allocates nothing.
 //
+// XOReader: it also repairs tags, as browsers do, because some books have
+// chapters that are not good XML: <img ...> without an end becomes empty, an
+// end tag closes the elements in it that are still open, one without a start
+// goes, the end of the file closes the rest, and a bare "<" becomes "&lt;".
+//
 // Package documents (OPF/NCX/nav) are parsed strictly, without this filter.
 
 #include <stdint.h>
@@ -28,6 +33,10 @@ class EntityFilter {
     pendingLen_ = pendingPos_ = 0;
     rawPos_ = rawLen_ = 0;
     sourceDone_ = false;
+    tag_ = Tag::Text;
+    nameLen_ = 0;
+    namesUsed_ = depth_ = closeTo_ = 0;
+    tooDeep_ = 0;
   }
 
   // Pulls from `reader` and produces filtered bytes. Returns bytes produced,
@@ -37,6 +46,27 @@ class EntityFilter {
  private:
   void resolveEntity();          // entity buffer → pending output
   void emitPending(const char* bytes, uint32_t len);
+
+  // --- tags ---
+  enum class Tag : uint8_t { Text, Open, StartName, InTag, Quote, EndName, EndLong, Bang, Comment, CData, DocType, Instruction };
+  // One byte of the source. True: it goes to the output as it is. `*again`:
+  // the byte comes once more.
+  bool tagByte(char c, bool* again);
+  void startTagEnds(bool empty);
+  void endTagEnds();
+  void closeOne();  // the innermost open element
+  static constexpr uint8_t kMaxName = 24;
+  char name_[kMaxName];    // of the tag that is read
+  uint8_t nameLen_ = 0;    // kMaxName + 1: longer
+  char names_[320];        // of the open elements: the letters, then the length
+  uint16_t namesUsed_ = 0;
+  uint8_t depth_ = 0;
+  uint8_t closeTo_ = 0;    // elements above this depth get an end tag now
+  uint16_t tooDeep_ = 0;   // open elements that names_ does not hold: no repair
+  Tag tag_ = Tag::Text;
+  char quote_ = 0;
+  char last_[2] = {};
+  uint8_t brackets_ = 0;
 
   static constexpr uint32_t kMaxEntity = 12;   // longest name + '&' + ';'
   static constexpr uint32_t kRawSize = 512;

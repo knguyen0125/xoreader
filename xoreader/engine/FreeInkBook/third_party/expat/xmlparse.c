@@ -771,7 +771,6 @@ struct XML_ParserStruct {
   OPEN_INTERNAL_ENTITY *m_freeEntities;
   XML_Bool m_defaultExpandInternalEntities;
   int m_tagLevel;
-  XML_Bool m_xoLenient; /* XOReader: XO_SetLenient */
   ENTITY *m_declEntity;
   const XML_Char *m_doctypeName;
   const XML_Char *m_doctypeSysid;
@@ -1524,7 +1523,6 @@ parserInit(XML_Parser parser, const XML_Char *encodingName) {
   parser->m_openValueEntities = NULL;
   parser->m_defaultExpandInternalEntities = XML_TRUE;
   parser->m_tagLevel = 0;
-  parser->m_xoLenient = XML_FALSE;
   parser->m_tagStack = NULL;
   parser->m_inheritedBindings = NULL;
   parser->m_nSpecifiedAtts = 0;
@@ -3249,31 +3247,6 @@ externalEntityContentProcessor(XML_Parser parser, const char *start,
   return result;
 }
 
-/* XOReader: see xoIsVoid in doContent. */
-void XMLCALL
-XO_SetLenient(XML_Parser parser, int lenient) {
-  if (parser)
-    parser->m_xoLenient = lenient ? XML_TRUE : XML_FALSE;
-}
-
-static XML_Bool
-xoIsVoid(const XML_Char *name) {
-  static const char *const names[]
-      = {"img",  "br",    "hr",    "meta",   "link",  "col", "input",
-         "area", "embed", "param", "source", "track", "wbr", NULL};
-  for (int i = 0; names[i]; ++i) {
-    const char *a = names[i];
-    const XML_Char *b = name;
-    while (*a && *a == *b) {
-      ++a;
-      ++b;
-    }
-    if (! *a && ! *b)
-      return XML_TRUE;
-  }
-  return XML_FALSE;
-}
-
 static enum XML_Error
 doContent(XML_Parser parser, int startTagLevel, const ENCODING *enc,
           const char *s, const char *end, const char **nextPtr,
@@ -3509,21 +3482,6 @@ doContent(XML_Parser parser, int startTagLevel, const ENCODING *enc,
       } else if (parser->m_defaultHandler)
         reportDefault(parser, enc, s, next);
       poolClear(&parser->m_tempPool);
-      if (parser->m_xoLenient && parser->m_tagLevel > 1
-          && xoIsVoid(tag->name.str)) {
-        /* XOReader: <img ...> without an end: it is empty, as in HTML. */
-        parser->m_tagStack = tag->parent;
-        tag->parent = parser->m_freeTagList;
-        parser->m_freeTagList = tag;
-        --parser->m_tagLevel;
-        if (parser->m_endElementHandler) {
-          beforeHandler(parser);
-          parser->m_endElementHandler(parser->m_handlerArg, tag->name.str);
-          afterHandler(parser);
-        }
-        freeBindings(parser, tag->bindings);
-        tag->bindings = NULL;
-      }
       break;
     }
     case XML_TOK_EMPTY_ELEMENT_NO_ATTS:
@@ -3581,32 +3539,13 @@ doContent(XML_Parser parser, int startTagLevel, const ENCODING *enc,
       else {
         int len;
         const char *rawName;
-        TAG *tag;
-        XML_Bool xoRepeat;
-      xoCloseNext:
-        xoRepeat = XML_FALSE;
-        tag = parser->m_tagStack;
+        TAG *tag = parser->m_tagStack;
         rawName = s + enc->minBytesPerChar * 2;
         len = XmlNameLength(enc, rawName);
         if (len != tag->rawNameLength
             || memcmp(tag->rawName, rawName, len) != 0) {
-          /* XOReader: an end tag closes the elements in it that are still open.
-             One without a start tag does nothing. */
-          TAG *open = parser->m_xoLenient ? tag->parent : NULL;
-          int level = parser->m_tagLevel - 1;
-          while (open && level > startTagLevel
-                 && (len != open->rawNameLength
-                     || memcmp(open->rawName, rawName, len) != 0)) {
-            open = open->parent;
-            --level;
-          }
-          if (! parser->m_xoLenient) {
-            *eventPP = rawName;
-            return XML_ERROR_TAG_MISMATCH;
-          }
-          if (! open || level <= startTagLevel)
-            break;
-          xoRepeat = XML_TRUE;
+          *eventPP = rawName;
+          return XML_ERROR_TAG_MISMATCH;
         }
         parser->m_tagStack = tag->parent;
         tag->parent = parser->m_freeTagList;
@@ -3652,8 +3591,6 @@ doContent(XML_Parser parser, int startTagLevel, const ENCODING *enc,
           parser->m_freeBindingList = b;
           b->prefix->binding = b->prevPrefixBinding;
         }
-        if (xoRepeat)
-          goto xoCloseNext;
         if ((parser->m_tagLevel == 0)
             && (parser->m_parsingStatus.parsing != XML_FINISHED)) {
           if (parser->m_parsingStatus.parsing == XML_SUSPENDED
