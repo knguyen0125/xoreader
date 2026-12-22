@@ -847,6 +847,8 @@ class LayoutEngine : public XmlHandler {
   }
 
   void setBufferArena(Arena* arena) { bufArena_ = arena; }
+  void* styleHeap() const { return styleHeap_; }
+  void* styleSheetHeap() const { return styleSheetHeap_; }
 
   bool init() {
     Arena& buf = bufArena_ != nullptr ? *bufArena_ : scratch_;
@@ -3351,6 +3353,25 @@ void ChapterLayoutSession::abort() {
     static_cast<CountingSink*>(countingSink_)->~CountingSink();
     countingSink_ = nullptr;
   }
+  bytesTotal_ = 0;
+  state_ = State::Idle;
+}
+
+void ChapterLayoutSession::park() {
+  if (engine_ == nullptr) return;
+  parkedHeap_[0] = static_cast<LayoutEngine*>(engine_)->styleHeap();
+  parkedHeap_[1] = static_cast<LayoutEngine*>(engine_)->styleSheetHeap();
+}
+
+void ChapterLayoutSession::unpark() { parkedHeap_[0] = parkedHeap_[1] = nullptr; }
+
+void ChapterLayoutSession::abandon() {
+  sax_.abandon();
+  free(parkedHeap_[0]);
+  free(parkedHeap_[1]);
+  unpark();
+  engine_ = nullptr;
+  countingSink_ = nullptr;
   bytesTotal_ = 0;
   state_ = State::Idle;
 }

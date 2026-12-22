@@ -25,6 +25,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <epub/XmlSax.h>
@@ -82,7 +83,7 @@ int main(int argc, char** argv) {
   // random number of questions, again and again, until it is done. The pages
   // must be the same as without it.
   [[maybe_unused]] unsigned interruptSeed = 0;
-  [[maybe_unused]] uint32_t interrupts = 0;
+  [[maybe_unused]] uint32_t interrupts = 0, pauses = 0, earlyDiff = 0;
   int x4LimitKb = 0;
   uint32_t planePages = 0;
   uint64_t planeDiff = 0;
@@ -177,23 +178,46 @@ int main(int argc, char** argv) {
     if (interruptSeed != 0) {
       if (c == 0) srand(interruptSeed);
       if (rand() % 3 == 0) reader.buildChapter(c, 3, [] { return true; });
+      // Pages drawn while the chapter is not complete: they must be the same
+      // when it is.
+      std::vector<std::pair<uint32_t, std::vector<uint8_t>>> early;
       uint32_t most = 4;
       reader.beginPrepare();
-      for (int tries = 0; tries < 200; ++tries) {
+      for (int tries = 0; tries < 4000; ++tries) {
         uint32_t left = 1 + static_cast<uint32_t>(rand()) % most;
         const auto r = reader.prepareChapter(c, [&left] { return --left == 0; });
         if (r != xo::Reader::Prepared::Stopped) break;
         ++interrupts;
-        most += most / 2;
+        if (reader.paused()) {
+          ++pauses;
+        } else {
+          most += most / 2;  // it starts again: let it get further
+        }
         if (rand() % 2 == 0) {  // the reader draws a page
           reader.endPrepare();
           const xo::ChapterInfo& now = reader.findChapter(c);
-          if (now.laidOut && now.pages > 0 && reader.beginPage(c, now.pages - 1)) reader.endPage();
+          if (now.laidOut && now.pages > 0) {
+            const uint32_t p = rand() % 2 == 0 ? now.pages - 1 : static_cast<uint32_t>(rand()) % now.pages;
+            xo::Image image;
+            if (!reader.renderPage(c, p, &image)) {
+              ++earlyDiff;
+            } else if (early.size() < 6) {
+              early.emplace_back(p, image.gray);
+            }
+          }
+          if (rand() % 40 == 0) {  // something else needs the memory
+            reader.dropPaused();
+            most = most < 64 ? 64 : most;
+          }
           reader.beginPrepare();
         }
       }
       reader.endPrepare();
       if (!reader.prepared(c)) fprintf(stderr, "chapter %zu is not prepared\n", c);
+      for (const auto& e : early) {
+        xo::Image image;
+        if (!reader.renderPage(c, e.first, &image) || image.gray != e.second) ++earlyDiff;
+      }
     }
 #endif
     // The href first: in the lean set-up the book data is released after a layout.
@@ -306,7 +330,7 @@ int main(int argc, char** argv) {
   printf("%s: %zu chapters (%u ok, %u failed), %u pages, layout %.0f ms, %u PNG -> %s\n", baseName(bookPath).c_str(),
          reader.chapterCount(), okChapters, failedChapters, totalPages, totalMs, written, bookDir.c_str());
 #if XO_ENGINE
-  if (interruptSeed != 0) printf("  interrupts: %u\n", interrupts);
+  if (interruptSeed != 0) printf("  interrupts: %u, %u of them pauses; early pages: %u differ\n", interrupts, pauses, earlyDiff);
   if (crosspoint) {
     printf("  crosspoint: layout peak %zu B (lent), layout buffers %zu B, XML pool %zu B, XML heap %zu B, 1-bit frames: %llu pixels differ\n", layoutPeak,
            bufferPeak, xmlPoolPeak, xmlHeapPeak, static_cast<unsigned long long>(sharpDiff));

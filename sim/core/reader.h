@@ -312,6 +312,14 @@ class Reader {
   // limit): the function is asked between pages and while files are unzipped,
   // scanned and decoded. Then interrupted() is true, and the chapter keeps
   // the pages it had or the new ones, whichever are more. Empty: never.
+  // A stopped layout is paused when the storage can keep its memory
+  // (CacheStorage::swapOut): the next call for the chapter goes on from there,
+  // and the pages so far can be drawn. The book data and the font tables stay
+  // in memory (about 55 KB) until the chapter is complete, or until
+  // dropPaused(), which keeps the pages so far as a partial chapter. A layout
+  // of another chapter, a note, a text panel and an image decode drop it too.
+  void dropPaused();
+  bool paused() const { return build_ != nullptr; }
   void setInterrupt(std::function<bool()> ask) { interrupt_ = std::move(ask); }
   bool interrupted() const { return interrupted_; }
   // The pages of the layout that runs now (for the interrupt function).
@@ -412,6 +420,16 @@ class Reader {
   };
   GuardedSource guarded_;
   Prepared prepareImages(size_t index);
+  // The layout of one chapter, running or paused.
+  struct Build;
+  std::unique_ptr<Build> build_;
+  bool startBuild(size_t index);   // false: interrupted, or failed (the chapter's status)
+  void runBuild(uint32_t untilPages, const std::function<bool()>& stop);
+  void finishBuild(BookStatus status, bool stopped);
+  bool pauseBuild();
+  bool resumeBuild();
+  void dropBuild();                // paused: keeps its pages as a partial chapter
+  void estimatePages(ChapterInfo& info) const;
   // ready.bin in the cache folder: a bit for each prepared chapter, so that
   // the next start does not look for images on every page again.
   std::vector<uint8_t> readyBits_;
@@ -473,6 +491,7 @@ class Reader {
   static freeink::book::BookSource* redirectEntry(const freeink::book::ZipEntry& entry, void* user);
 #endif
   bool openPage(size_t chapterIndex, uint32_t pageIndex, Page* page, size_t* mark);
+  BookStatus openChapterFile(freeink::book::PageCacheReader& pages, size_t index);
 
   Options options_;
   ArenaBudget budget_;

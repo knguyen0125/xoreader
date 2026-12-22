@@ -1,6 +1,9 @@
 #include "host_storage.h"
 
 #include <sys/stat.h>
+#include <cstdlib>
+#include <cstring>
+#include <unistd.h>
 
 namespace xo {
 
@@ -86,5 +89,25 @@ int32_t HostCacheStorage::readBackAt(uint32_t offset, void* dst, uint32_t len) {
   fseeko(writeFile_, cursor, SEEK_SET);
   return n;
 }
+
+#if XO_ENGINE
+bool HostCacheStorage::rewindWrite(uint32_t size) {
+  return writeFile_ != nullptr && fflush(writeFile_) == 0 && ftruncate(fileno(writeFile_), size) == 0 &&
+         fseeko(writeFile_, static_cast<off_t>(size), SEEK_SET) == 0;
+}
+
+bool HostCacheStorage::swapOut(uint32_t offset, const void* data, uint32_t len) {
+  if (getenv("XO_NO_SWAP") != nullptr) return false;  // test: a layout that cannot pause
+  if (swap_.size() < offset + len) swap_.resize(offset + len);
+  memcpy(&swap_[offset], data, len);
+  return true;
+}
+
+bool HostCacheStorage::swapIn(uint32_t offset, void* dst, uint32_t len) {
+  if (swap_.size() < offset + len) return false;
+  memcpy(dst, swap_.data() + offset, len);
+  return true;
+}
+#endif
 
 }  // namespace xo

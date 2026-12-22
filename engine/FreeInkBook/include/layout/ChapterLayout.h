@@ -244,6 +244,14 @@ class ChapterLayoutSession {
   // Tears down the parse (safe in any state). The owner resets the arenas.
   void abort();
 
+  // XOReader: a pause. The owner calls park(), copies the memory of the
+  // arenas and the XML pool away, and uses it for something else. Then either
+  // the same bytes come back to the same address and it calls unpark(), or it
+  // calls abandon(), which reads nothing of that memory.
+  void park();
+  void unpark();
+  void abandon();
+
  private:
   enum class State : uint8_t { Idle, Parsing, Done, Failed };
 
@@ -254,6 +262,7 @@ class ChapterLayoutSession {
   void* countingSink_ = nullptr;  // CountingSink, placement-new'd in the arena
   uint64_t bytesTotal_ = 0;
   State state_ = State::Idle;
+  void* parkedHeap_[2] = {nullptr, nullptr};  // the engine's own heap blocks, while parked
 };
 
 }  // namespace book

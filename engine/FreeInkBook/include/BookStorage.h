@@ -63,6 +63,28 @@ class CacheStorage {
     (void)len;
     return -1;
   }
+
+  // XOReader: a layout that pauses while the reader turns a page.
+  // rewindWrite cuts the file CURRENTLY being written to `size` bytes; the
+  // next write goes there. swapOut and swapIn keep the layout's memory in one
+  // file meanwhile (one user at a time; nothing of it lives on after a
+  // restart). False when unsupported or failed: the layout then stops.
+  virtual bool rewindWrite(uint32_t size) {
+    (void)size;
+    return false;
+  }
+  virtual bool swapOut(uint32_t offset, const void* data, uint32_t len) {
+    (void)offset;
+    (void)data;
+    (void)len;
+    return false;
+  }
+  virtual bool swapIn(uint32_t offset, void* dst, uint32_t len) {
+    (void)offset;
+    (void)dst;
+    (void)len;
+    return false;
+  }
 };
 
 }  // namespace book

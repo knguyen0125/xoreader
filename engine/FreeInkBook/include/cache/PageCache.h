@@ -81,6 +81,13 @@ class PageCacheWriter : public PageSink {
   // build re-lays the rest. The writer is closed afterwards.
   bool suspend(uint32_t bytesConsumed, uint32_t bytesTotal);
 
+  // XOReader: writes the end of a partial file, as suspend(), but keeps the
+  // file open and the writer usable. `fileSize` is its size now: a reader can
+  // open it through CacheStorage::readBackAt(). resume() cuts that end off
+  // again and goes on with the next page.
+  bool checkpoint(uint32_t bytesConsumed, uint32_t bytesTotal, uint32_t* fileSize);
+  bool resume();
+
  private:
   // The page index accumulates as a chunk list allocated on demand, so a
   // typical 10-30 page chapter costs one ~1 KB chunk instead of the full
@@ -96,7 +103,9 @@ class PageCacheWriter : public PageSink {
   bool writeRaw(const void* data, uint32_t len);
   const IndexChunk* chunkFor(uint32_t pageIndex) const;
   // Streams the page index + anchor table; shared by finish() and suspend().
-  bool writeIndexAndAnchors(uint32_t* indexOffsetOut, uint32_t* anchorOffsetOut);
+  bool writeIndexAndAnchors(uint32_t* indexOffsetOut, uint32_t* anchorOffsetOut, uint32_t* anchorCountOut);
+  bool writePartialEnd(uint32_t bytesConsumed, uint32_t bytesTotal);
+  uint32_t resumeAt_ = 0;
 
   // Profile-tiered like the layout capacities (BookProfile.h): the small
   // tier trades pathological single-spine books for a smaller anchor table.

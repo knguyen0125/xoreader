@@ -337,12 +337,13 @@ bool PageCacheWriter::finish() {
 
   uint32_t indexOffset = 0;
   uint32_t anchorOffset = 0;
-  writeIndexAndAnchors(&indexOffset, &anchorOffset);
+  uint32_t anchorCount = 0;
+  writeIndexAndAnchors(&indexOffset, &anchorOffset, &anchorCount);
   uint8_t footer[kFooterSize];
   putU32(footer, indexOffset);
   putU32(footer + 4, pageCount_);
   putU32(footer + 8, anchorOffset);
-  putU32(footer + 12, anchorCount_);
+  putU32(footer + 12, anchorCount);
   putU32(footer + 16, totalChars_);
   footer[20] = 'F';
   footer[21] = 'I';
@@ -359,7 +360,8 @@ bool PageCacheWriter::finish() {
   return !failed_;
 }
 
-bool PageCacheWriter::writeIndexAndAnchors(uint32_t* indexOffsetOut, uint32_t* anchorOffsetOut) {
+bool PageCacheWriter::writeIndexAndAnchors(uint32_t* indexOffsetOut, uint32_t* anchorOffsetOut,
+                                           uint32_t* anchorCountOut) {
   *indexOffsetOut = writeOffset_;
   const IndexChunk* chunk = firstChunk_;
   for (uint32_t i = 0; i < pageCount_ && !failed_; ++i) {
@@ -370,15 +372,15 @@ bool PageCacheWriter::writeIndexAndAnchors(uint32_t* indexOffsetOut, uint32_t* a
     writeRaw(rec, sizeof(rec));
     if (slot == IndexChunk::kEntries - 1) chunk = chunk->next;
   }
-  if (anchorBlockAt_ != 0) {  // the link goes first
-    memmove(anchorHashes_ + 1, anchorHashes_, anchorCount_ * sizeof(uint32_t));
-    memmove(anchorChars_ + 1, anchorChars_, anchorCount_ * sizeof(uint32_t));
-    anchorHashes_[0] = kAnchorBlocks;
-    anchorChars_[0] = anchorBlockAt_;
-    ++anchorCount_;
-    anchorBlockAt_ = 0;
-  }
   *anchorOffsetOut = writeOffset_;
+  *anchorCountOut = anchorCount_;
+  if (anchorBlockAt_ != 0) {  // the link goes first
+    uint8_t rec[8];
+    putU32(rec, kAnchorBlocks);
+    putU32(rec + 4, anchorBlockAt_);
+    writeRaw(rec, sizeof(rec));
+    ++*anchorCountOut;
+  }
   for (uint32_t a = 0; a < anchorCount_ && !failed_; ++a) {
     uint8_t rec[8];
     putU32(rec, anchorHashes_[a]);
@@ -386,6 +388,42 @@ bool PageCacheWriter::writeIndexAndAnchors(uint32_t* indexOffsetOut, uint32_t* a
     writeRaw(rec, sizeof(rec));
   }
   return !failed_;
+}
+
+bool PageCacheWriter::writePartialEnd(uint32_t bytesConsumed, uint32_t bytesTotal) {
+  uint32_t indexOffset = 0;
+  uint32_t anchorOffset = 0;
+  uint32_t anchorCount = 0;
+  writeIndexAndAnchors(&indexOffset, &anchorOffset, &anchorCount);
+  uint8_t footer[kPartialFooterSize];
+  putU32(footer, indexOffset);
+  putU32(footer + 4, pageCount_);
+  putU32(footer + 8, anchorOffset);
+  putU32(footer + 12, anchorCount);
+  putU32(footer + 16, totalChars_);
+  putU32(footer + 20, bytesConsumed);
+  putU32(footer + 24, bytesTotal);
+  footer[28] = 'F';
+  footer[29] = 'I';
+  footer[30] = 'B';
+  footer[31] = 'x';
+  writeRaw(footer, sizeof(footer));
+
+  return !failed_;
+}
+
+bool PageCacheWriter::checkpoint(uint32_t bytesConsumed, uint32_t bytesTotal, uint32_t* fileSize) {
+  if (failed_ || !open_) return false;
+  resumeAt_ = writeOffset_;
+  writePartialEnd(bytesConsumed, bytesTotal);
+  *fileSize = writeOffset_;
+  return flush();
+}
+
+bool PageCacheWriter::resume() {
+  if (failed_ || !open_ || !storage_->rewindWrite(resumeAt_)) return false;
+  writeOffset_ = resumeAt_;
+  return true;
 }
 
 bool PageCacheWriter::suspend(uint32_t bytesConsumed, uint32_t bytesTotal) {
@@ -398,23 +436,7 @@ bool PageCacheWriter::suspend(uint32_t bytesConsumed, uint32_t bytesTotal) {
     return false;
   }
 
-  uint32_t indexOffset = 0;
-  uint32_t anchorOffset = 0;
-  writeIndexAndAnchors(&indexOffset, &anchorOffset);
-  uint8_t footer[kPartialFooterSize];
-  putU32(footer, indexOffset);
-  putU32(footer + 4, pageCount_);
-  putU32(footer + 8, anchorOffset);
-  putU32(footer + 12, anchorCount_);
-  putU32(footer + 16, totalChars_);
-  putU32(footer + 20, bytesConsumed);
-  putU32(footer + 24, bytesTotal);
-  footer[28] = 'F';
-  footer[29] = 'I';
-  footer[30] = 'B';
-  footer[31] = 'x';
-  writeRaw(footer, sizeof(footer));
-
+  writePartialEnd(bytesConsumed, bytesTotal);
   const bool committed = flush() && storage_->endWrite();
   open_ = false;
   if (!committed) {

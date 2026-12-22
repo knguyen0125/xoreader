@@ -84,6 +84,12 @@ class XmlSaxSession {
   // progress estimation while a chapter builds.
   uint64_t bytesConsumed() const { return bytesConsumed_; }
   void close();
+  // XOReader: forgets the parser without a look at its memory (which was
+  // written over). Only when all its blocks were in the pool.
+  void abandon() {
+    parser_ = nullptr;
+    close();
+  }
 
  private:
   ZipEntryReader reader_;

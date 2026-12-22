@@ -418,6 +418,7 @@ Reader::NoteResult Reader::findNote(const ZipEntry& entry, const char* index, co
 
 Reader::NoteResult Reader::openNote(size_t chapterIndex, const char* file, const char* id, const PanelBox& box, std::string* error) {
   endPage();
+  dropPaused();
   panelPages_ = 0;
   struct Lean {
     Reader* r;
@@ -458,6 +459,7 @@ Reader::NoteResult Reader::openNote(size_t chapterIndex, const char* file, const
 
 bool Reader::openPanelText(const std::string& xhtml, const PanelBox& box, std::string* error) {
   endPage();
+  dropPaused();
   panelPages_ = 0;
   struct Lean {
     Reader* r;

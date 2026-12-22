@@ -32,7 +32,7 @@ one() {
   done
   a="$(grep -o '[0-9]* chapters ([0-9]* ok, [0-9]* failed), [0-9]* pages' "$OUT/$id/n.txt")"
   b="$(grep -o '[0-9]* chapters ([0-9]* ok, [0-9]* failed), [0-9]* pages' "$OUT/$id/c.txt")"
-  [ "$a" = "$b" ] && [ "$differ" = 0 ] && grep -q '1-bit frames: 0 pixels' "$OUT/$id/c.txt" && r=PASS || r=FAIL
+  [ "$a" = "$b" ] && [ "$differ" = 0 ] && grep -q '1-bit frames: 0 pixels' "$OUT/$id/c.txt" && ! grep -q 'early pages: [1-9]\|is not prepared' "$OUT/$id/c.txt" && r=PASS || r=FAIL
   echo "$r $id: $total pages compared, $differ differ$(echo "$list" | cut -c1-120); normal: $a; crosspoint: $b;$(grep 'crosspoint:' "$OUT/$id/c.txt" | sed 's/.*crosspoint://')"
 }
 for b in "$@"; do one "$b" & done
