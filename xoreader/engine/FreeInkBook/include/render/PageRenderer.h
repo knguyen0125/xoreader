@@ -59,6 +59,9 @@ struct FrameTarget {
   int16_t widthBytes;  // bytes per panel row: (width+7)/8 for Mono1*, width for Gray8
   FrameFormat format = FrameFormat::Mono1Dithered;
   FrameRotation rotation = FrameRotation::None;
+  // X4Sharp: the grays of an image as a pattern of dots, for a frame that no
+  // gray refresh follows. Else dark gray is black and light gray is white.
+  bool dotImages = false;
 };
 
 // XOReader: a page's glyph draws, recorded in its first pass and replayed

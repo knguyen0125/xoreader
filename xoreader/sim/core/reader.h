@@ -57,6 +57,7 @@ struct Options {
   bool smallCaps = true;
   bool oldstyleFigures = true;
   bool ligatures = true;
+  uint8_t images = 0;  // 1: the description of an image in its place, 2: no images
   uint8_t wordSpacingPct = 100;
   int8_t letterSpacingQ = 0;     // 1/4 px
   int16_t indentPct = -1;        // first-line indent, % of the font size; -1: the book's
@@ -246,8 +247,10 @@ class Reader {
   // The place in the text, to find a page again after a change of the
   // settings: the first character of a page (UINT32_MAX: no such page), and
   // the page with a character (-1: not laid out yet).
-  uint32_t pageChar(size_t chapterIndex, uint32_t page);
-  int32_t pageForChar(size_t chapterIndex, uint32_t at);
+  uint32_t pageChar(size_t chapterIndex, uint32_t page);  // Page::charStart
+  // `hint`: the page that it was on. Pages with only an image can have the
+  // same place; then the hint counts.
+  int32_t pageForChar(size_t chapterIndex, uint32_t at, uint32_t hint = 0);
   // Any well-formed XHTML body content (a dictionary definition).
   bool openPanelText(const std::string& xhtml, const PanelBox& box, std::string* error);
   uint32_t panelPages() const { return panelPages_; }
@@ -264,10 +267,19 @@ class Reader {
     uint16_t run, start;       // its first byte, in the open page
     uint16_t lastRun, end;     // after its last byte (a word can have more styles, thus more runs)
     bool hyphen;               // cut at the line end: the next word is its second part
+    uint32_t from, to;         // its place in the chapter's text (Page::firstChar); from = to: none
   };
   void openPageWords(std::vector<PageWord>* out);
   std::string openPageWordText(const PageWord& word) const;
+  // Appends the open page's text between two places, as in the source, with
+  // one space for white space. True: its last word goes on on the next page.
+  bool openPageText(uint32_t from, uint32_t to, std::string* out) const;
   static void plainText(uint32_t codepoint, std::string* out);
+  // Moves both places outwards over the punctuation that touches the text
+  // between them, but not over dashes: they join two words.
+  void openPageWiden(uint32_t* from, uint32_t* to) const;
+  uint32_t openPageEnd() const;  // the place after its last character
+  void runPlaces(const freeink::book::PageTextRun& run, std::vector<std::pair<uint32_t, uint32_t>>* out) const;
   const Page& openPageData() const { return openPage_; }
   // Hides the open page's text lines that are not completely between `from`
   // and `to`, whole lines with their superscripts: a panel over the rest of

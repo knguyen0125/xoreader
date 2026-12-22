@@ -72,10 +72,6 @@ inline void setBit(const FrameTarget& t, int32_t x, int32_t y) {
   t.framebuffer[py * t.widthBytes + (px >> 3)] |= static_cast<uint8_t>(0x80u >> (px & 7));
 }
 
-// XOReader: a glyph into an X4 plane, portrait rotation, with the plane
-// rule and the rotation set up once per glyph. In portrait, a glyph row is
-// one panel column (px = y) and x runs down the panel rows (py = H-1-x), so
-// each pixel is one bit at a fixed mask, one panel row apart.
 // The X4 plane rule: coverage >> 4 must be in [lo, hi). Gray planes set
 // bits, the B/W plane clears them. False for other formats.
 inline bool x4PlaneRule(FrameFormat f, uint8_t& lo, uint8_t& hi, bool& setBits) {
@@ -88,11 +84,59 @@ inline bool x4PlaneRule(FrameFormat f, uint8_t& lo, uint8_t& hi, bool& setBits) 
   }
 }
 
+// XOReader: walks one glyph row through a 1-bit panel plane, in any rotation.
+// To the right on the page is one panel row up or down in portrait (the bit
+// stays, the byte moves), and the next or the last bit in landscape.
+template <typename Ink>
+inline void walkRow(const FrameTarget& t, int32_t x, int32_t y, int32_t count, bool setBits, Ink ink) {
+  int32_t px = 0, py = 0;
+  if (count <= 0 || !toPanel(t, x, y, px, py)) return;
+  uint8_t* dst = t.framebuffer + py * t.widthBytes + (px >> 3);
+  uint8_t mask = static_cast<uint8_t>(0x80u >> (px & 7));
+  const auto put = [&] {
+    if (setBits) *dst |= mask;
+    else *dst &= static_cast<uint8_t>(~mask);
+  };
+  if (t.rotation == FrameRotation::Portrait || t.rotation == FrameRotation::PortraitInverted) {
+    const int32_t step = t.rotation == FrameRotation::Portrait ? -t.widthBytes : t.widthBytes;
+    for (int32_t k = 0; k < count; ++k, dst += step) {
+      if (ink(k)) put();
+    }
+  } else if (t.rotation == FrameRotation::None) {
+    for (int32_t k = 0; k < count; ++k) {
+      if (ink(k)) put();
+      mask = static_cast<uint8_t>(mask >> 1);
+      if (mask == 0) {
+        mask = 0x80;
+        ++dst;
+      }
+    }
+  } else {
+    for (int32_t k = 0; k < count; ++k) {
+      if (ink(k)) put();
+      mask = static_cast<uint8_t>(mask << 1);
+      if (mask == 0) {
+        mask = 0x01;
+        --dst;
+      }
+    }
+  }
+}
+
+// The part of a glyph's rows and columns that is on the page.
+struct GlyphClip {
+  int32_t x0, x1, y0, y1;
+};
+inline GlyphClip clipGlyph(const FrameTarget& t, int32_t w, int32_t h, int32_t x, int32_t y) {
+  const bool portrait = t.rotation == FrameRotation::Portrait || t.rotation == FrameRotation::PortraitInverted;
+  const int32_t lw = portrait ? t.height : t.width, lh = portrait ? t.width : t.height;
+  return {x < 0 ? -x : 0, x + w > lw ? lw - x : w, y < 0 ? -y : 0, y + h > lh ? lh - y : h};
+}
+
 // XOReader: a packed 2-bit glyph (MSB first, rows packed together) into an
-// X4 plane, portrait rotation, like blitGlyphX4Portrait.
-inline bool blitPackedX4Portrait(const FrameTarget& t, const uint8_t* packed, int32_t w, int32_t h, int32_t x0,
-                                 int32_t y0, const uint8_t levelCoverage[4]) {
-  if (t.rotation != FrameRotation::Portrait) return false;
+// X4 plane.
+inline bool blitPackedX4(const FrameTarget& t, const uint8_t* packed, int32_t w, int32_t h, int32_t x0, int32_t y0,
+                         const uint8_t levelCoverage[4]) {
   uint8_t lo, hi;
   bool setBits;
   if (!x4PlaneRule(t.format, lo, hi, setBits)) return false;
@@ -101,49 +145,28 @@ inline bool blitPackedX4Portrait(const FrameTarget& t, const uint8_t* packed, in
     const uint8_t c4 = levelCoverage[l] >> 4;
     ink[l] = levelCoverage[l] != 0 && c4 >= lo && c4 < hi;
   }
-  const int32_t lw = t.height;
-  const int32_t lh = t.width;
-  for (int32_t gy = 0; gy < h; ++gy) {
-    const int32_t y = y0 + gy;
-    if (y < 0 || y >= lh) continue;
-    const uint8_t mask = static_cast<uint8_t>(0x80u >> (y & 7));
-    int32_t gx = 0, gxEnd = w;
-    if (x0 < 0) gx = -x0;
-    if (x0 + gxEnd > lw) gxEnd = lw - x0;
-    uint8_t* dst = t.framebuffer + static_cast<int32_t>(t.height - 1 - (x0 + gx)) * t.widthBytes + (y >> 3);
-    uint32_t i = static_cast<uint32_t>(gy * w + gx);
-    for (; gx < gxEnd; ++gx, ++i, dst -= t.widthBytes) {
-      const uint8_t level = (packed[i >> 2] >> (6 - 2 * (i & 3))) & 3;
-      if (!ink[level]) continue;
-      if (setBits) *dst |= mask;
-      else *dst &= static_cast<uint8_t>(~mask);
-    }
+  const GlyphClip clip = clipGlyph(t, w, h, x0, y0);
+  for (int32_t gy = clip.y0; gy < clip.y1; ++gy) {
+    const uint32_t first = static_cast<uint32_t>(gy * w + clip.x0);
+    walkRow(t, x0 + clip.x0, y0 + gy, clip.x1 - clip.x0, setBits, [&](int32_t k) {
+      const uint32_t i = first + static_cast<uint32_t>(k);
+      return ink[(packed[i >> 2] >> (6 - 2 * (i & 3))) & 3];
+    });
   }
   return true;
 }
 
-inline bool blitGlyphX4Portrait(const FrameTarget& t, const GlyphBitmap& g, int32_t x0, int32_t y0) {
-  if (t.rotation != FrameRotation::Portrait) return false;
+inline bool blitGlyphX4(const FrameTarget& t, const GlyphBitmap& g, int32_t x0, int32_t y0) {
   uint8_t lo, hi;  // coverage >> 4 must be in [lo, hi)
   bool setBits;    // gray planes set bits, the B/W plane clears them
   if (!x4PlaneRule(t.format, lo, hi, setBits)) return false;
-  const int32_t lw = t.height;  // logical width in portrait
-  const int32_t lh = t.width;
-  for (uint16_t gy = 0; gy < g.height; ++gy) {
-    const int32_t y = y0 + gy;
-    if (y < 0 || y >= lh) continue;
-    const uint8_t mask = static_cast<uint8_t>(0x80u >> (y & 7));
-    const uint8_t* src = g.pixels + static_cast<uint32_t>(gy) * g.width;
-    int32_t gx = 0, gxEnd = g.width;
-    if (x0 < 0) gx = -x0;
-    if (x0 + gxEnd > lw) gxEnd = lw - x0;
-    uint8_t* dst = t.framebuffer + static_cast<int32_t>(t.height - 1 - (x0 + gx)) * t.widthBytes + (y >> 3);
-    for (; gx < gxEnd; ++gx, dst -= t.widthBytes) {
-      const uint8_t c4 = src[gx] >> 4;
-      if (c4 < lo || c4 >= hi) continue;
-      if (setBits) *dst |= mask;
-      else *dst &= static_cast<uint8_t>(~mask);
-    }
+  const GlyphClip clip = clipGlyph(t, g.width, g.height, x0, y0);
+  for (int32_t gy = clip.y0; gy < clip.y1; ++gy) {
+    const uint8_t* src = g.pixels + static_cast<uint32_t>(gy) * g.width + clip.x0;
+    walkRow(t, x0 + clip.x0, y0 + gy, clip.x1 - clip.x0, setBits, [&](int32_t k) {
+      const uint8_t c4 = src[k] >> 4;
+      return c4 >= lo && c4 < hi;
+    });
   }
   return true;
 }
@@ -266,7 +289,7 @@ struct ImageBlit {
 // One glyph image packed at 2 bits per pixel (levels, MSB first).
 static void drawPacked(const FrameTarget& target, const uint8_t* pixels, int32_t w, int32_t h, int32_t x, int32_t y,
                        const uint8_t levelCoverage[4]) {
-  if (blitPackedX4Portrait(target, pixels, w, h, x, y, levelCoverage)) return;
+  if (blitPackedX4(target, pixels, w, h, x, y, levelCoverage)) return;
   for (int32_t gy = 0; gy < h; ++gy) {
     for (int32_t gx = 0; gx < w; ++gx) {
       const uint32_t i = static_cast<uint32_t>(gy * w + gx);
@@ -347,7 +370,7 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
           }
         }
         for (int s = 0; s < strikes && packed == nullptr; ++s) {
-          if (blitGlyphX4Portrait(target, *glyph, penX + glyph->xoff + s, run.baselineY + glyph->yoff)) continue;
+          if (blitGlyphX4(target, *glyph, penX + glyph->xoff + s, run.baselineY + glyph->yoff)) continue;
           for (uint16_t gy = 0; gy < glyph->height; ++gy) {
             const uint8_t* srcRow = glyph->pixels + static_cast<uint32_t>(gy) * glyph->width;
             const int32_t dy = run.baselineY + glyph->yoff + gy;
@@ -429,9 +452,12 @@ void PageRenderer::drawLevelsRow(const FrameTarget& t, int32_t x, int32_t y, con
       case FrameFormat::X4GrayMsb:
         if (level == 1 || level == 2) setBit(t, x + i, y);
         break;
-      default:
-        if (level >= 2) setBlack(t, x + i, y);
+      default: {
+        const int32_t px = x + i;
+        const bool ink = !t.dotImages ? level >= 2 : level == 3 || (level == 2 && ((px + y) & 1) != 0) || (level == 1 && (px & y & 1) != 0);
+        if (ink) setBlack(t, px, y);
         break;
+      }
     }
   }
 }

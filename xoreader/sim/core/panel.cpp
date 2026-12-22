@@ -839,12 +839,50 @@ void Reader::plainText(uint32_t cp, std::string* out) {
   }
 }
 
+// The run is stored as it is drawn, from left to right: right-to-left text is
+// in the reverse sequence.
+static bool isRightToLeft(const PageTextRun& run) {
+  for (uint32_t i = 0; i < run.len;) {
+    const uint32_t cp = decode(run.text, run.len, i);
+    if ((cp >= 0x590 && cp <= 0x8FF) || (cp >= 0xFB1D && cp <= 0xFDFF) || (cp >= 0xFE70 && cp <= 0xFEFC)) return true;
+  }
+  return false;
+}
+
+// The place of each character of a run, and the place after it.
+void Reader::runPlaces(const PageTextRun& run, std::vector<std::pair<uint32_t, uint32_t>>* out) const {
+  out->clear();
+  if (run.place == PageTextRun::kNoPlace) return;
+  std::vector<uint8_t> letters;  // a ligature is more than one character
+  for (uint32_t i = 0; i < run.len;) {
+    const uint32_t cp = decode(run.text, run.len, i);
+    letters.push_back(cp < 0xFB00 || cp > 0xFB06 ? 1 : cp == 0xFB03 || cp == 0xFB04 ? 3 : 2);
+  }
+  const bool rtl = isRightToLeft(run);
+  if (rtl) std::reverse(letters.begin(), letters.end());
+  const auto* step = reinterpret_cast<const uint8_t*>(run.text + run.len);
+  uint32_t left = *step++;
+  uint32_t at = openPage_.firstChar + run.place;
+  for (size_t k = 0; k < letters.size(); ++k) {
+    for (; left > 0 && step[0] == k; --left, step += 2) {
+      at += step[1];
+      if (step[1] == 0) letters[k] = 0;  // the hyphen of a cut word
+    }
+    out->push_back({at, at + letters[k]});
+    at += letters[k];
+  }
+  if (rtl) std::reverse(out->begin(), out->end());
+}
+
 void Reader::openPageWords(std::vector<PageWord>* out) {
   out->clear();
   if (!pageOpen_) return;
+  std::vector<std::pair<uint32_t, uint32_t>> places;
   for (uint16_t r = 0; r < openPage_.runCount; ++r) {
     const PageTextRun& run = openPage_.runs[r];
     if (run.styleFlags & kStyleInvisible) continue;
+    runPlaces(run, &places);
+    size_t nth = 0;  // character of the run
     // The pen moves as in PageRenderer::renderText.
     int32_t pen16 = run.x * 16;
     uint32_t prev = 0;
@@ -873,6 +911,8 @@ void Reader::openPageWords(std::vector<PageWord>* out) {
           if (!isIdeograph(first) && !isIdeograph(last)) {
             w.lastRun = r;
             w.end = word.end;
+            w.from = std::min(w.from, word.from);
+            w.to = std::max(w.to, word.to);
             w.width = static_cast<int16_t>(word.x + word.width - w.x);
             return;
           }
@@ -902,9 +942,16 @@ void Reader::openPageWords(std::vector<PageWord>* out) {
         word.start = static_cast<uint16_t>(at);
         word.baselineY = run.baselineY;
         word.sizePx = run.sizePx;
+        word.from = places.empty() ? 0 : places[nth].first;
+        word.to = places.empty() ? 0 : places[nth].second;
       }
       pen16 += params_.fine->advance16(cp, run.sizePx, run.styleFlags) + run.letterSpacingQ * 4;
       prev = cp;
+      if (open && !places.empty()) {
+        word.from = std::min(word.from, places[nth].first);
+        word.to = std::max(word.to, places[nth].second);
+      }
+      ++nth;
     }
     close(run.len);
     // A hyphen at the end of a line: a cut word, or one with its own hyphen.
@@ -915,14 +962,124 @@ void Reader::openPageWords(std::vector<PageWord>* out) {
   }
 }
 
+void Reader::openPageWiden(uint32_t* from, uint32_t* to) const {
+  if (!pageOpen_) return;
+  std::vector<std::pair<uint32_t, uint32_t>> places;
+  std::vector<std::pair<uint32_t, uint32_t>> marks;  // places of the punctuation, in the sequence of the text
+  for (uint16_t r = 0; r < openPage_.runCount; ++r) {
+    const PageTextRun& run = openPage_.runs[r];
+    runPlaces(run, &places);
+    size_t nth = 0;
+    for (uint32_t i = 0; i < run.len && nth < places.size(); ++nth) {
+      const uint32_t cp = decode(run.text, run.len, i);
+      const bool space = cp == ' ' || cp == 0xA0 || (cp >= 0x2000 && cp <= 0x200B) || cp == 0x202F || cp == 0x3000;
+      const bool dash = cp == 0x2E3A || cp == 0x2E3B || (cp >= 0x2012 && cp <= 0x2015);
+      if (!space && !dash && !isWordChar(cp) && places[nth].first < places[nth].second) marks.push_back(places[nth]);
+    }
+  }
+  std::sort(marks.begin(), marks.end());
+  for (const auto& mark : marks) {
+    if (mark.first == *to) *to = mark.second;
+  }
+  for (size_t k = marks.size(); k > 0; --k) {
+    if (marks[k - 1].second == *from) *from = marks[k - 1].first;
+  }
+}
+
+uint32_t Reader::openPageEnd() const {
+  uint32_t end = openPage_.firstChar;
+  std::vector<std::pair<uint32_t, uint32_t>> places;
+  for (uint16_t r = openPage_.runCount; pageOpen_ && r > 0 && end == openPage_.firstChar; --r) {
+    runPlaces(openPage_.runs[r - 1], &places);
+    for (const auto& place : places) end = std::max(end, place.second);
+  }
+  return end;
+}
+
+// The runs hold no spaces where the layout stretched them. The places tell
+// where the source has more: white space, when the page shows a gap there.
+bool Reader::openPageText(uint32_t from, uint32_t to, std::string* out) const {
+  if (!pageOpen_) return false;
+  std::vector<std::pair<uint32_t, uint32_t>> places;
+  const PageTextRun* before = nullptr;
+  uint32_t end = 0, last = 0;  // of the text so far: its place, its last character
+  bool cut = false;
+  for (uint16_t r = 0; r < openPage_.runCount; ++r) {
+    const PageTextRun& run = openPage_.runs[r];
+    if (run.styleFlags & kStyleInvisible) continue;
+    runPlaces(run, &places);
+    if (places.empty()) continue;
+    const bool rtl = isRightToLeft(run);
+    std::string text;
+    size_t nth = 0;
+    uint32_t first = UINT32_MAX, runEnd = 0, lastHere = 0, firstHere = 0;
+    bool cutHere = false;
+    for (uint32_t i = 0; i < run.len; ++nth) {
+      const uint32_t cp = decode(run.text, run.len, i);
+      const auto [a, b] = places[nth];
+      if (a == b) {
+        cutHere = i >= run.len;
+        continue;
+      }
+      if (a < from || a >= to) continue;
+      std::string one;
+      plainText(cp, &one);
+      text.insert(rtl ? 0 : text.size(), one);
+      if (firstHere == 0) firstHere = cp;
+      lastHere = cp;
+      first = std::min(first, a);
+      runEnd = std::max(runEnd, b);
+    }
+    if (text.empty()) continue;
+    if (before != nullptr && !cut) {
+      const int size = std::max(before->sizePx, run.sizePx);
+      const bool dropCap = before->len <= 4 && before->sizePx > run.sizePx * 3 / 2 && run.x > before->x;
+      const bool raised = ((before->styleFlags | run.styleFlags) & StyleSuperscript) != 0;
+      const bool newLine = !dropCap && (run.x < before->x || std::abs(run.baselineY - before->baselineY) > size * 4 / 5);
+      bool space = false;
+      if (newLine) {
+        // No white space in the source: a new block, or a break inside a word.
+        const auto joins = [](uint32_t cp) {
+          return cp == '-' || cp == '/' || cp == 0x2010 || (cp >= 0x2012 && cp <= 0x2015) || cp == 0x2026 ||
+                 isIdeograph(cp);
+        };
+        // "word<U+2060>—word": one character more in the source, but no space.
+        const bool joined = first == end + 1 && firstHere == 0x2014 && text.size() > 3 && text[3] != ' ';
+        space = (first > end && !joined) || (first <= end && !(raised || joins(last) || joins(firstHere)));
+      } else if (first > end) {
+        int32_t pen16 = before->x * 16;
+        uint32_t prev = 0;
+        for (uint32_t i = 0; i < before->len;) {
+          const uint32_t cp = decode(before->text, before->len, i);
+          if (prev != 0) pen16 += params_.fine->kerning16(prev, cp, before->sizePx, before->styleFlags);
+          pen16 += params_.fine->advance16(cp, before->sizePx, before->styleFlags) + before->letterSpacingQ * 4;
+          prev = cp;
+        }
+        space = run.x * 16 > pen16 + size * 3 / 2;  // a tenth of an em
+      }
+      if (space && out->size() > 0 && out->back() != ' ' && text[0] != ' ') *out += ' ';
+    }
+    *out += text;
+    before = &run;
+    end = runEnd;
+    last = lastHere;
+    cut = cutHere;
+  }
+  return cut;
+}
+
 std::string Reader::openPageWordText(const PageWord& word) const {
   std::string s;
   if (!pageOpen_ || word.run >= openPage_.runCount) return s;
   for (uint32_t r = word.run; r <= word.lastRun && r < openPage_.runCount; ++r) {
     const PageTextRun& run = openPage_.runs[r];
     const uint32_t end = r == word.lastRun ? word.end : run.len;
+    const bool rtl = isRightToLeft(run);
+    const size_t before = s.size();
     for (uint32_t i = r == word.run ? word.start : 0; i < end && i < run.len;) {
-      plainText(decode(run.text, run.len, i), &s);
+      std::string one;
+      plainText(decode(run.text, run.len, i), &one);
+      s.insert(rtl ? before : s.size(), one);
     }
   }
   return s;

@@ -77,6 +77,8 @@ struct LayoutParams {
   bool smallCaps = true;         // false: small caps show as the letters of the book's text
   bool oldstyleFigures = true;   // false: figures as high as capitals, also where the CSS asks for old-style ones
   bool ligatures = true;         // false: no ff, fi, fl (Arabic keeps its required ones)
+  enum class Images : uint8_t { Show, AltText, None };
+  Images images = Images::Show;  // AltText: the image's description in its place
   uint8_t wordSpacingPct = 100;  // width of a space
   int8_t letterSpacingQ = 0;     // added after each character, in 1/4 px, on top of the CSS
   // First-line indent of a <p> in % of its font size; -1: the book's. A
@@ -101,6 +103,15 @@ struct PageTextRun {
   uint16_t sizePx;     // resolved size — headings differ from body
   uint8_t styleFlags;  // StyleFlags bits
   int8_t letterSpacingQ = 0;  // XOReader: extra space after each character, in 1/4 px
+  // XOReader: the place of the first character, from Page::firstChar; the
+  // others follow it one by one. kNoPlace: the repeated header of a table.
+  // When it has a place, the bytes after the text say where the
+  // source has more characters than the run (collapsed white space, U+2060):
+  // text[len] = count, then for each a pair: the character of the run before
+  // which they are, in reading order, and how many. 0: that character is
+  // not in the source (a list marker, the hyphen of a cut word).
+  static constexpr uint16_t kNoPlace = 0xFFFF;
+  uint16_t place = kNoPlace;
   // XOReader: the run's kerning, stored in the page file so that drawing
   // needs no kerning tables: pairs of bytes (codepoints to skip, kerning
   // before the next one as int8 in 1/16 px). nullptr: ask the font.
@@ -137,12 +148,15 @@ struct Page {
   const PageLink* links;
   uint16_t linkCount;
   uint32_t pageIndex;  // 0-based within the chapter
-  // Chapter character offset (codepoints of extracted text) of this page's
-  // first text run. Whitespace collapse and entity resolution are layout-
-  // parameter independent, so this offset addresses the same place in the
-  // chapter at any font size or page geometry — it is the reading-position
-  // anchor that survives relayouts.
+  // XOReader: places in the chapter's text are source positions: the
+  // characters of the XHTML body before them, with all white space, without
+  // <style>, <script> and <rp>. No setting changes them, and they are the
+  // ones of CrossPoint and of its KOReader XPaths.
+  // charStart: the end of the text on the pages before, so that every place
+  // is on the last page whose charStart is not after it. firstChar: the
+  // first character on this page.
   uint32_t charStart;
+  uint32_t firstChar;
 };
 
 class PageSink {

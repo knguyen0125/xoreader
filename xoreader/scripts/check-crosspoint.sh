@@ -14,7 +14,7 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 PAGES=12
 [ "$1" = "--pages" ] && { PAGES="$2"; shift 2; }
 BIN="$ROOT/build/xo/bin/xo-render"
-OUT="$ROOT/out/crosspoint-check${XO_INTERRUPT:+-interrupt}"
+OUT="$ROOT/out/crosspoint-check${XO_INTERRUPT:+-interrupt$XO_INTERRUPT}"  # its own folder: runs can overlap
 mkdir -p "$OUT"
 one() {
   book="$1"

@@ -980,6 +980,7 @@ class LayoutEngine : public XmlHandler {
     }
     ++depth_;
     if (!inBody_ || suppress_ > 0) return;
+    if (strcmp(local, "rp") == 0) ++rubyParens_;
 
     // Resolve this element's style: the cascade over the built-in, user,
     // book and chapter sheets, then the inline style.
@@ -1013,7 +1014,7 @@ class LayoutEngine : public XmlHandler {
 
     // id="" anchors: record the chapter char offset for link/footnote jumps.
     if (const char* id = attrLocal(atts, "id")) {
-      sink_.onAnchor(ZipCatalog::hashPath(id), parCharBase_ + countChars(parText_, parLen_));
+      sink_.onAnchor(ZipCatalog::hashPath(id), sourceChars_);
     }
     if (strcmp(local, "a") == 0) {
       const char* href = attrLocal(atts, "href");
@@ -1038,13 +1039,17 @@ class LayoutEngine : public XmlHandler {
       if (src == nullptr) src = attrLocal(atts, "href");  // SVG xlink:href
       if (src != nullptr && !stack_[stackTop_].displayNone) {
         flushParagraph();
-        placeImage(src, decl);
+        if (params_.images == LayoutParams::Images::Show) placeImage(src, decl);
+        if (params_.images == LayoutParams::Images::AltText) placeAltText(attrLocal(atts, "alt"));
       }
     } else if (strcmp(local, "hr") == 0) {
       flushParagraph();
       if (decl.displayNone != 1) placeRule(decl);
     } else if (strcmp(local, "br") == 0) {
-      if (decl.displayNone != 1 && !stack_[stackTop_].displayNone) appendRaw('\n');
+      if (decl.displayNone != 1 && !stack_[stackTop_].displayNone) {
+        place_ = sourceChars_;
+        appendRaw('\n');
+      }
     } else if (block) {
       flushParagraph();
       latchParagraph(local, decl);
@@ -1078,6 +1083,7 @@ class LayoutEngine : public XmlHandler {
     }
     if (depth_ > 0) --depth_;
     if (!inBody_ || suppress_ > 0) return;
+    if (rubyParens_ > 0 && strcmp(local, "rp") == 0) --rubyParens_;
     popState();
     const bool block = cssOverflow_ == 0 && cssDepth_ > 0 ? cssBlock_[cssDepth_ - 1] : isBlockElement(local);
     // A container's bottom margin (its own paragraph's margin is applied when
@@ -1111,9 +1117,14 @@ class LayoutEngine : public XmlHandler {
       return;
     }
     if (failed_ || stopParse || !inBody_ || suppress_ > 0) return;
+    uint32_t place = sourceChars_;
+    if (rubyParens_ == 0) sourceChars_ += countChars(text, static_cast<uint32_t>(len));
     if (stack_[stackTop_].displayNone) return;
+    int counted = 0;
     for (int i = 0; i < len; ++i) {
       const char c = text[i];
+      for (; counted < i; ++counted) place += (static_cast<uint8_t>(text[counted]) & 0xC0) != 0x80 ? 1 : 0;
+      if ((static_cast<uint8_t>(c) & 0xC0) != 0x80) place_ = rubyParens_ == 0 ? place : sourceChars_;
       // XOReader: U+FEFF (zero-width no-break space) and U+2060 (word joiner)
       // take no space. Fonts rarely have glyphs for them.
       const auto* u = reinterpret_cast<const uint8_t*>(text + i);
@@ -1136,10 +1147,7 @@ class LayoutEngine : public XmlHandler {
         } else if (stack_[stackTop_].oldstyle && params_.font->covers(figureBlock::OLDSTYLE + d)) {
           cp = figureBlock::OLDSTYLE + d;
         }
-        if (pendingSpace_) {
-          appendRaw(' ');
-          pendingSpace_ = false;
-        }
+        appendPendingSpace();
         if (fracDenominator_ || digitRunEnd_ != parLen_ || digitRunLen_ >= sizeof(digitRun_)) {
           digitRunStart_ = parLen_;
           digitRunLen_ = 0;
@@ -1156,14 +1164,14 @@ class LayoutEngine : public XmlHandler {
             (spanCount_ == 0 || spans_[spanCount_ - 1].start <= digitRunStart_) &&
             params_.font->covers(figureBlock::NUMERATOR + digitRun_[0])) {
           parLen_ = digitRunStart_;
+          nextPlace_ -= digitRunLen_;  // the same characters again
+          keepPlaces_ = true;
           for (uint32_t k = 0; k < digitRunLen_; ++k) appendCodepoint(figureBlock::NUMERATOR + digitRun_[k]);
+          keepPlaces_ = false;
           fracDenominator_ = true;
         }
         digitRunLen_ = 0;
-        if (pendingSpace_) {
-          appendRaw(' ');
-          pendingSpace_ = false;
-        }
+        appendPendingSpace();
         appendCodepoint(0x2044);
         digitRunEnd_ = parLen_;
         i += 2;
@@ -1196,10 +1204,7 @@ class LayoutEngine : public XmlHandler {
         const uint32_t mapped =
             smallCaps ? smallCapFor(cased, (currentFlags() & kStyleAllSmallCaps) != 0) : cased;
         if (mapped != cp) {
-          if (pendingSpace_) {
-            appendRaw(' ');
-            pendingSpace_ = false;
-          }
+          appendPendingSpace();
           appendCodepoint(mapped);
           i += n - 1;
           continue;
@@ -1207,12 +1212,10 @@ class LayoutEngine : public XmlHandler {
       }
       if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
         // Collapse runs; drop leading white space and white space after a <br>.
+        if (!pendingSpace_) spacePlace_ = place_;
         pendingSpace_ = parLen_ > 0 && parText_[parLen_ - 1] != '\n';
       } else {
-        if (pendingSpace_) {
-          appendRaw(' ');
-          pendingSpace_ = false;
-        }
+        appendPendingSpace();
         appendRaw(c);
       }
     }
@@ -1228,7 +1231,7 @@ class LayoutEngine : public XmlHandler {
   }
 
   uint32_t pageCount() const { return pageCount_; }
-  uint32_t totalChars() const { return parCharBase_; }
+  uint32_t totalChars() const { return sourceChars_; }
   bool outOfMemory() const { return failed_; }
 
  private:
@@ -1392,15 +1395,6 @@ class LayoutEngine : public XmlHandler {
   }
   int32_t letterSpacing16(const Span& span) const { return letterSpacingQ(span) * 4; }
 
-  // XOReader: the width of a space that is a gap between two runs, as
-  // advance16For() measured it.
-  int32_t gapAdvance(const Span& span) const {
-    if (params_.wordSpacingPct == 100 && letterSpacingQ(span) == 0) {
-      return params_.font->advance(' ', spanSizePx(span), span.flags);
-    }
-    return round16(advance16For(' ', 0, span));
-  }
-
   uint8_t currentFlags() const { return stack_[stackTop_].flags; }
   uint16_t currentSizePct() const { return stack_[stackTop_].sizePct; }
 
@@ -1438,6 +1432,63 @@ class LayoutEngine : public XmlHandler {
     }
   }
 
+  // --- XOReader: source positions of the paragraph's text (Page::charStart)
+  // The text mostly has one character for one of the source. A step says
+  // where that starts again: after collapsed white space, a <br>, a marker.
+  struct PlaceStep {
+    uint16_t at;   // byte in parText_
+    uint16_t add;  // its source position, from paraPlace_
+  };
+  static constexpr uint16_t kMaxPlaceSteps = 128;
+  static constexpr uint8_t kMaxRunSteps = 12;
+  PlaceStep placeSteps_[kMaxPlaceSteps];
+  uint16_t placeStepCount_ = 0;
+  uint32_t paraPlace_ = 0;
+  uint32_t sourceChars_ = 0;  // characters of the body until now
+  uint32_t place_ = 0;        // of the character that onText handles
+  uint32_t spacePlace_ = 0;   // of the pending space
+  uint32_t nextPlace_ = 0;    // of the next character, when it follows the last one
+  uint32_t placedEnd_ = 0;    // after the last text or image placed on a page
+  bool keepPlaces_ = false;   // appended text that is not in the source
+  uint8_t rubyParens_ = 0;    // in <rp>: shown, but no source position
+
+  void appendPendingSpace() {
+    if (!pendingSpace_) return;
+    const uint32_t place = place_;
+    place_ = spacePlace_;
+    appendRaw(' ');
+    place_ = place;
+    pendingSpace_ = false;
+  }
+
+  void notePlace() {  // before a character goes to parText_[parLen_]
+    if (parLen_ == 0) {
+      placeStepCount_ = 0;
+      paraPlace_ = nextPlace_ = place_;
+      placeSteps_[placeStepCount_++] = {0, 0};
+    } else if (!keepPlaces_ && place_ != nextPlace_) {
+      const uint32_t add = place_ >= paraPlace_ ? place_ - paraPlace_ : 0;
+      if (placeStepCount_ == kMaxPlaceSteps) --placeStepCount_;  // not exact there, right again after it
+      placeSteps_[placeStepCount_++] = {static_cast<uint16_t>(parLen_), static_cast<uint16_t>(add < 0xFFFF ? add : 0xFFFF)};
+      nextPlace_ = place_;
+    }
+    ++nextPlace_;
+  }
+
+  uint32_t placeOf(uint32_t byte) const {
+    if (placeStepCount_ == 0) return sourceChars_;
+    uint16_t k = placeStepCount_ - 1;
+    while (k > 0 && placeSteps_[k].at > byte) --k;
+    return paraPlace_ + placeSteps_[k].add + countChars(parText_ + placeSteps_[k].at, byte - placeSteps_[k].at);
+  }
+  // The character at `byte` does not follow the one before it in the source.
+  bool placeStepAt(uint32_t byte) const {
+    for (uint16_t k = placeStepCount_; k > 1 && placeSteps_[k - 1].at >= byte; --k) {
+      if (placeSteps_[k - 1].at == byte) return true;
+    }
+    return false;
+  }
+
   void appendRaw(char c) {
     // Cut before a lead byte when its sequence might not fit, never mid-codepoint.
     const bool lead = (static_cast<uint8_t>(c) & 0xC0) != 0x80;
@@ -1454,6 +1505,7 @@ class LayoutEngine : public XmlHandler {
                               currentPendingMarginRootPct(), currentLink_, stack_[stackTop_].letterSpacingPct};
       pendingMarginRootPct_ = 0;
     }
+    if (lead) notePlace();
     parText_[parLen_++] = c;
   }
 
@@ -1587,6 +1639,19 @@ class LayoutEngine : public XmlHandler {
 
   // --- images ----------------------------------------------------------------
 
+  // The description of an image as a paragraph. It is not in the source text.
+  void placeAltText(const char* alt) {
+    if (alt == nullptr || alt[0] == 0) return;
+    place_ = sourceChars_;
+    keepPlaces_ = true;
+    appendRaw('[');
+    for (const char* p = alt; *p != 0 && parLen_ + 8 < kParTextCap; ++p) appendRaw(*p == '\n' || *p == '\t' || *p == '\r' ? ' ' : *p);
+    appendRaw(']');
+    keepPlaces_ = false;
+    markerEnd_ = parLen_;
+    flushParagraph();
+  }
+
   void placeImage(const char* src, const CssDecl& decl) {
     const size_t marked = scratch_.mark();
     const char* resolved =
@@ -1685,7 +1750,7 @@ class LayoutEngine : public XmlHandler {
     img.height = static_cast<uint16_t>(h);
     img.x = static_cast<int16_t>(params_.marginLeft + (contentW - w) / 2);
     img.y = pageY_;
-    if (runCount_ == 0 && imageCount_ == 1) pageCharStart_ = parCharBase_;
+    startPage(sourceChars_);
     pageY_ = static_cast<int16_t>(pageY_ + h + params_.baseSizePx / 2);
   }
 
@@ -2025,6 +2090,14 @@ class LayoutEngine : public XmlHandler {
         for (uint16_t k = 1; k < spanCount_; ++k) {
           spans_[k].start = static_cast<uint16_t>(spans_[k].start > at ? spans_[k].start - at : 0);
         }
+        dropCapPlace_ = placeOf(0);
+        const uint32_t first = placeStepAt(at) ? 0 : 1;  // the text after the letter
+        for (uint16_t k = 1; k < placeStepCount_; ++k) placeSteps_[k].at = static_cast<uint16_t>(placeSteps_[k].at - at);
+        if (first != 0) {
+          placeSteps_[0].add = 1;
+        } else {
+          placeSteps_[0].add = placeSteps_[1].add;
+        }
       }
     }
     // XOReader: drop cap metrics: the letter at its CSS size (the font file
@@ -2089,8 +2162,8 @@ class LayoutEngine : public XmlHandler {
       if (gap > after) after = gap;
       if (after > carryBeforePx_) carryBeforePx_ = after;
     }
-    parCharBase_ += countChars(parText_, parLen_);
     parLen_ = 0;
+    markerEnd_ = 0;
     spanCount_ = 0;
     pendingMarginRootPct_ = 0;
     pendingSpace_ = false;
@@ -2116,9 +2189,7 @@ class LayoutEngine : public XmlHandler {
       pageY_ += lineHeight;
       return;
     }
-    if (runCount_ == 0) {
-      pageCharStart_ = parCharBase_ + countChars(parText_, rec.start);
-    }
+    startPage(para_.dropCapCp != 0 && placeIdx_ == 0 ? dropCapPlace_ : placeOf(rec.start));
 
     const int32_t baseMaxWidth =
         params_.pageWidth - params_.marginLeft - params_.marginRight - para_.indentPx - para_.rightIndentPx;
@@ -2152,8 +2223,12 @@ class LayoutEngine : public XmlHandler {
     } else if (align == TextAlign::Center) {
       x += leftover / 2;
     }
-    const int32_t perGap = justify ? leftover / static_cast<int32_t>(gaps) : 0;
-    int32_t gapRemainder = justify ? leftover % static_cast<int32_t>(gaps) : 0;
+    // XOReader: the pen moves in 1/16 px, as in the measurement. With whole
+    // pixels, the errors of the words added up: a long line ended several
+    // pixels after the right edge.
+    int32_t x16 = x * 16;
+    const int32_t perGap16 = justify ? leftover * 16 / static_cast<int32_t>(gaps) : 0;
+    int32_t gapRemainder16 = justify ? leftover * 16 % static_cast<int32_t>(gaps) : 0;
 
     int16_t baselineY = static_cast<int16_t>(pageY_ + baselineOffset(sizePx));
 
@@ -2263,47 +2338,57 @@ class LayoutEngine : public XmlHandler {
         const Seg& logicalOwner = sg;
         if (logicalOwner.gapBefore || logicalOwner.spaceBefore) {
           if (logicalOwner.spaceBefore) {
-            x += gapAdvance(*logicalOwner.span);
+            x16 += advance16For(' ', 0, *logicalOwner.span);
           }
           if (justify) {
-            x += perGap;
-            if (gapRemainder > 0) { ++x; --gapRemainder; }
+            x16 += perGap16;
+            if (gapRemainder16 > 0) { ++x16; --gapRemainder16; }
           }
         } else if (logicalOwner.scriptGap) {
-          x += spanSizePx(*logicalOwner.span) / 4;
+          x16 += spanSizePx(*logicalOwner.span) * 4;
         } else if (logicalOwner.compressBefore) {
-          x -= spanSizePx(*logicalOwner.span) / 2;  // punctuation pair overlap
+          x16 -= spanSizePx(*logicalOwner.span) * 8;  // punctuation pair overlap
         }
       }
       if (sg.start == sg.span->start && sg.span->marginBeforeRootPct > 0) {
-        x += marginBeforePx(*sg.span);
+        x16 += marginBeforePx(*sg.span) * 16;
       }
       const bool lastLogical = sg.end == rec.end;
       const bool addHyphen = lastLogical && (rec.flags & kLineHyphen) != 0 && !paraRtl_;
-      if (!emitSeg(sg, addHyphen, baselineY, x, sizePx)) return;
+      if (!emitSeg(sg, addHyphen, baselineY, x16, sizePx)) return;
     }
+    placedEnd_ = placeOf(rec.end > 0 ? rec.end - 1 : 0) + 1;
     pageY_ += lineHeight;
+  }
+
+  uint16_t placeInPage(uint32_t byte, uint32_t end) const {
+    if (end <= markerEnd_) return PageTextRun::kNoPlace;
+    const uint32_t place = placeOf(byte < markerEnd_ ? markerEnd_ : byte);
+    const uint32_t delta = place >= pageFirstChar_ ? place - pageFirstChar_ : 0;
+    return static_cast<uint16_t>(delta < PageTextRun::kNoPlace ? delta : PageTextRun::kNoPlace);
   }
 
   // Emits one segment as a page run at x (advancing it). Splits pages when
   // run/arena capacity is hit. Returns false on stop/failure.
-  bool emitSeg(const Seg& sg, bool addHyphen, int16_t& baselineY, int32_t& x,
+  bool emitSeg(const Seg& sg, bool addHyphen, int16_t& baselineY, int32_t& x16,
                uint16_t sizePx) {
     int32_t segWidth = 0;
     const uint8_t runFlags = static_cast<uint8_t>(sg.span->flags | sg.extraFlags);
     const uint32_t segLen = sg.end - sg.start;
     // 2x: plain-text input is not validated UTF-8, and a stray continuation
     // byte re-encodes as two bytes.
-    const uint32_t copyLen = segLen * 2 + (addHyphen ? 1u : 0u) + 4;
+    const uint32_t copyLen = segLen * 2 + (addHyphen ? 1u : 0u) + 5;  // and a byte for the place steps
     if (runCount_ >= kMaxRunsPerPage) {
       emitPage();
       if (stopParse) return false;
+      startPage(placeOf(sg.start));
       baselineY = static_cast<int16_t>(pageY_ + baselineOffset(sizePx));
     }
     char* copy = static_cast<char*>(pageArena_.alloc(copyLen, 1));
     if (copy == nullptr) {
       emitPage();
       if (stopParse) return false;
+      startPage(placeOf(sg.start));
       baselineY = static_cast<int16_t>(pageY_ + baselineOffset(sizePx));
       copy = static_cast<char*>(pageArena_.alloc(copyLen, 1));
       if (copy == nullptr) {
@@ -2318,20 +2403,69 @@ class LayoutEngine : public XmlHandler {
     uint32_t outLen = 0;
     uint32_t ci = sg.start;
     uint32_t prevShaped = 0;
+    // XOReader: the run's place steps (PageTextRun::place).
+    uint8_t steps[2 * kMaxRunSteps];
+    uint8_t stepCount = 0;
+    uint32_t shown = 0;     // characters of the run
+    uint32_t missing = 0;   // characters of the source since the last one
+    uint32_t expected = 0;  // source characters from the last step
+    uint16_t step = 0;
+    while (step < placeStepCount_ && placeSteps_[step].at <= sg.start) ++step;
+    if (sg.start < markerEnd_) {
+      expected = placeOf(markerEnd_) - paraPlace_;
+    } else if (step > 0) expected = placeSteps_[step - 1].add + countChars(parText_ + placeSteps_[step - 1].at, sg.start - placeSteps_[step - 1].at);
     while (ci < sg.end) {
+      if (step < placeStepCount_ && placeSteps_[step].at <= ci) {
+        if (placeSteps_[step].add > expected) missing += placeSteps_[step].add - expected;
+        expected = placeSteps_[step++].add;
+      }
+      const uint32_t at = ci;
       uint32_t cp2 = decodeShaped(sg.end, ci, *sg.span);
+      if (at < markerEnd_) {
+        if (stepCount < kMaxRunSteps) {
+          steps[stepCount * 2] = static_cast<uint8_t>(shown);
+          steps[stepCount * 2 + 1] = 0;
+          ++stepCount;
+        }
+        while (step < placeStepCount_ && placeSteps_[step].at <= markerEnd_) ++step;
+      }
+      const uint32_t source = at < markerEnd_ ? 0 : countChars(parText_ + at, ci - at);
+      expected += source;
+      const bool noGlyph = cp2 == 0xAD || cp2 == 0x200B || cp2 == 0x2060 || cp2 == 0xFEFF;
+      if (!noGlyph) {
+        for (; missing > 0 && stepCount < kMaxRunSteps && shown < 256; ++stepCount) {
+          const uint32_t part = missing < 255 ? missing : 255;
+          steps[stepCount * 2] = static_cast<uint8_t>(shown);
+          steps[stepCount * 2 + 1] = static_cast<uint8_t>(part);
+          missing -= part;
+        }
+        const uint32_t letters = cp2 >= 0xFB00 && cp2 <= 0xFB06 ? (cp2 == 0xFB03 || cp2 == 0xFB04 ? 3 : 2) : 1;
+        ++shown;
+        if (source > letters) missing += source - letters;
+      } else {
+        missing += source;
+      }
       segWidth += advance16For(cp2, prevShaped, *sg.span, sg.extraFlags);
       prevShaped = cp2;
-      if (cp2 == 0xAD || cp2 == 0x200B || cp2 == 0x2060 || cp2 == 0xFEFF) continue;  // no glyph
+      if (noGlyph) continue;
       if (sg.level & 1) cp2 = bidiMirror(cp2);
       outLen += encodeUtf8(cp2, copy + outLen);
     }
-    segWidth = round16(segWidth);
     if ((sg.level & 1) && outLen > 1) reverseUtf8(copy, outLen);  // store visual order (L2)
     if (addHyphen) {
       copy[outLen++] = '-';
-      segWidth += params_.font->advance('-', spanSizePx(*sg.span), runFlags);
+      if (stepCount < kMaxRunSteps && shown < 256) {
+        steps[stepCount * 2] = static_cast<uint8_t>(shown);
+        steps[stepCount * 2 + 1] = 0;
+        ++stepCount;
+      }
+      segWidth += params_.font->advance('-', spanSizePx(*sg.span), runFlags) * 16;
     }
+    const uint32_t room = (copyLen - outLen - 1) / 2;  // copyLen has space for it: the text is mostly half of it
+    if (stepCount > room) stepCount = static_cast<uint8_t>(room);
+    copy[outLen] = static_cast<char>(stepCount);
+    memcpy(copy + outLen + 1, steps, stepCount * 2u);
+    const int32_t x = round16(x16);
     int16_t runBaseline = baselineY;
     if (sg.span->flags & StyleSuperscript) {
       // XOReader: raise by a third of the paragraph's size, as browsers do
@@ -2346,7 +2480,8 @@ class LayoutEngine : public XmlHandler {
                           runBaseline,
                           spanSizePx(*sg.span),
                           runFlags,
-                          static_cast<int8_t>(letterSpacingQ(*sg.span))};
+                          static_cast<int8_t>(letterSpacingQ(*sg.span)),
+                          placeInPage(sg.start, sg.end)};
     if (sg.span->link != 0 && linkCount_ < kMaxLinksPerPage) {
       const uint8_t li = static_cast<uint8_t>(sg.span->link - 1);
       const uint16_t sz = spanSizePx(*sg.span);
@@ -2355,18 +2490,31 @@ class LayoutEngine : public XmlHandler {
       pl.fragment = pageArena_.strdup(parLinkFrag_[li]);
       pl.x = static_cast<int16_t>(x);
       pl.y = static_cast<int16_t>(runBaseline - sz);
-      pl.width = static_cast<uint16_t>(segWidth > 0 ? segWidth : 1);
+      pl.width = static_cast<uint16_t>(segWidth > 16 ? round16(segWidth) : 1);
       pl.height = static_cast<uint16_t>(sz + sz / 4);
       if (pl.target == nullptr || pl.fragment == nullptr) --linkCount_;
     }
-    x += segWidth;
+    x16 += segWidth;
     return true;
   }
 
+  // The first text or image of a page.
+  void startPage(uint32_t firstChar) {
+    if (pageStarted_) return;
+    pageStarted_ = true;
+    pageFirstChar_ = firstChar;
+    pageCharStart_ = pageCount_ == 0 ? 0 : (placedEnd_ < firstChar ? placedEnd_ : firstChar);
+  }
+  uint32_t pageFirstChar_ = 0;
+  bool pageStarted_ = false;  // lines and the repeated header of a table do not count
+  uint32_t dropCapPlace_ = 0;
+
   void emitPage() {
     if (tableDepth_ > 0) tablePageBreak();  // XOReader: table lines on this page
+    startPage(sourceChars_);
+    pageStarted_ = false;
     Page page{runs_, runCount_, images_, imageCount_, links_, linkCount_, pageCount_,
-              pageCharStart_};
+              pageCharStart_, pageFirstChar_};
     ++pageCount_;
     if (!sink_.onPage(page)) stopParse = true;
     runCount_ = 0;
@@ -2503,6 +2651,7 @@ class LayoutEngine : public XmlHandler {
     int32_t width16 = 0;
     const bool atStart = parLen_ == 0;
     pendingSpace_ = false;
+    keepPlaces_ = true;
     for (uint8_t k = 0; k <= pendingMarkerLen_; ++k) {
       uint32_t cp = k < pendingMarkerLen_ ? pendingMarker_[k] : 0xA0;
       if (cp >= '0' && cp <= '9' && stack_[stackTop_].oldstyle &&
@@ -2514,6 +2663,8 @@ class LayoutEngine : public XmlHandler {
       appendCodepoint(cp);
     }
     if (atStart) para_.hangPx = static_cast<int16_t>((width16 + 8) >> 4);
+    if (atStart) markerEnd_ = parLen_;
+    keepPlaces_ = false;
     pendingMarkerLen_ = 0;
   }
 
@@ -2786,7 +2937,6 @@ class LayoutEngine : public XmlHandler {
     img.y = static_cast<int16_t>(y);
     img.width = static_cast<uint16_t>(w);
     img.height = static_cast<uint16_t>(h);
-    if (runCount_ == 0 && imageCount_ == 1) pageCharStart_ = parCharBase_;
   }
 
   // The column lines of a table from vStartY down to `endY` on this page.
@@ -2827,6 +2977,7 @@ class LayoutEngine : public XmlHandler {
       for (uint8_t k = 0; k < headRunCount_ && runCount_ < kMaxRunsPerPage; ++k) {
         PageTextRun r = headRuns_[k];
         r.baselineY = static_cast<int16_t>(r.baselineY + dy);
+        r.place = PageTextRun::kNoPlace;  // it is on the page of the real header
         runs_[runCount_++] = r;
       }
       for (uint8_t k = 0; k < headLineCount_; ++k) {
@@ -3004,7 +3155,7 @@ class LayoutEngine : public XmlHandler {
     img.height = static_cast<uint16_t>(thickness);
     img.x = static_cast<int16_t>(params_.marginLeft + inset + (contentW - w) / 2);
     img.y = pageY_;
-    if (runCount_ == 0 && imageCount_ == 1) pageCharStart_ = parCharBase_;
+    startPage(sourceChars_);
     pageY_ = static_cast<int16_t>(pageY_ + thickness);
     carryBeforePx_ = bottom;
   }
@@ -3048,16 +3199,20 @@ class LayoutEngine : public XmlHandler {
   // XOReader: the drop cap's run, beside the first lines: its baseline on
   // the baseline of the last line beside it.
   void placeDropCap(uint16_t sizePx, int16_t lineHeight) {
-    char* text = static_cast<char*>(pageArena_.alloc(4, 1));
+    char* text = static_cast<char*>(pageArena_.alloc(5, 1));
     if (text == nullptr || runCount_ >= kMaxRunsPerPage) return;
     const uint32_t len = encodeUtf8(para_.dropCapCp, text);
+    text[len] = 0;  // no place steps
     runs_[runCount_++] = {text,
                           static_cast<uint16_t>(len),
                           static_cast<int16_t>(params_.marginLeft + para_.indentPx),
                           static_cast<int16_t>(pageY_ + baselineOffset(sizePx) + (para_.dropCapLines - 1) * lineHeight),
                           para_.dropCapPx,
                           static_cast<uint8_t>(para_.baseFlags & ~(kStyleSmallCaps | kStyleAllSmallCaps)),
-                          0};
+                          0,
+                          static_cast<uint16_t>(dropCapPlace_ - pageFirstChar_ < PageTextRun::kNoPlace
+                                                    ? dropCapPlace_ - pageFirstChar_
+                                                    : PageTextRun::kNoPlace)};
     dropCapBottomY_ = pageY_ + para_.dropCapLines * lineHeight;
     dropCapPage_ = pageCount_;
   }
@@ -3100,8 +3255,8 @@ class LayoutEngine : public XmlHandler {
   const ProbedImage* probed_ = nullptr;  // pre-scanned image dimensions
   uint16_t probedCount_ = 0;
   bool lastBreakShy_ = false;   // last ALLOWBREAK sat on a soft hyphen
-  uint32_t parCharBase_ = 0;    // chapter chars before the current paragraph
   uint32_t pageCharStart_ = 0;  // anchor of the page being assembled
+  uint32_t markerEnd_ = 0;      // XOReader: the list marker's end in the paragraph's text
   bool failed_ = false;
 };
 

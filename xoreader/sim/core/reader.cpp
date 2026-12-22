@@ -69,6 +69,7 @@ void setTextOptions(const Options& o, LayoutParams* p) {
   p->smallCaps = o.smallCaps;
   p->oldstyleFigures = o.oldstyleFigures;
   p->ligatures = o.ligatures;
+  p->images = static_cast<LayoutParams::Images>(o.images < 3 ? o.images : 0);
   p->wordSpacingPct = o.wordSpacingPct;
   p->letterSpacingQ = o.letterSpacingQ;
   p->indentPct = o.indentPct;
@@ -1226,7 +1227,7 @@ uint32_t Reader::pageChar(size_t chapterIndex, uint32_t page) {
   return pages.charStart(page);
 }
 
-int32_t Reader::pageForChar(size_t chapterIndex, uint32_t at) {
+int32_t Reader::pageForChar(size_t chapterIndex, uint32_t at, uint32_t hint) {
   if (chapterIndex >= chapters_.size() || pageOpen_) return -1;
   const ChapterInfo& info = chapters_[chapterIndex];
   if (!info.laidOut || info.pages == 0) return -1;
@@ -1234,7 +1235,8 @@ int32_t Reader::pageForChar(size_t chapterIndex, uint32_t at) {
   if (openChapterFile(pages, chapterIndex) != BookStatus::Ok) return -1;
   // Of a part of the chapter, only a page before the last one is certain.
   if (info.partial && pages.charStart(info.pages - 1) <= at) return -1;
-  return static_cast<int32_t>(pages.pageForChar(at));
+  const uint32_t page = pages.pageForChar(at);
+  return static_cast<int32_t>(hint < page && pages.charStart(hint) == pages.charStart(page) ? hint : page);
 }
 
 bool Reader::forEachPage(size_t chapterIndex, const std::function<bool(const Page&)>& visit) {

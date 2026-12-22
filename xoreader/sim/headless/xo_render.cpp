@@ -70,7 +70,20 @@ void makeDirs(const std::string& dir) {
 
 }  // namespace
 
+// The pixel of the X4's panel (800 x 480) for a pixel of the page, as in
+// CrossPoint's GfxRenderer (rotateCoordinates).
+static void panelPixel(freeink::book::FrameRotation rotation, int x, int y, int* px, int* py) {
+  using freeink::book::FrameRotation;
+  switch (rotation) {
+    case FrameRotation::Portrait: *px = y, *py = 479 - x; break;
+    case FrameRotation::PortraitInverted: *px = 799 - y, *py = x; break;
+    case FrameRotation::UpsideDown: *px = 799 - x, *py = 479 - y; break;
+    case FrameRotation::None: *px = x, *py = y; break;
+  }
+}
+
 int main(int argc, char** argv) {
+  auto rotation = freeink::book::FrameRotation::Portrait;
   bool checkPlanes = false;
   int workKb = 0;  // --work KB: one block for layout and drawing, as on the X4
   // --crosspoint: the engine set-up of the CrossPoint firmware: book open and
@@ -102,6 +115,18 @@ int main(int argc, char** argv) {
     else if (arg == "--no-hyphenate") options.hyphenate = false;
     else if (arg == "--hyphenate") options.hyphenate = true;
     else if (arg == "--aa") options.antialias = true;
+    else if (arg == "--turn" && a + 1 < argc) {  // how the X4 is held: portrait, inverted, landscape, landscape-inverted
+      using freeink::book::FrameRotation;
+      const std::string turn = argv[++a];
+      rotation = turn == "inverted"             ? FrameRotation::PortraitInverted
+                 : turn == "landscape"          ? FrameRotation::None
+                 : turn == "landscape-inverted" ? FrameRotation::UpsideDown
+                                                : FrameRotation::Portrait;
+      if (rotation == FrameRotation::None || rotation == FrameRotation::UpsideDown) {
+        options.pageWidth = 800;
+        options.pageHeight = 480;
+      }
+    }
     else if (arg == "--no-repeat-thead") options.repeatTableHeader = false;
     else if (arg == "--check-x4-planes") checkPlanes = true;
     else if (arg == "--x4-limit" && a + 1 < argc) x4LimitKb = atoi(argv[++a]);
@@ -119,6 +144,7 @@ int main(int argc, char** argv) {
     else if (arg == "--no-small-caps") options.smallCaps = false;
     else if (arg == "--no-oldstyle") options.oldstyleFigures = false;
     else if (arg == "--no-ligatures") options.ligatures = false;
+    else if (arg == "--images" && a + 1 < argc) options.images = static_cast<uint8_t>(atoi(argv[++a]));  // 0 show, 1 text, 2 none
     else if (arg == "--word-space" && a + 1 < argc) options.wordSpacingPct = static_cast<uint8_t>(atoi(argv[++a]));
     else if (arg == "--letter-space" && a + 1 < argc) options.letterSpacingQ = static_cast<int8_t>(atoi(argv[++a]));
     else if (arg == "--indent-pct" && a + 1 < argc) options.indentPct = static_cast<int16_t>(atoi(argv[++a]));
@@ -261,11 +287,12 @@ int main(int argc, char** argv) {
         std::vector<uint8_t> bw(48000, 0xFF);
         reader.beginPage(c, p);
         const bool hasImages = reader.openPageHasImages();
-        reader.drawOpenPage(FrameTarget{bw.data(), 800, 480, 100, FrameFormat::X4Sharp, FrameRotation::Portrait});
+        reader.drawOpenPage(FrameTarget{bw.data(), 800, 480, 100, FrameFormat::X4Sharp, rotation});
         reader.endPage();
         for (int y = 0; y < image.height && !hasImages; ++y) {
           for (int x = 0; x < image.width; ++x) {
-            const int px = y, py = 479 - x;
+            int px, py;
+            panelPixel(rotation, x, y, &px, &py);
             const bool ink = (bw[static_cast<size_t>(py) * 100 + px / 8] & (0x80 >> (px % 8))) == 0;
             if (ink != (image.gray[static_cast<size_t>(y) * image.width + x] < 128)) ++sharpDiff;
           }
@@ -283,7 +310,7 @@ int main(int argc, char** argv) {
         reader.beginPage(c, p);
         for (int k = 0; k < 3; ++k) {
           FrameTarget t{planes[k], static_cast<int16_t>(pw), static_cast<int16_t>(ph), static_cast<int16_t>(wb),
-                        formats[k], FrameRotation::Portrait};
+                        formats[k], rotation};
           reader.drawOpenPage(t);
         }
         if (getenv("XO_STORE_TRACE") != nullptr) {
@@ -295,7 +322,8 @@ int main(int argc, char** argv) {
         uint32_t diff = 0;
         for (int y = 0; y < image.height; ++y) {
           for (int x = 0; x < image.width; ++x) {
-            const int px = y, py = ph - 1 - x;  // portrait: 90 degrees clockwise
+            int px, py;
+            panelPixel(rotation, x, y, &px, &py);
             const size_t byte = static_cast<size_t>(py) * wb + px / 8;
             const uint8_t bit = static_cast<uint8_t>(0x80 >> (px % 8));
             const bool ink = (bw[byte] & bit) == 0, l = (lsb[byte] & bit) != 0, m = (msb[byte] & bit) != 0;

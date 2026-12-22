@@ -24,7 +24,7 @@ import argparse, glob, os, struct, subprocess, sys, time, zlib
 
 SCREENS = {b"Home", b"EpubReader", b"EpubReaderMenu", b"EpubReaderChapterSelection", b"XoPanel", b"XoPrepare",
            b"Library", b"FileBrowser", b"Settings", b"SettingsList",
-           b"TextSettings"}
+           b"TextSettings", b"EpubReaderClippings", b"EpubReaderBookmarks", b"DictionaryDefinition", b"QrDisplay"}
 
 
 def write_png(path, width, height, rows):

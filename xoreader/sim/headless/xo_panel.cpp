@@ -3,6 +3,7 @@
 //
 //   xo-panel --notes BOOK.epub               open the note of every link with a fragment; counts
 //   xo-panel --anchors BOOK.epub             the page of every link's id in its chapter
+//   xo-panel --places BOOK.epub              the place of every word in its chapter's text (tests/places.py)
 //   xo-panel --show C P [--out DIR] BOOK     page P of chapter C (from 0): its words, its notes as PNG
 //   xo-panel --text FILE.xhtml [--out DIR] BOOK   lay a text out as a dictionary definition would be
 //
@@ -73,12 +74,13 @@ bool drawPanel(xo::Reader& r, uint32_t n, Frame& f, Place place, Under under) {
 int main(int argc, char** argv) {
   xo::Options options;
   std::string outDir = "out/panel", book, textFile;
-  bool notes = false, anchors = false;
+  bool notes = false, anchors = false, placesOf = false;
   int chapter = -1, page = 0, limit = -1, which = -1;
   for (int a = 1; a < argc; ++a) {
     const std::string arg = argv[a];
     if (arg == "--notes") notes = true;
     else if (arg == "--anchors") anchors = true;
+    else if (arg == "--places") placesOf = true;
     else if (arg == "--show" && a + 2 < argc) { chapter = atoi(argv[++a]); page = atoi(argv[++a]); }
     else if (arg == "--text" && a + 1 < argc) textFile = argv[++a];
     else if (arg == "--out" && a + 1 < argc) outDir = argv[++a];
@@ -193,6 +195,33 @@ int main(int argc, char** argv) {
           reader.endPage();
         });
         xo::writeGrayPng(outDir + "/note" + std::to_string(k) + "_" + std::to_string(n) + ".png", f.px.data(), kW, kH);
+      }
+    }
+    return 0;
+  }
+
+  if (placesOf) {
+    for (size_t c = 0; c < reader.chapterCount() && (limit < 0 || static_cast<int>(c) < limit); ++c) {
+      const xo::ChapterInfo info = reader.layoutChapter(c);
+      printf("C %zu %u\n", c, info.pages);
+      for (uint32_t p = 0; p < info.pages; ++p) {
+        const uint32_t start = reader.pageChar(c, p);
+        const int32_t back = reader.pageForChar(c, start, p);
+        if (!reader.beginPage(c, p)) continue;
+        printf("P %u %u %u %d\n", p, start, reader.openPageData().firstChar, back);
+        std::vector<xo::Reader::PageWord> words;
+        reader.openPageWords(&words);
+        for (const auto& w : words) {
+          printf("W %u %u %d %s\n", w.from, w.to, w.hyphen ? 1 : 0, reader.openPageWordText(w).c_str());
+        }
+        while (!words.empty() && words.front().from == words.front().to) words.erase(words.begin());
+        if (!words.empty() && words.front().from < words.back().to) {
+          std::string text;
+          reader.openPageText(words.front().from, words.back().to, &text);
+          std::replace(text.begin(), text.end(), '\n', ' ');
+          printf("T %u %u - %s\n", words.front().from, words.back().to, text.c_str());
+        }
+        reader.endPage();
       }
     }
     return 0;

@@ -4,7 +4,7 @@ This file tells a new agent (or person) what XOReader is, what is done, how to b
 
 **Rule: keep this file current.** When a change adds a feature, a measurement, a pitfall or an open task, update the matching section in the same commit. Update the "Last updated" line.
 
-Last updated: 2026-12-22 (fonts from /fonts, font build in xoreader/fonts, Text Settings with the engine).
+Last updated: 2026-12-22 (source positions, clippings, landscape, Noto Sans as the default font, text files).
 
 ## 1. What XOReader is
 
@@ -101,7 +101,8 @@ Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the no
 | Settings | `EpubReaderActivity::layoutXo` turns `SETTINGS` into `XoReaderBook::Layout`; the engine takes them as `xo::Options`. Alignment and line height are a user stylesheet, the others are in `LayoutParams` (`setTextOptions`). New ones: `dropCaps`, `smallCaps`, `oldstyleFigures`, `ligatures` (all on), `smoothText` (off). CrossPoint's other fields keep their meaning; line spacing 7 and indent 6 are "Book's Style". |
 | Indent and extra spacing | For a `<p>` outside lists and tables. A paragraph for which the book sets indent 0 (after a heading, in verse) keeps it. Extra spacing: at least half a line after each paragraph; a larger margin of the book wins. |
 | Screen | `XoTextSettingsActivity` (tabs Font, Size, Layout, Style). Its sample is laid out by the engine as a panel over an open book: the reader's, else `/xo/book.epub`, else the newest recent book. A change takes 0.2 s (0.4-0.6 s after a new font or size) + the refresh. |
-| Position | The reading position is a character of the chapter's text (`progress.bin`, offset), so a change of the settings opens the same text (`Reader::pageForChar`, `buildToChar`). It stays until a page turn (`xoKeptText`). |
+| Position | The reading position is a place in the chapter's text (`progress.bin`, offset), so a change of the settings opens the same text (`Reader::pageForChar`, `buildToChar`). It stays until a page turn (`xoKeptText`). |
+| Places in the text | A place counts the characters of the XHTML body as CrossPoint and its KOReader XPaths do: with all white space, without `<style>`, `<script>`, `<title>` and `<rp>` (`Page::charStart`, `firstChar`, `PageTextRun::place`). A run stores where the source has more characters than the page (`PageTextRun`, "steps"). `tests/places.py` compares the place of every word and the page texts with the source: 1.4 million words, 0 wrong. |
 | Old page files | When the settings change, the background work deletes the pages of the old ones, after it prepared the next chapters (`Reader::removeOldPages`, about 70 ms for each chapter; `gens.bin` lists the settings that have pages). Every prepared book must be prepared again. |
 | Anti-aliasing | Style tab, off by default. The page shows after the normal refresh; the gray edges come 0.43 s later (planes 0.21, refresh 0.145, restore 0.07 s). A press before them skips them. Human saw no difference in the text (2026-12-22), although the gray refresh ran on every page: the hinted, darkened font has only 18 % gray ink pixels (1.7 % of the page); without hinting 32 %. |
 | Images | Always in 4 gray levels, with the same second refresh (0.4-0.8 s more on such pages), also when text anti-aliasing is off. In the first frame every gray of an image is black. A panel over a page (note, definition) has only that frame. |
@@ -191,7 +192,7 @@ Older items:
 
 ## 3. Build and test (host)
 
-**Run `xoreader/test.sh` before every commit that touches `xoreader/`.** It builds the host tools, checks that the engine uses no CrossPoint header, checks `BuiltInSheet.inc`, runs the CSS probe, and compares 1,385 rendered pages (the feature book with and without AA and with three sets of text settings, plus 10 corpus books at `--work 64`) and the page counts with `tests/golden`. About 30 s. After an intended change: look at the new pages in `out/test/changed/` (the old feature book pages are in `tests/golden/feature/`), then run `./test.sh --update` and commit the new references with the change. The corpus books are listed in `tests/golden/corpus.txt` (not in git; `$CORPUS`, default `~/books`).
+**Run `xoreader/test.sh` before every commit that touches `xoreader/`.** It builds the host tools, checks that the engine uses no CrossPoint header, checks `BuiltInSheet.inc`, runs the CSS probe, and compares 1,385 rendered pages (the feature book with and without AA and with three sets of text settings, plus 10 corpus books at `--work 64`) and the page counts with `tests/golden`. It also checks the place of each word in the source, and the frame in landscape and upside down (`xo-render --turn`). About 45 s; independent parts run at the same time. After an intended change: look at the new pages in `out/test/changed/` (the old feature book pages are in `tests/golden/feature/`), then run `./test.sh --update` and commit the new references with the change. The corpus books are listed in `tests/golden/corpus.txt` (not in git; `$CORPUS`, default `~/books`).
 
 
 ```sh
@@ -289,6 +290,7 @@ These numbers come from the "spike", with another memory set-up. Section 2 has t
 39. **A screenshot shows only the black and white frame.** The gray levels of anti-aliasing are not in it: ask Human how a page looks.
 40. **Low memory: the limits.** `Reader::setMemoryLeft` tells the engine the free heap. Below 24 KB a stopped layout ends instead of a pause (its pages stay), below 72 KB an image decode goes without the stylesheet, and below 12 KB no further chapter is laid out ahead (`prepareAhead`). The `[PREP]` and `[LAYOUT]` log lines end with the lowest free memory of that piece of work: look there first. `Min Free` is of the whole time since the start.
 41. **An XML pass outside the layout takes 10 KB of heap.** Give it a pool in the lent block (`ScanPool` in `extractChapterFiles`). The search for images did not, and took Book E down to 4.9 KB.
+42. **On a line, move the pen in 1/16 px and round only the position of a run.** Whole pixels for each word and space added up: with 15 words, a justified line ended 6 px too far to the right (`placeLine`, `emitSeg`).
 
 ## 7. Working agreements with the user
 

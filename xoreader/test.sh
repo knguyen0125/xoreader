@@ -49,7 +49,10 @@ fi
 
 # The memory checker finds writes outside a block, which a normal host run
 # survives and the X4 does not.
-echo "== memory checker (CrossPoint set-up)"
+# It runs beside the renders; its result is read before the panel tests, which
+# use its build.
+memory_checker() {
+  bad=0
 if BUILD_NAME=asan XO_EXTRA_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=address" scripts/build.sh >"$ROOT/out/asan-build.txt" 2>&1; then
   if build/asan/bin/xo-render --crosspoint --pages 3 --out out/asan --cache "out/asan/cache-$$" "$FEATURE" >out/asan.txt 2>&1 \
     && build/asan/bin/xo-render --crosspoint --interrupt 7 --pages 3 --out out/asan --cache "out/asan/cache2-$$" "$FEATURE" >>out/asan.txt 2>&1 \
@@ -57,13 +60,17 @@ if BUILD_NAME=asan XO_EXTRA_FLAGS="-fsanitize=address,undefined -fno-sanitize-re
     echo "   clean"
   else
     grep -m4 "ERROR: AddressSanitizer\|runtime error" out/asan.txt | sed 's/^/   /'
-    fail=1
+    bad=1
   fi
   rm -rf "out/asan/cache-$$" "out/asan/cache2-$$"
 else
   echo "   the build failed: out/asan-build.txt"
-  fail=1
+  bad=1
 fi
+  return "$bad"
+}
+memory_checker >"$ROOT/out/memory-checker.txt" 2>&1 &
+checker=$!
 
 echo "== built-in stylesheet"
 scripts/gen-builtin-sheet.sh --check
@@ -95,14 +102,20 @@ echo "== renders"
 crossbooks=""
 [ -f "$FEATURE" ] || { echo "no feature book at $FEATURE (run tests/se-features/build.sh)" >&2; exit 1; }
 mkdir -p "$OUT/counts"
+renders=""
 names="feature feature-aa feature-plain feature-spaced feature-nocss"
 render feature "$FEATURE" &
+renders="$renders $!"
 render feature-aa "$FEATURE" --aa &
+renders="$renders $!"
 # The text settings of the reader (Options in sim/core/reader.h).
 render feature-plain "$FEATURE" --no-drop-caps --no-small-caps --no-oldstyle --no-ligatures \
   --line-height 1.2 --indent-pct 50 --gap-pct 50 &
+renders="$renders $!"
 render feature-spaced "$FEATURE" --word-space 150 --letter-space 4 --align left &
+renders="$renders $!"
 render feature-nocss "$FEATURE" --no-book-style --focus --letter-space -4 --indent-pct 100 &
+renders="$renders $!"
 while IFS= read -r rel; do
   case "$rel" in ''|'#'*) continue ;; esac
   book="$CORPUS/$rel"
@@ -113,10 +126,11 @@ while IFS= read -r rel; do
   name="$(basename "$rel" .epub | tr -c 'A-Za-z0-9_.-\n' '_' | cut -c1-48)"
   names="$names corpus-$name"
   render "corpus-$name" "$book" --work 64 --pages 2 &
+renders="$renders $!"
   crossbooks="$crossbooks$book
 "
 done <"$GOLD/corpus.txt"
-wait
+for job in $renders; do wait "$job"; done
 for name in $names; do cat "$OUT/counts/$name"; done >"$OUT/counts.tsv"
 (cd "$OUT/renders" && find . -name '*.png' | sort | xargs shasum -a 256) >"$OUT/pages.sha256"
 echo "   $(wc -l <"$OUT/pages.sha256" | tr -d ' ') pages rendered"
@@ -129,6 +143,7 @@ if [ "$UPDATE" = 1 ]; then
   cp "$OUT/pages.sha256" "$GOLD/pages.sha256"
   cp "$OUT/counts.tsv" "$GOLD/counts.tsv"
   echo "== references updated in tests/golden"
+  wait "$checker" || { cat "$ROOT/out/memory-checker.txt"; fail=1; }
   exit "$fail"
 fi
 
@@ -153,6 +168,10 @@ else
   echo "   all pages match"
 fi
 
+echo "== memory checker (CrossPoint set-up)"
+wait "$checker" || fail=1
+cat "$ROOT/out/memory-checker.txt"
+
 # The memory set-up of the CrossPoint firmware must give the same pages.
 echo "== CrossPoint set-up"
 rm -rf "$OUT/crosspoint.txt"
@@ -165,13 +184,27 @@ fi
 
 # Chapters prepared in the background, with a stop at any moment.
 echo "== preparation with random stops"
-echo "$crossbooks$FEATURE" | tr '\n' '\0' | XO_INTERRUPT=5 xargs -0 scripts/check-crosspoint.sh --pages 2 >"$OUT/interrupt.txt"
-echo "$FEATURE" | tr '\n' '\0' | XO_NO_SWAP=1 XO_INTERRUPT=6 xargs -0 scripts/check-crosspoint.sh --pages 2 >>"$OUT/interrupt.txt"
-echo "$FEATURE" | tr '\n' '\0' | XO_LOW_MEMORY=1 XO_INTERRUPT=7 xargs -0 scripts/check-crosspoint.sh --pages 2 >>"$OUT/interrupt.txt"
+echo "$crossbooks$FEATURE" | tr '\n' '\0' | XO_INTERRUPT=5 xargs -0 scripts/check-crosspoint.sh --pages 2 >"$OUT/interrupt5.txt" &
+echo "$FEATURE" | tr '\n' '\0' | XO_NO_SWAP=1 XO_INTERRUPT=6 xargs -0 scripts/check-crosspoint.sh --pages 2 >"$OUT/interrupt6.txt" &
+echo "$FEATURE" | tr '\n' '\0' | XO_LOW_MEMORY=1 XO_INTERRUPT=7 xargs -0 scripts/check-crosspoint.sh --pages 2 >"$OUT/interrupt7.txt" &
+wait
+cat "$OUT"/interrupt[567].txt >"$OUT/interrupt.txt"
 if grep -v '^PASS' "$OUT/interrupt.txt"; then
   fail=1
 else
   echo "   $(wc -l <"$OUT/interrupt.txt" | tr -d ' ') books: every page the same"
+fi
+
+# The X4 held in each way: the 1-bit frame must equal the page.
+for turn in inverted landscape landscape-inverted; do
+  build/xo/bin/xo-render --crosspoint --turn $turn --out "$OUT/turn-$turn" --cache "$OUT/turn-$turn/cache" "$FEATURE" >"$OUT/turn-$turn.txt" 2>&1 &
+done
+wait
+if [ "$(cat "$OUT"/turn-*.txt | grep -c '1-bit frames: 0 pixels differ')" = 3 ]; then
+  echo "   landscape and upside down: every frame the same as its page"
+else
+  echo "   landscape or upside down: frames differ ($OUT/turn-*.txt)"
+  fail=1
 fi
 
 # After a change of the settings, only the page files of the new ones stay.
@@ -209,6 +242,21 @@ done
 build/asan/bin/xo-panel --notes --out "$P/asan" "$FEATURE" >"$P/asan1.txt" 2>&1 &
 build/asan/bin/xo-panel --text "$ROOT/tests/panel/definition.html" --out "$P/asan2" "$FEATURE" >"$P/asan2.txt" 2>&1 &
 wait
+# The place of every word in the source: the reading position, clippings and
+# the KOReader sync use it.
+echo "$crossbooks$FEATURE" >"$P/all.txt"
+n=0
+while IFS= read -r book; do
+  n=$((n + 1))
+  (build/xo/bin/xo-panel --places --limit 60 --out "$P/places$n" "$book" 2>/dev/null | tests/places.py "$book" >"$P/places$n.txt" 2>&1 || echo "  $book" >>"$P/places-failed.txt") &
+done <"$P/all.txt"
+wait
+echo "   places: $(cat "$P"/places[0-9]*.txt | awk '/^places:/ { p += $2; w += $4; b += $(NF - 1) } END { print p " pages, " w " words, " b " wrong" }')"
+if [ -f "$P/places-failed.txt" ]; then
+  cat "$P/places-failed.txt"
+  cat "$P"/places[0-9]*.txt | grep "^  " | head -12 | sed 's/^/   /'
+  fail=1
+fi
 cat "$P"/[0-9]*.txt | grep "links" | sed 's/^/   /'
 cat "$P"/[0-9]*.txt | grep "links" | grep -v " 0 failed" >/dev/null && fail=1
 for f in "$P/anchors.txt" "$P/anchors2.txt"; do

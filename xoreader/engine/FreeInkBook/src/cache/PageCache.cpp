@@ -10,7 +10,7 @@ namespace book {
 
 namespace {
 
-constexpr uint16_t kFormatVersion = 5;  // v3: link records + anchor table; v5: anchor blocks between the pages
+constexpr uint16_t kFormatVersion = 6;  // v3: link records + anchor table; v5: anchor blocks between the pages; v6: source positions
 // The first entry of the anchor table when there are blocks: this, then the offset of the last block.
 constexpr uint32_t kAnchorBlocks = 0xFFFFFFFFu;
 constexpr uint32_t kHeaderSize = 12;
@@ -67,7 +67,7 @@ static BookStatus decodePageBlob(const uint8_t* blob, uint32_t blobLen, uint32_t
 // breaking rules, spacing math) — stale caches would otherwise render with
 // mismatched widths after a firmware update.
 // XOReader: 1000+ marks the XOReader engine; bump on every layout behavior change.
-constexpr uint32_t kLayoutRevision = 1030;  // 1001: XOReader CSS cascade, insets, rules, margin carry; 1002: 1/16 px advances; 1003: text-transform, superscript raise; 1004: sup and sub at .75em; 1005: old-style and fraction figures; 1006: right insets, centered blocks, chapter-start top margin; 1007: % top margins; 1008: list markers, table columns; 1009: automatic column widths; 1010: measured column widths; 1011: small-cap widths; 1012: list indent on ol and ul; 1013: table borders; 1014: whole tables, repeated headers; 1015: whole rows; 1016: important declarations stored apart; 1017: built-in sheet from tables; 1018, 1019: none (rebuild caches for cold-layout tests); 1020: visibility, zero-width characters; 1021: missing-glyph boxes; 1022: table and image margins; 1023: image width, max-width, top margin; 1024: collapsed bottom margins; 1025: row fit from the last row; 1026: built-in sheet field order fixed; 1027: letter-spacing, % text-indent, negative margin-left; 1028: line-height, :not(), ^= $= *=; 1029: :has(); 1030: drop caps
+constexpr uint32_t kLayoutRevision = 1032;  // 1001: XOReader CSS cascade, insets, rules, margin carry; 1002: 1/16 px advances; 1003: text-transform, superscript raise; 1004: sup and sub at .75em; 1005: old-style and fraction figures; 1006: right insets, centered blocks, chapter-start top margin; 1007: % top margins; 1008: list markers, table columns; 1009: automatic column widths; 1010: measured column widths; 1011: small-cap widths; 1012: list indent on ol and ul; 1013: table borders; 1014: whole tables, repeated headers; 1015: whole rows; 1016: important declarations stored apart; 1017: built-in sheet from tables; 1018, 1019: none (rebuild caches for cold-layout tests); 1020: visibility, zero-width characters; 1021: missing-glyph boxes; 1022: table and image margins; 1023: image width, max-width, top margin; 1024: collapsed bottom margins; 1025: row fit from the last row; 1026: built-in sheet field order fixed; 1027: letter-spacing, % text-indent, negative margin-left; 1028: line-height, :not(), ^= $= *=; 1029: :has(); 1030: drop caps; 1031: source positions; 1032: pen in 1/16 px on a line
                                           // (previously always 0, unlike TtfFont's own check)
                                           // (9: uniform per-paragraph line grid (CrossPoint parity),
                                           //  8: inline CSS sizes/margins + line box sizing,
@@ -99,7 +99,7 @@ uint32_t layoutGenerationHash(const LayoutParams& params, uint32_t fontFingerpri
                            (params.ligatures ? 8u : 0u) | static_cast<uint32_t>(params.wordSpacingPct) << 8 |
                            static_cast<uint32_t>(static_cast<uint8_t>(params.letterSpacingQ)) << 16 |
                            static_cast<uint32_t>(params.paragraphGapPct) << 24);
-  hash = hashMix(hash, static_cast<uint16_t>(params.indentPct));
+  hash = hashMix(hash, static_cast<uint16_t>(params.indentPct) | static_cast<uint32_t>(params.images) << 16);
   hash = hashMix(hash, params.hyphenator != nullptr && params.hyphenator->ready() ? 1u : 0u);
   for (const char* p = params.language; p != nullptr && *p != '\0'; ++p) {
     hash = hashMix(hash, static_cast<uint8_t>(*p));
@@ -287,7 +287,7 @@ bool PageCacheWriter::onPage(const Page& page) {
   ++pageCount_;
 
   uint8_t head[10];
-  putU32(head, page.charStart);
+  putU32(head, page.firstChar);
   putU16(head + 4, page.runCount);
   putU16(head + 6, page.imageCount);
   putU16(head + 8, page.linkCount);
@@ -295,15 +295,20 @@ bool PageCacheWriter::onPage(const Page& page) {
 
   for (uint16_t r = 0; r < page.runCount; ++r) {
     const PageTextRun& run = page.runs[r];
-    uint8_t rec[10];
+    uint8_t rec[12];
     putU16(rec, static_cast<uint16_t>(run.x));
     putU16(rec + 2, static_cast<uint16_t>(run.baselineY));
     putU16(rec + 4, run.sizePx);
     rec[6] = run.styleFlags;
     rec[7] = static_cast<uint8_t>(run.letterSpacingQ);  // XOReader (was a spare zero byte)
     putU16(rec + 8, run.len);
+    putU16(rec + 10, run.place);
     if (!writeRaw(rec, sizeof(rec))) return false;
     if (!writeRaw(run.text, run.len)) return false;
+    const auto* steps = reinterpret_cast<const uint8_t*>(run.text + run.len);
+    const uint8_t none = 0;
+    if (run.place == PageTextRun::kNoPlace) steps = &none;
+    if (!writeRaw(steps, 1u + steps[0] * 2u)) return false;
     if (!writeKerns(run)) return false;
   }
   for (uint16_t m = 0; m < page.imageCount; ++m) {
@@ -546,7 +551,8 @@ BookStatus PageCacheWriter::readPage(uint32_t pageIndex, Arena& scratch, Page* o
   if (pageIndex >= pageCount_) return BookStatus::NotFound;
   uint32_t blobOffset = 0, blobEnd = writeOffset_, start = 0;
   if (!entry(pageIndex, &blobOffset, &start)) return BookStatus::NotFound;
-  if (pageIndex + 1 < pageCount_ && !entry(pageIndex + 1, &blobEnd, &start)) return BookStatus::NotFound;
+  uint32_t nextStart = 0;
+  if (pageIndex + 1 < pageCount_ && !entry(pageIndex + 1, &blobEnd, &nextStart)) return BookStatus::NotFound;
   if (blobEnd <= blobOffset || blobEnd - blobOffset > kMaxBlobSize) return BookStatus::Stale;
   const uint32_t blobLen = blobEnd - blobOffset;
 
@@ -559,7 +565,9 @@ BookStatus PageCacheWriter::readPage(uint32_t pageIndex, Arena& scratch, Page* o
     if (n <= 0) return BookStatus::IoError;  // readBackAt unsupported or short
     got += static_cast<uint32_t>(n);
   }
-  return decodePageBlob(blob, blobLen, pageIndex, scratch, out);
+  const BookStatus status = decodePageBlob(blob, blobLen, pageIndex, scratch, out);
+  out->charStart = start;
+  return status;
 }
 
 // --- reader ------------------------------------------------------------------
@@ -743,7 +751,8 @@ BookStatus PageCacheReader::readPage(uint32_t pageIndex, Arena& scratch, Page* o
   if (pageIndex >= pageCount_) return BookStatus::NotFound;
   uint32_t blobOffset = 0, blobEnd = indexOffset_, start = 0;
   if (!record(pageIndex, &blobOffset, &start)) return BookStatus::IoError;
-  if (pageIndex + 1 < pageCount_ && !record(pageIndex + 1, &blobEnd, &start)) return BookStatus::IoError;
+  uint32_t nextStart = 0;
+  if (pageIndex + 1 < pageCount_ && !record(pageIndex + 1, &blobEnd, &nextStart)) return BookStatus::IoError;
   if (blobEnd <= blobOffset || blobEnd - blobOffset > kMaxBlobSize) return BookStatus::Stale;
   const uint32_t blobLen = blobEnd - blobOffset;
 
@@ -752,7 +761,9 @@ BookStatus PageCacheReader::readPage(uint32_t pageIndex, Arena& scratch, Page* o
   if (!readFully(*storage_, name_, blobOffset, blob, blobLen)) {
     return BookStatus::IoError;
   }
-  return decodePageBlob(blob, blobLen, pageIndex, scratch, out);
+  const BookStatus status = decodePageBlob(blob, blobLen, pageIndex, scratch, out);
+  out->charStart = start;
+  return status;
 }
 
 // Decodes one serialized page blob into a Page whose records/strings live in
@@ -760,7 +771,7 @@ BookStatus PageCacheReader::readPage(uint32_t pageIndex, Arena& scratch, Page* o
 // PageCacheWriter::readPage (mid-build read-back of the open write stream).
 static BookStatus decodePageBlob(const uint8_t* blob, uint32_t blobLen, uint32_t pageIndex, Arena& scratch, Page* out) {
   if (blobLen < 10) return BookStatus::Stale;
-  const uint32_t charStart = getU32(blob);
+  const uint32_t firstChar = getU32(blob);
   const uint16_t runCount = getU16(blob + 4);
   const uint16_t imageCount = getU16(blob + 6);
   const uint16_t linkCount = getU16(blob + 8);
@@ -771,7 +782,7 @@ static BookStatus decodePageBlob(const uint8_t* blob, uint32_t blobLen, uint32_t
 
   uint32_t pos = 10;
   for (uint16_t r = 0; r < runCount; ++r) {
-    if (pos + 10 > blobLen) return BookStatus::Stale;
+    if (pos + 12 > blobLen) return BookStatus::Stale;
     PageTextRun& run = runs[r];
     run.x = static_cast<int16_t>(getU16(blob + pos));
     run.baselineY = static_cast<int16_t>(getU16(blob + pos + 2));
@@ -779,10 +790,13 @@ static BookStatus decodePageBlob(const uint8_t* blob, uint32_t blobLen, uint32_t
     run.styleFlags = blob[pos + 6];
     run.letterSpacingQ = static_cast<int8_t>(blob[pos + 7]);
     run.len = getU16(blob + pos + 8);
-    pos += 10;
+    run.place = getU16(blob + pos + 10);
+    pos += 12;
     if (pos + run.len > blobLen) return BookStatus::Stale;
     run.text = reinterpret_cast<const char*>(blob + pos);  // in-place, no copy
     pos += run.len;
+    if (pos + 1 > blobLen || pos + 1 + blob[pos] * 2u > blobLen) return BookStatus::Stale;
+    pos += 1 + blob[pos] * 2u;
     if (pos + 2 > blobLen) return BookStatus::Stale;
     const uint16_t kernCount = getU16(blob + pos);
     pos += 2;
@@ -847,7 +861,7 @@ static BookStatus decodePageBlob(const uint8_t* blob, uint32_t blobLen, uint32_t
   out->links = links;
   out->linkCount = linkCount;
   out->pageIndex = pageIndex;
-  out->charStart = charStart;
+  out->firstChar = firstChar;
   return BookStatus::Ok;
 }
 
