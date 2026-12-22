@@ -84,7 +84,7 @@ a:link { font-weight: bold } a:hover { font-size: 3em }
 <p class="x">Expected: “deleted” and “old” have a line through them.</p>
 <p>This was <del>deleted</del>, and this is <span class="st">old</span> text.</p>
 <p class="x">Expected: the line under the bold link starts at its first letter.</p>
-<p>A text with <a href="#x">a link</a> in it.</p>
+<p>A text with <a href="long.xhtml#n1">a link</a> in it.</p>
 <p class="x">Expected: Each Word Has A Capital, Don’t It?</p>
 <p class="cap">each word has a capital, don’t it?</p>
 <p class="x">Expected: larger, bold and italic, with wide lines.</p>
@@ -165,6 +165,13 @@ CHAPTERS["floats"] = ("""
 <div class="auto"><p>Ordinary block.</p></div>
 <p>The next paragraph.</p>
 """)
+
+CHAPTERS["long"] = ("h1 { font-size: 2.6em; text-align: center; margin: .5em 0 }", """
+<h1>The Acknowledgements</h1>
+<p class="x">Expected: no word of the heading is cut. Then: 120 notes and 120 words in italic in one paragraph, no short line in it.</p>
+<p>""" + " ".join('Word %d of <i>the text</i><a href="long.xhtml#n%d">%d</a>' % (i, i, i) for i in range(1, 121)) + """ is the end.</p>
+<p>The next paragraph.</p>
+""" + "\n".join('<p id="n%d">Note %d.</p>' % (i, i) for i in range(1, 121)))
 
 BASE = """
 body { text-align: justify } p { margin: 0; text-indent: 1em } p.x { margin: 1em 0 .3em 0; text-indent: 0; font-style: italic; text-align: left }

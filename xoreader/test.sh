@@ -290,6 +290,7 @@ P="$OUT/panel"
 mkdir -p "$P"
 printf '%s' "$panelbooks" >"$P/books.txt"
 echo "$FEATURE" >>"$P/books.txt"
+echo "$CSS21" >>"$P/books.txt"
 n=0
 while IFS= read -r book; do
   [ -n "$book" ] || continue

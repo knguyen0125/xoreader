@@ -56,8 +56,8 @@ constexpr uint16_t kMaxLinesPerPar = 176;
 constexpr uint32_t kPageArenaCap = 7 * 1024;
 constexpr uint8_t kMaxElemDepth = 16;
 constexpr uint16_t kMaxImagesPerPage = 40;  // XOReader: 8 + 32 for table lines
-constexpr uint16_t kMaxLinksPerPage = 16;
-constexpr uint8_t kMaxLinksPerPar = 6;
+constexpr uint16_t kMaxLinksPerPage = 64;
+constexpr uint8_t kMaxLinksPerPar = 48;
 constexpr uint32_t kStyleTextCap = 3 * 1024;
 constexpr uint16_t kMaxProbedImages = 96;
 #elif FREEINK_BOOK_PROFILE == FREEINK_BOOK_PROFILE_LARGE
@@ -68,8 +68,8 @@ constexpr uint16_t kMaxLinesPerPar = 1024;
 constexpr uint32_t kPageArenaCap = 48 * 1024;
 constexpr uint8_t kMaxElemDepth = 32;
 constexpr uint16_t kMaxImagesPerPage = 56;  // XOReader: + 32 for table lines
-constexpr uint16_t kMaxLinksPerPage = 48;
-constexpr uint8_t kMaxLinksPerPar = 12;
+constexpr uint16_t kMaxLinksPerPage = 96;
+constexpr uint8_t kMaxLinksPerPar = 48;
 constexpr uint32_t kStyleTextCap = 24 * 1024;
 constexpr uint16_t kMaxProbedImages = 512;
 #else
@@ -80,8 +80,8 @@ constexpr uint16_t kMaxLinesPerPar = 512;
 constexpr uint32_t kPageArenaCap = 24 * 1024;
 constexpr uint8_t kMaxElemDepth = 24;
 constexpr uint16_t kMaxImagesPerPage = 48;  // XOReader: + 32 for table lines
-constexpr uint16_t kMaxLinksPerPage = 24;
-constexpr uint8_t kMaxLinksPerPar = 8;
+constexpr uint16_t kMaxLinksPerPage = 64;
+constexpr uint8_t kMaxLinksPerPar = 48;
 constexpr uint32_t kStyleTextCap = 12 * 1024;  // chapter-embedded <style> blocks
 constexpr uint16_t kMaxProbedImages = 256;
 #endif
@@ -1053,15 +1053,12 @@ class LayoutEngine : public XmlHandler {
     }
     if (strcmp(local, "a") == 0) {
       const char* href = attrLocal(atts, "href");
-      if (href != nullptr && parLinkCount_ < kMaxLinksPerPar) {
+      if (href != nullptr) {
         const size_t m = scratch_.mark();
         const char* frag = nullptr;
         const char* path = resolveHref(scratch_, chapterDir_, href, &frag);
-        if (path != nullptr) {
-          snprintf(parLinkPath_[parLinkCount_], sizeof(parLinkPath_[0]), "%s", path);
-          snprintf(parLinkFrag_[parLinkCount_], sizeof(parLinkFrag_[0]), "%s",
-                   frag != nullptr ? frag : "");
-          currentLink_ = static_cast<uint8_t>(++parLinkCount_);
+        if (path != nullptr && addLink(path, frag != nullptr ? frag : "")) {
+          currentLink_ = parLinkCount_;
           noteStyleChange();
         }
         scratch_.release(m);
@@ -1555,7 +1552,11 @@ class LayoutEngine : public XmlHandler {
               ? 65535u
               : last.marginBeforeRootPct + marginBeforeRootPct);
       pendingMarginRootPct_ = 0;
-    } else if (spanCount_ < kMaxSpans) {
+    } else {
+      if (spanCount_ == kMaxSpans) {
+        flushAndContinue();
+        if (spanCount_ == 0 || spanCount_ == kMaxSpans) return;  // the next text starts with this style
+      }
       spans_[spanCount_++] = {static_cast<uint16_t>(parLen_), flags, sizePct,
                               marginBeforeRootPct, currentLink_, spacing, noWrap, lineThrough};
       pendingMarginRootPct_ = 0;
@@ -1632,8 +1633,8 @@ class LayoutEngine : public XmlHandler {
   void appendRaw(char c) {
     // Cut before a lead byte when its sequence might not fit, never mid-codepoint.
     const bool lead = (static_cast<uint8_t>(c) & 0xC0) != 0x80;
-    if (parLen_ + 1 >= kParTextCap || (lead && parLen_ + 4 >= kParTextCap)) {
-      flushAndContinue();  // pathological paragraph
+    if (parLen_ + 1 >= kParTextCap || (lead && (parLen_ + 4 >= kParTextCap || placeStepCount_ == kMaxPlaceSteps))) {
+      flushAndContinue();  // a very long paragraph
     }
     if (spanCount_ == 0) {
       spans_[spanCount_++] = {0, currentFlags(), currentSizePct(),
@@ -1645,15 +1646,73 @@ class LayoutEngine : public XmlHandler {
     parText_[parLen_++] = c;
   }
 
-  // Places the text so far and goes on in the same paragraph.
-  void flushAndContinue() {
+  // Places the text so far and goes on in the same paragraph. The last line
+  // is not complete: it stays here, for the text that follows. `wholeText`:
+  // the text ends with a line end.
+  void flushAndContinue(bool wholeText = false) {
     const ParaStyle style = para_;
+    const bool space = pendingSpace_;
+    const uint16_t margin = static_cast<uint16_t>(pendingMarginRootPct_);
     para_.spaceAfterPct = 0;  // XOReader: the margin belongs after the last part
     para_.gapPct = 0;
+    keepLastLine_ = !wholeText && !para_.preserved;
     flushParagraph();
+    keepLastLine_ = false;
     para_ = style;
     para_.spaceBeforePct = 0;
     continued_ = true;  // continuation lines get no first-line indent
+    pendingSpace_ = space && parLen_ > 0;
+    pendingMarginRootPct_ = margin;
+  }
+  bool keepLastLine_ = false;
+
+  // The text from `from` on becomes the start of the paragraph's text, with
+  // its spans, places, links and images.
+  void moveTextToStart(uint32_t from) {
+    const uint32_t place = placeOf(from), delta = place >= paraPlace_ ? place - paraPlace_ : 0;
+    uint16_t steps = 0;
+    for (uint16_t k = 0; k < placeStepCount_; ++k) {
+      const PlaceStep step = placeSteps_[k];
+      if (step.at <= from) continue;
+      if (steps == 0) placeSteps_[steps++] = {0, 0};
+      placeSteps_[steps++] = {static_cast<uint16_t>(step.at - from), static_cast<uint16_t>(step.add > delta ? step.add - delta : 0)};
+    }
+    if (steps == 0) placeSteps_[steps++] = {0, 0};
+    placeStepCount_ = steps;
+    paraPlace_ = place;
+
+    uint16_t spans = 0;
+    for (uint16_t k = 0; k < spanCount_; ++k) {
+      if (k + 1 < spanCount_ && spans_[k + 1].start <= from) continue;
+      Span span = spans_[k];
+      if (span.start < from) span.marginBeforeRootPct = 0;
+      span.start = static_cast<uint16_t>(span.start > from ? span.start - from : 0);
+      spans_[spans++] = span;
+    }
+    spanCount_ = spans;
+
+    uint8_t gens = 0;
+    for (uint8_t k = 0; k < genCount_; ++k) {
+      if (gen_[k].to <= from) continue;
+      gen_[gens++] = {static_cast<uint16_t>(gen_[k].from > from ? gen_[k].from - from : 0), static_cast<uint16_t>(gen_[k].to - from)};
+    }
+    genCount_ = gens;
+
+    parLen_ -= from;
+    memmove(parText_, parText_ + from, parLen_);
+    if (inlineCount_ > 0) {
+      uint8_t images = 0;
+      for (uint32_t at = 0; at < parLen_;) {
+        const uint32_t start = at;
+        if (const Inline* image = inlineFor(decodeUtf8(parText_, parLen_, at))) {
+          inline_[images] = *image;  // it is never before `images`
+          parText_[start + 3] = static_cast<char>(0x80 | images);
+          ++images;
+        }
+      }
+      inlineCount_ = images;
+    }
+    dropUsedLinks();
   }
 
   // XOReader: white-space: pre, pre-wrap and pre-line keep line ends, the
@@ -1673,7 +1732,7 @@ class LayoutEngine : public XmlHandler {
     if (c == '\n') {
       // Long code: in parts, each of whole lines.
       if (++preservedLines_ >= kMaxLinesPerPar / 4 || parLen_ > kParTextCap / 2) {
-        flushAndContinue();
+        flushAndContinue(true);
         return true;
       }
       appendRaw('\n');
@@ -1699,7 +1758,70 @@ class LayoutEngine : public XmlHandler {
 
   void resetParagraphLinks() {
     parLinkCount_ = 0;
+    linkPoolUsed_ = 0;
     currentLink_ = 0;
+  }
+
+  // The link targets of the paragraph: a list of notes has many, nearly all
+  // to the same file. When they are full, the text so far goes to the page.
+  bool addLink(const char* path, const char* frag) {
+    const size_t pathLen = strlen(path) + 1, fragLen = strlen(frag) + 1;
+    if (pathLen > 255 || pathLen + fragLen > sizeof(linkPool_)) return false;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+      const bool same = parLinkCount_ > 0 && strcmp(linkPool_ + linkPath_[parLinkCount_ - 1], path) == 0;
+      if (parLinkCount_ < kMaxLinksPerPar && linkPoolUsed_ + (same ? 0 : pathLen) + fragLen <= sizeof(linkPool_)) {
+        linkPath_[parLinkCount_] = same ? linkPath_[parLinkCount_ - 1] : linkPoolUsed_;
+        if (!same) {
+          memcpy(linkPool_ + linkPoolUsed_, path, pathLen);
+          linkPoolUsed_ = static_cast<uint16_t>(linkPoolUsed_ + pathLen);
+        }
+        memcpy(linkPool_ + linkPoolUsed_, frag, fragLen);
+        linkFrag_[parLinkCount_] = linkPoolUsed_;
+        linkPoolUsed_ = static_cast<uint16_t>(linkPoolUsed_ + fragLen);
+        ++parLinkCount_;
+        return true;
+      }
+      if (attempt == 0) {
+        flushAndContinue();
+        if (parLen_ == 0) resetParagraphLinks();
+      }
+    }
+    return false;
+  }
+
+  // Keeps only the links of the spans that are left, and the open one.
+  void dropUsedLinks() {
+    uint8_t to[kMaxLinksPerPar] = {};
+    for (uint16_t k = 0; k < spanCount_; ++k) {
+      if (spans_[k].link > 0) to[spans_[k].link - 1] = 1;
+    }
+    if (currentLink_ > 0) to[currentLink_ - 1] = 1;
+    uint16_t used = 0, lastFrom = UINT16_MAX, lastTo = 0;
+    uint8_t count = 0;
+    for (uint8_t k = 0; k < parLinkCount_; ++k) {
+      if (to[k] == 0) continue;
+      const uint16_t path = linkPath_[k], frag = linkFrag_[k];
+      const auto down = [&](uint16_t from) {
+        const size_t bytes = strlen(linkPool_ + from) + 1;
+        memmove(linkPool_ + used, linkPool_ + from, bytes);
+        const uint16_t at = used;
+        used = static_cast<uint16_t>(used + bytes);
+        return at;
+      };
+      if (path != lastFrom) {
+        lastFrom = path;
+        lastTo = down(path);
+      }
+      linkPath_[count] = lastTo;
+      linkFrag_[count] = down(frag);
+      to[k] = ++count;
+    }
+    for (uint16_t k = 0; k < spanCount_; ++k) {
+      if (spans_[k].link > 0) spans_[k].link = to[spans_[k].link - 1];
+    }
+    if (currentLink_ > 0) currentLink_ = to[currentLink_ - 1];
+    parLinkCount_ = count;
+    linkPoolUsed_ = used;
   }
 
   void latchParagraph(const char* local, const CssDecl& decl) {
@@ -2279,6 +2401,7 @@ class LayoutEngine : public XmlHandler {
     wordCount_ = 0;
     wordsFrom_ = 0;
     wordsLine_ = 0;
+    wordCut_ = false;
     bool wordsOk = even;
     int32_t endless16 = 0, endlessInk16 = 0;
     uint16_t spaces = 0;
@@ -2286,6 +2409,29 @@ class LayoutEngine : public XmlHandler {
       const int32_t y = pageY_ + static_cast<int32_t>(line) * lineHeight;
       return baseMaxWidth - (floatOn(0, y) ? float_[0].w : 0) - (floatOn(1, y) ? float_[1].w : 0) -
              (para_.dropCapCp != 0 ? (line < para_.dropCapLines ? para_.dropCapW : 0) : (line == 0 && !continued_ ? textIndentPx : 0));
+    };
+    // A long paragraph: the complete lines so far. Their words go.
+    const auto evenSoFar = [&] {
+      uint16_t done = 0;
+      while (done < wordCount_ && words_[done].end <= lineStart) ++done;
+      if (done == 0 || lineCount_ <= wordsLine_) return false;
+      const uint16_t all = wordCount_;
+      wordCount_ = done;
+      evenLines(lineMax, false);
+      const Word last = words_[done - 1];
+      memmove(words_, words_ + done, (all - done) * sizeof(Word));
+      wordCount_ = static_cast<uint16_t>(all - done);
+      for (uint16_t k = 0; k < wordCount_; ++k) {
+        words_[k].ink16 -= last.next16;
+        words_[k].next16 -= last.next16;
+        words_[k].spaces = static_cast<uint16_t>(words_[k].spaces - last.spaces);
+      }
+      endless16 -= last.next16;
+      endlessInk16 -= last.next16;
+      spaces = static_cast<uint16_t>(spaces - last.spaces);
+      wordsFrom_ = lineStart;
+      wordsLine_ = lineCount_;
+      return true;
     };
     while (i < parLen_ && lineCount_ + 1 < kMaxLinesPerPar) {
       if (insetLine != lineCount_ && (float_[0].w > 0 || float_[1].w > 0)) {
@@ -2331,6 +2477,7 @@ class LayoutEngine : public XmlHandler {
           width16 = breakInkWidth16;
         } else {
           breakEnd = charStart;  // force mid-word, no opportunity at all
+          wordCut_ = true;
           width16 = inkWidth16;
         }
         if (flags != 0 || breakEnd != lastBreakEnd) wordsOk = false;  // a hyphen, or a word longer than the line
@@ -2383,29 +2530,7 @@ class LayoutEngine : public XmlHandler {
         lastBreakShy_ = cp == 0xAD;  // breaking here must render a hyphen
         if (wordsOk && !lastBreakShy_) {
           if (wordCount_ + 2 >= kMaxWords) {
-            // A long paragraph: the complete lines so far.
-            uint16_t done = 0;
-            while (done < wordCount_ && words_[done].end <= lineStart) ++done;
-            if (done > 0 && lineCount_ > wordsLine_) {
-              const uint16_t all = wordCount_;
-              wordCount_ = done;
-              evenLines(lineMax, false);
-              const Word last = words_[done - 1];
-              memmove(words_, words_ + done, (all - done) * sizeof(Word));
-              wordCount_ = static_cast<uint16_t>(all - done);
-              for (uint16_t k = 0; k < wordCount_; ++k) {
-                words_[k].ink16 -= last.next16;
-                words_[k].next16 -= last.next16;
-                words_[k].spaces = static_cast<uint16_t>(words_[k].spaces - last.spaces);
-              }
-              endless16 -= last.next16;
-              endlessInk16 -= last.next16;
-              spaces = static_cast<uint16_t>(spaces - last.spaces);
-              wordsFrom_ = lineStart;
-              wordsLine_ = lineCount_;
-            } else {
-              wordsOk = false;
-            }
+            wordsOk = evenSoFar();
           }
           if (wordsOk) addWord(i, endlessInk16, endless16, spaces);
         }
@@ -2414,6 +2539,10 @@ class LayoutEngine : public XmlHandler {
       }
     }
     if (lineStart < parLen_ && lineCount_ < kMaxLinesPerPar) {
+      if (wordsOk && keepLastLine_) {  // the last line is for the next part
+        evenSoFar();
+        wordsOk = false;
+      }
       // i < parLen_: the line limit was reached, the rest was not measured.
       recordLine(lineStart, parLen_, kLineLast, i >= parLen_ ? inkWidth16 : kMeasure);
       if (wordsOk && i >= parLen_) {
@@ -2442,6 +2571,7 @@ class LayoutEngine : public XmlHandler {
   static constexpr uint16_t kMaxWords = 200;
   Word* words_ = nullptr;  // on the heap, 4 KB: the layout's own memory has no room
   bool wordsTried_ = false;
+  bool wordCut_ = false;    // a word was wider than its line
   uint16_t wordCount_ = 0;
   uint32_t wordsFrom_ = 0;  // where the first of these words starts
   uint32_t wordsLine_ = 0;  // and its line
@@ -2629,9 +2759,10 @@ class LayoutEngine : public XmlHandler {
       }
       if (larger * 2 > parLen_) gridPx_ = size;
     }
-    const int16_t lineHeight = lineHeightFor(gridPx_);
+    int16_t lineHeight = lineHeightFor(gridPx_);
     const int32_t before = pendingSpaceBeforePx();
     lastBlock_ = mark();
+    lastBlock_.place = placeOf(0);  // its text is read already
     advanceY(static_cast<int16_t>(before > carryBeforePx_ ? before : carryBeforePx_));
     carryBeforePx_ = 0;
     para_.spaceBeforePct = 0;  // used; a following latch must not carry it again
@@ -2674,7 +2805,20 @@ class LayoutEngine : public XmlHandler {
       if (left < sizePx * 5) clearFloats();
     }
     measureParagraphLines();
+    // A word of a heading that is wider than the line: smaller letters, but
+    // not smaller than the text. A screen cannot show it past the edge, and
+    // "Introducti-on" is worse.
+    for (int k = 0; k < 6 && wordCut_ && gridPx_ > params_.baseSizePx && !para_.preserved; ++k) {
+      const auto smaller = [](uint16_t pct) { return static_cast<uint16_t>(pct * 7 / 8 > 100 ? pct * 7 / 8 : pct > 100 ? 100 : pct); };
+      for (uint16_t n = 0; n < spanCount_; ++n) spans_[n].sizePct = smaller(spans_[n].sizePct);
+      para_.sizePct = smaller(para_.sizePct);
+      gridPx_ = sizePxForPct(smaller(static_cast<uint16_t>(gridPx_ * 100 / params_.baseSizePx)));
+      lineHeight = lineHeightFor(gridPx_);
+      measureParagraphLines();
+    }
     dropCapBottomY_ = -1;
+    uint32_t keepFrom = parLen_;
+    if (keepLastLine_ && lineCount_ > 1) keepFrom = lines_[--lineCount_].start;
 
     uint32_t idx = 0;
     while (idx < lineCount_ && !failed_ && !stopParse) {
@@ -2710,6 +2854,8 @@ class LayoutEngine : public XmlHandler {
 
       for (uint32_t l = 0; l < take && !failed_ && !stopParse; ++l) {
         placeIdx_ = idx + l;
+        // A page has a limit of words. The line that is too much goes whole.
+        if (runCount_ + wordsOf(lines_[idx + l]) > kMaxRunsPerPage) emitPage();
         placeLine(lines_[idx + l], sizePx, lineHeight, idx + l == 0);
       }
       if (keepDepth_ == 0) keep_.on = false;  // the block before has its next lines
@@ -2731,15 +2877,26 @@ class LayoutEngine : public XmlHandler {
       if (gap > after) after = gap;
       if (after > carryBeforePx_) carryBeforePx_ = after;
     }
-    parLen_ = 0;
     preservedLen_ = 0;
+    markerEnd_ = 0;
+    if (keepFrom < parLen_) {
+      moveTextToStart(keepFrom);
+      return;  // flushAndContinue does the rest
+    }
+    parLen_ = 0;
     genCount_ = 0;
     inlineCount_ = 0;
-    markerEnd_ = 0;
     spanCount_ = 0;
     pendingMarginRootPct_ = 0;
     pendingSpace_ = false;
     continued_ = false;
+  }
+
+  // At most as many runs as this line needs on the page.
+  uint32_t wordsOf(const LineRec& rec) const {
+    uint32_t count = 2u + rec.spaceCount + rec.cjkGaps + rec.hangulGaps;
+    for (uint16_t k = 0; k < spanCount_; ++k) count += spans_[k].start > rec.start && spans_[k].start < rec.end;
+    return count < 64 ? count : 64;
   }
 
   // One visual segment of a line: same span, same bidi level, no interior
@@ -3090,17 +3247,26 @@ class LayoutEngine : public XmlHandler {
                           runFlags,
                           static_cast<int8_t>(letterSpacingQ(*sg.span)),
                           placeInPage(sg.start, sg.end)};
-    if (sg.span->link != 0 && linkCount_ < kMaxLinksPerPage) {
-      const uint8_t li = static_cast<uint8_t>(sg.span->link - 1);
+    if (sg.span->link != 0) {
+      const char* target = linkPool_ + linkPath_[sg.span->link - 1];
+      const char* fragment = linkPool_ + linkFrag_[sg.span->link - 1];
       const uint16_t sz = spanSizePx(*sg.span);
-      PageLink& pl = links_[linkCount_++];
-      pl.target = pageArena_.strdup(parLinkPath_[li]);
-      pl.fragment = pageArena_.strdup(parLinkFrag_[li]);
-      pl.x = static_cast<int16_t>(x);
-      pl.y = static_cast<int16_t>(runBaseline - sz);
-      pl.width = static_cast<uint16_t>(segWidth > 16 ? round16(segWidth) : 1);
-      pl.height = static_cast<uint16_t>(sz + sz / 4);
-      if (pl.target == nullptr || pl.fragment == nullptr) --linkCount_;
+      const auto y = static_cast<int16_t>(runBaseline - sz);
+      const auto width = static_cast<int16_t>(segWidth > 16 ? round16(segWidth) : 1);
+      PageLink* before = linkCount_ > 0 ? &links_[linkCount_ - 1] : nullptr;
+      const bool sameFile = before != nullptr && strcmp(before->target, target) == 0;
+      if (sameFile && before->y == y && x >= before->x && strcmp(before->fragment, fragment) == 0) {
+        before->width = static_cast<uint16_t>(x + width - before->x);  // one box for the words of a link
+      } else if (linkCount_ < kMaxLinksPerPage) {
+        PageLink& pl = links_[linkCount_++];
+        pl.target = sameFile ? before->target : pageArena_.strdup(target);
+        pl.fragment = pageArena_.strdup(fragment);
+        pl.x = static_cast<int16_t>(x);
+        pl.y = y;
+        pl.width = static_cast<uint16_t>(width);
+        pl.height = static_cast<uint16_t>(sz + sz / 4);
+        if (pl.target == nullptr || pl.fragment == nullptr) --linkCount_;
+      }
     }
     x16 += segWidth;
     return true;
@@ -3445,7 +3611,8 @@ class LayoutEngine : public XmlHandler {
     uint32_t firstChar = tail.place;
     for (uint16_t k = tail.run; k < runCount_; ++k) {
       if (runs_[k].place == PageTextRun::kNoPlace) continue;
-      if (imageCount_ == tail.image) firstChar = oldFirstChar + runs_[k].place;
+      const uint32_t first = oldFirstChar + runs_[k].place;
+      if (imageCount_ == tail.image || first < firstChar) firstChar = first;  // an image has no place of its own
       break;
     }
     const auto down = [this](const char* text, uint32_t bytes) {
@@ -3453,6 +3620,15 @@ class LayoutEngine : public XmlHandler {
       if (to != nullptr) memmove(to, text, bytes);
       return static_cast<const char*>(to);
     };
+    // Links to one file share its name (placeLine). The first link here can
+    // share it with one that stays on the old page: keep a copy.
+    char shared[256] = "";
+    const char* oldTarget = nullptr;
+    const char* newTarget = nullptr;
+    if (tail.link < linkCount_) {
+      const PageLink& first = links_[tail.link];
+      if (first.target + strlen(first.target) + 1 != first.fragment) snprintf(shared, sizeof(shared), "%s", first.target);
+    }
     uint16_t r = tail.run, i = tail.image, l = tail.link;
     while (r < runCount_ || i < imageCount_ || l < linkCount_) {
       const char* run = r < runCount_ ? runs_[r].text : nullptr;
@@ -3463,7 +3639,7 @@ class LayoutEngine : public XmlHandler {
         ++i;
         continue;
       }
-      const char* link = l < linkCount_ ? links_[l].target : nullptr;
+      const char* link = l < linkCount_ ? links_[l].fragment : nullptr;
       if (run != nullptr && (image == nullptr || run < image) && (link == nullptr || run < link)) {
         PageTextRun& to = runs_[r - tail.run] = runs_[r];
         to.text = down(run, to.len + 1u + 2u * static_cast<uint8_t>(run[to.len]));
@@ -3480,9 +3656,13 @@ class LayoutEngine : public XmlHandler {
         ++i;
       } else {
         PageLink& to = links_[l - tail.link] = links_[l];
-        const char* fragment = to.fragment;
-        to.target = down(link, static_cast<uint32_t>(strlen(link)) + 1);
-        to.fragment = down(fragment, static_cast<uint32_t>(strlen(fragment)) + 1);
+        if (to.target != oldTarget) {
+          const char* from = l == tail.link && shared[0] != 0 ? shared : to.target;
+          oldTarget = to.target;
+          newTarget = down(from, static_cast<uint32_t>(strlen(from)) + 1);
+        }
+        to.target = newTarget;
+        to.fragment = down(link, static_cast<uint32_t>(strlen(link)) + 1);
         to.y = static_cast<int16_t>(to.y + dy);
         ++l;
       }
@@ -4341,8 +4521,10 @@ class LayoutEngine : public XmlHandler {
     return cascadeFor(sheets, 4, ctx, inlineDecl);
   }
   CssStylesheet chapterSheet_{};
-  char parLinkPath_[kMaxLinksPerPar][160];
-  char parLinkFrag_[kMaxLinksPerPar][48];
+  char linkPool_[1024];  // paths and fragments
+  uint16_t linkPoolUsed_ = 0;
+  uint16_t linkPath_[kMaxLinksPerPar];  // in linkPool_; links to one file share it
+  uint16_t linkFrag_[kMaxLinksPerPar];
   uint8_t parLinkCount_ = 0;
   uint8_t currentLink_ = 0;
   PageLink* links_ = nullptr;
