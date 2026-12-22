@@ -12,8 +12,17 @@ Append lines to the command file while it runs, for example:
   echo "CMD:KEY NEXT" >> out/x4-backup/drive.cmds
   echo "CMD:SCREENSHOT" >> out/x4-backup/drive.cmds
 A line "SLEEP 2.5" waits 2.5 s before the next command.
+A line "EXPECT EpubReader 20" waits until that screen is open (20 s at most).
+
+Keys go only to known screens: before each CMD:KEY (but BACK) the script asks
+the X4 for its open screen (CMD:SCREEN). On another screen, without an answer,
+or when an EXPECT fails, it drops all commands in the file. A blind key once
+opened File Transfer and "Join Network" on the X4.
 """
 import argparse, glob, os, struct, subprocess, sys, time, zlib
+
+
+SCREENS = {b"Home", b"EpubReader", b"EpubReaderMenu", b"EpubReaderChapterSelection", b"XoPanel", b"XoPrepare"}
 
 
 def write_png(path, width, height, rows):
@@ -33,6 +42,14 @@ def save_shot(buf, path):
     # Portrait (as the reader shows it): rotate 90 degrees.
     rows = [[px[h - 1 - y][x] for y in range(h)] for x in range(w)]
     write_png(path, h, w, rows)
+
+
+def send(port, line):
+    try:
+        port.write(line + b"\n")
+        return port
+    except Exception:  # the X4 restarted: open the port again
+        return None
 
 
 def main():
@@ -63,6 +80,8 @@ def main():
     pending = b""
     shot_n = len(glob.glob(os.path.join(a.shots, "*.png")))
     wait_until = 0.0
+    recent = b""       # the last output, for the answer to CMD:SCREEN
+    asked = None       # (what to do with the answer, time limit, time of the last question)
     while time.time() < end:
         if s is None:
             ps = glob.glob("/dev/cu.usbmodem*")
@@ -74,8 +93,30 @@ def main():
             except Exception:
                 time.sleep(0.2)
                 continue
+        # The answer to CMD:SCREEN
+        if asked:
+            line, limit, last = asked
+            i = recent.rfind(b"SCREEN_IS ")
+            j = recent.find(b"\n", i)
+            screen = recent[i + 10:j].strip() if i >= 0 and j > 0 else None
+            expect = line.split()[1] if line.startswith(b"EXPECT ") else None
+            if screen is not None and (screen == expect if expect else screen in SCREENS):
+                asked = None
+                if not expect:
+                    log.write(b"[HOST] send " + line + b" on " + screen + b"\n")
+                    s = send(s, line)
+            elif time.time() > limit:
+                asked = None
+                cmd_pos = os.path.getsize(a.cmds)
+                log.write(b"[HOST] STOPPED: %s, the screen is %s; the other commands are dropped\n"
+                          % (line, screen if screen is not None else b"unknown"))
+                log.flush()
+            elif time.time() - last > 0.7:
+                recent = b""
+                asked = (line, limit, time.time())
+                s = send(s, b"CMD:SCREEN")
         # Commands
-        if time.time() >= wait_until and os.path.getsize(a.cmds) > cmd_pos:
+        elif time.time() >= wait_until and os.path.getsize(a.cmds) > cmd_pos:
             with open(a.cmds, "rb") as f:
                 f.seek(cmd_pos)
                 line = f.readline()
@@ -84,6 +125,11 @@ def main():
                 line = line.strip()
                 if line.startswith(b"SLEEP "):
                     wait_until = time.time() + float(line[6:])
+                elif line.startswith(b"EXPECT ") or (line.startswith(b"CMD:KEY ") and line != b"CMD:KEY BACK"):
+                    words = line.split()
+                    limit = float(words[2]) if line.startswith(b"EXPECT ") and len(words) > 2 else 3.0
+                    recent = b""
+                    asked = (line, time.time() + limit, 0.0)
                 elif line:
                     log.write(b"[HOST] send " + line + b"\n")
                     log.flush()
@@ -92,6 +138,8 @@ def main():
                     except Exception:
                         s = None
                         continue
+        if s is None:
+            continue
         try:
             b = s.read(4096)
         except Exception:
@@ -100,6 +148,7 @@ def main():
         if not b:
             continue
         pending += b
+        recent = (recent + b)[-4096:]
         # Screenshots: SCREENSHOT_START:<n>\n <n bytes> SCREENSHOT_END
         while True:
             i = pending.find(b"SCREENSHOT_START:")
