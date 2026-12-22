@@ -1,5 +1,6 @@
 // FreeInkBook — streaming PNG/JPEG decode → scaled grayscale rows.
 
+#include <new>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -271,6 +272,177 @@ BookStatus renderPng(BookSource& source, const ZipEntry& entry, const PageImage&
   gPngleArena = nullptr;
   pngleRelease();
   return status;
+}
+
+// --- GIF (XOReader) ----------------------------------------------------------
+// The first picture of the file. Interlaced files are not supported: their
+// rows are not in sequence, and there is no memory for all of them.
+
+struct GifState {
+  static constexpr uint32_t kCodes = 4096;
+  static constexpr uint32_t kRead = 512;
+  uint16_t prefix[kCodes];
+  uint8_t suffix[kCodes];
+  uint8_t stack[kCodes];
+  uint8_t gray[256];
+  uint8_t buf[kRead];
+  uint32_t have = 0, at = 0;
+  bool ioError = false;
+  ZipEntryReader reader;
+
+  int next() {
+    if (at == have) {
+      const int32_t n = reader.read(buf, kRead);
+      if (n < 0) ioError = true;
+      if (n <= 0) return -1;
+      have = static_cast<uint32_t>(n);
+      at = 0;
+    }
+    return buf[at++];
+  }
+  int next16() {
+    const int low = next(), high = next();
+    return high < 0 ? -1 : low | high << 8;
+  }
+  bool palette(uint32_t colors) {
+    for (uint32_t k = 0; k < colors; ++k) {
+      const int r = next(), g = next(), b = next();
+      if (b < 0) return false;
+      const uint8_t rgba[4] = {static_cast<uint8_t>(r), static_cast<uint8_t>(g), static_cast<uint8_t>(b), 255};
+      gray[k] = rgbaToGray(rgba);
+    }
+    return true;
+  }
+  bool skipBlocks() {
+    for (;;) {
+      const int n = next();
+      if (n < 0) return false;
+      if (n == 0) return true;
+      for (int k = 0; k < n; ++k) {
+        if (next() < 0) return false;
+      }
+    }
+  }
+};
+
+BookStatus renderGif(BookSource& source, const ZipEntry& entry, const PageImage& image, Arena& scratch, ImageRowFn rowFn,
+                     void* user) {
+  auto* gif = static_cast<GifState*>(scratch.alloc(sizeof(GifState), alignof(GifState)));
+  if (gif == nullptr) return BookStatus::OutOfMemory;
+  gif = new (gif) GifState();
+  BookStatus status = gif->reader.open(source, entry, scratch);
+  if (status != BookStatus::Ok) return status;
+  const auto damaged = [&] { return gif->ioError ? BookStatus::IoError : BookStatus::ParseError; };
+
+  for (int k = 0; k < 10; ++k) gif->next();  // the size: known
+  const int flags = gif->next();
+  gif->next();
+  if (gif->next() < 0) return damaged();
+  if ((flags & 0x80) != 0 && !gif->palette(2u << (flags & 7))) return damaged();
+  int transparent = -1;
+  uint16_t w = 0, h = 0;
+  for (;;) {
+    const int kind = gif->next();
+    if (kind == 0x21) {
+      if (gif->next() == 0xF9) {  // graphic control
+        gif->next();
+        const int packed = gif->next();
+        gif->next16();
+        const int index = gif->next();
+        if ((packed & 1) != 0) transparent = index;
+      }
+      if (!gif->skipBlocks()) return damaged();
+      continue;
+    }
+    if (kind != 0x2C) return damaged();
+    gif->next16();
+    gif->next16();
+    w = static_cast<uint16_t>(gif->next16());
+    h = static_cast<uint16_t>(gif->next16());
+    const int packed = gif->next();
+    if (packed < 0 || w == 0 || h == 0) return damaged();
+    if ((packed & 0x40) != 0) return BookStatus::Unsupported;
+    if ((packed & 0x80) != 0 && !gif->palette(2u << (packed & 7))) return damaged();
+    break;
+  }
+  if (transparent >= 0) gif->gray[transparent & 255] = 255;
+
+  RowScaler scaler;
+  scaler.srcW = w;
+  scaler.srcH = h;
+  scaler.dstW = image.width;
+  scaler.dstH = image.height;
+  scaler.rowFn = rowFn;
+  scaler.user = user;
+  auto* row = static_cast<uint8_t*>(scratch.alloc(w, 1));
+  if (row == nullptr || !initScaler(scaler, scratch)) return BookStatus::OutOfMemory;
+
+  const int first = gif->next();
+  if (first < 1 || first > 8) return damaged();
+  const uint32_t clear = 1u << first, end = clear + 1;
+  uint32_t size = static_cast<uint32_t>(first) + 1, count = end + 1, bits = 0, bitCount = 0, last = UINT32_MAX;
+  uint8_t firstByte = 0;
+  uint32_t x = 0, y = 0;
+  int block = 0;
+  for (;;) {
+    while (bitCount < size) {
+      if (block == 0) {
+        block = gif->next();
+        if (block <= 0) return damaged();
+      }
+      const int b = gif->next();
+      if (b < 0) return damaged();
+      --block;
+      bits |= static_cast<uint32_t>(b) << bitCount;
+      bitCount += 8;
+    }
+    uint32_t code = bits & ((1u << size) - 1);
+    bits >>= size;
+    bitCount -= size;
+    if (code == clear) {
+      size = static_cast<uint32_t>(first) + 1;
+      count = end + 1;
+      last = UINT32_MAX;
+      continue;
+    }
+    if (code == end) return damaged();  // before the last row
+    uint32_t depth = 0;
+    const uint32_t given = code;
+    if (last == UINT32_MAX) {
+      if (code >= clear) return damaged();
+      firstByte = static_cast<uint8_t>(code);
+    } else {
+      if (code > count) return damaged();
+      if (code == count) {  // the string that this code makes
+        gif->stack[depth++] = firstByte;
+        code = last;
+      }
+      while (code > end) {
+        if (depth >= GifState::kCodes) return damaged();
+        gif->stack[depth++] = gif->suffix[code];
+        code = gif->prefix[code];
+      }
+      firstByte = static_cast<uint8_t>(code);
+      if (count < GifState::kCodes) {
+        gif->prefix[count] = static_cast<uint16_t>(last);
+        gif->suffix[count] = firstByte;
+        ++count;
+        if (count == 1u << size && size < 12) ++size;
+      }
+    }
+    last = given;
+    uint8_t value = firstByte;
+    for (;;) {
+      row[x] = gif->gray[value];
+      if (++x == w) {
+        x = 0;
+        if (!scaler.feedSourceRow(y, row)) return BookStatus::Ok;  // the caller stops
+        if (++y == h) return BookStatus::Ok;
+      }
+      if (depth == 0) break;
+      value = gif->stack[--depth];
+    }
+  }
 }
 
 // --- JPEG --------------------------------------------------------------------
@@ -829,6 +1001,9 @@ BookStatus ImageRenderer::render(BookSource& source, const ZipCatalog& zip,
         status = info.progressive
                      ? renderJpegProgressive(source, *entry, image, scratch, rowFn, user)
                      : renderJpeg(source, *entry, image, scratch, rowFn, user);
+        break;
+      case ImageInfo::Kind::Gif:
+        status = renderGif(source, *entry, image, scratch, rowFn, user);
         break;
       case ImageInfo::Kind::Unknown:
         status = BookStatus::Unsupported;

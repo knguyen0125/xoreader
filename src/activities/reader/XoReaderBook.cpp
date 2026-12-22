@@ -650,6 +650,7 @@ bool XoReaderBook::prepareChapter(GfxRenderer& renderer, const size_t index, con
                images) != xo::Reader::Prepared::Stopped;
   });
   logLayout("PREP", index, t0);
+  logIo("prep", io0, fs0, fonts_->stats());
   if (gIo.swapIn.count + gIo.swapOut.count > io0.swapIn.count + io0.swapOut.count) {
     LOG_INF("XO", "[PREP] pause: memory back in %u ms, saved in %u ms",
             static_cast<unsigned>((gIo.swapIn.us - io0.swapIn.us) / 1000),

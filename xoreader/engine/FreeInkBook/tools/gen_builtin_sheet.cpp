@@ -43,8 +43,8 @@ int main() {
   printf("constexpr CssRule kBuiltInRules[] = {\n");
   for (uint16_t i = 0; i < s.ruleCount; ++i) {
     const CssRule& r = s.rules[i];
-    printf("  {%u, %u, %u, 0x%08xu, %u, %u, %u},\n", r.firstCompound, r.compoundCount, r.hasImportant, r.specificity,
-           r.order, r.declAt, r.importantAt);
+    printf("  {%u, %u, %u, 0x%08xu, %u, %u, %u, %u, %u},\n", r.firstCompound, r.compoundCount, r.hasImportant, r.specificity,
+           r.order, r.declAt, r.importantAt, r.key, r.pseudo);
   }
   printf("};\n");
   return 0;

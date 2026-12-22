@@ -18,7 +18,7 @@ namespace freeink {
 namespace book {
 
 struct ImageInfo {
-  enum class Kind : uint8_t { Unknown = 0, Png, Jpeg };
+  enum class Kind : uint8_t { Unknown = 0, Png, Jpeg, Gif };
   Kind kind = Kind::Unknown;
   uint16_t width = 0;
   uint16_t height = 0;

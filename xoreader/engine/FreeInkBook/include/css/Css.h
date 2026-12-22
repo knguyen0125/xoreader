@@ -145,7 +145,16 @@ struct CssRule {
   uint16_t order;
   uint16_t declAt;       // XOReader: the declarations, at CssStylesheet::decls + declAt (packed)
   uint16_t importantAt;  // XOReader: the !important ones when hasImportant
+  // XOReader: a cheap test before the match. Most rules of a sheet do not
+  // apply to an element: its tag, id and classes give at most 7 keys.
+  uint8_t key;           // cssKey of the subject's first class, else its id, else its tag; 0: any element
+  uint8_t pseudo;        // the subject's pseudo-element
 };
+inline uint8_t cssKey(uint32_t hash) {
+  hash ^= hash >> 16;
+  hash ^= hash >> 8;
+  return (hash & 255) != 0 ? static_cast<uint8_t>(hash) : 1;
+}
 
 // XOReader: a declaration block in a stylesheet: a count, then (byte
 // position, value) pairs for the bytes of a CssDecl that differ from the

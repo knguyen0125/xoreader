@@ -1249,6 +1249,10 @@ void CssStylesheetBuilder::addText(const char* css, uint32_t len) {
       rule.importantAt = importantAt;
       rule.specificity = specificity;
       rule.order = ruleCount_;
+      const CssCompound& last = compounds_[first];
+      const uint32_t hash = last.classes[0] != 0 ? last.classes[0] : last.id != 0 ? last.id : last.tag;
+      rule.key = hash != 0 ? cssKey(hash) : 0;
+      rule.pseudo = last.firstChild & kPseudoMask;
       ++ruleCount_;
     }
   }
@@ -1320,6 +1324,14 @@ CssDecl cascadeFor(const CssStylesheet* const* sheets, uint8_t sheetCount, const
   if (ctx.depth == 0) return inlineDecl != nullptr ? *inlineDecl : out;
   const uint8_t subject = static_cast<uint8_t>(ctx.depth - 1);
   const CssElement& el = ctx.path[subject];
+  uint32_t keys[8] = {1};
+  const auto add = [&keys](uint32_t hash) {
+    const uint8_t key = cssKey(hash);
+    keys[key >> 5] |= 1u << (key & 31);
+  };
+  add(el.tag);
+  if (el.id != 0) add(el.id);
+  for (uint8_t k = 0; k < el.classCount; ++k) add(el.classes[k]);
 
   for (uint8_t s = 0; s < sheetCount; ++s) {
     const CssStylesheet* sheet = sheets[s];
@@ -1327,11 +1339,10 @@ CssDecl cascadeFor(const CssStylesheet* const* sheets, uint8_t sheetCount, const
     const uint8_t origin = static_cast<uint8_t>(sheet->origin);
     for (uint16_t r = 0; r < sheet->ruleCount; ++r) {
       const CssRule& rule = sheet->rules[r];
-      const CssCompound* comps = sheet->compounds + rule.firstCompound;
-      // Cheap reject on the subject's tag before the full match.
-      if (comps[0].tag != 0 && comps[0].tag != el.tag) continue;
+      if ((keys[rule.key >> 5] >> (rule.key & 31) & 1) == 0) continue;
       // XOReader: the rules of a pseudo-element apply only to its cascade.
-      if ((comps[0].firstChild & kPseudoMask) != pseudo) continue;
+      if (rule.pseudo != pseudo) continue;
+      const CssCompound* comps = sheet->compounds + rule.firstCompound;
       if (!matchFrom(comps, rule.compoundCount, 0, ctx, subject, -1)) continue;
       const uint32_t order = static_cast<uint32_t>(s) << 16 | rule.order;
       if (count < kMaxMatches) matches[count++] = {origin, rule.specificity, order, sheet->decls + rule.declAt};

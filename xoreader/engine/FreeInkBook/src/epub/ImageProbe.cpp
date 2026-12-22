@@ -81,6 +81,17 @@ BookStatus probeImage(BookSource& source, const ZipEntry& entry, Arena& scratch,
     return BookStatus::Ok;
   }
 
+  if (memcmp(hdr, "GIF8", 4) == 0) {
+    const uint16_t w = static_cast<uint16_t>(hdr[6] | hdr[7] << 8), h = static_cast<uint16_t>(hdr[8] | hdr[9] << 8);
+    if (w > 0 && h > 0) {
+      out->kind = ImageInfo::Kind::Gif;
+      out->width = w;
+      out->height = h;
+    }
+    scratch.release(marked);
+    return BookStatus::Ok;
+  }
+
   if (hdr[0] == 0xFF && hdr[1] == 0xD8) {  // JPEG SOI — walk segments to a SOF
     // The first 24 bytes after SOI are already in hdr; rewind logically by
     // treating them as the start of the segment stream.

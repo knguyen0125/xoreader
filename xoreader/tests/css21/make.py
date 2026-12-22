@@ -147,6 +147,12 @@ CHAPTERS["images"] = ("""
 <p><img src="small.png" alt=""/></p>
 """)
 
+CHAPTERS["gif"] = ("", """
+<p class="x">Expected: a GIF picture with diagonal gray bars.</p>
+<p><img src="bars.gif" alt=""/></p>
+<p>The text after it.</p>
+""")
+
 CHAPTERS["floats"] = ("""
 .l { float: left; width: 8em; margin-right: 1em } .r { float: right; width: 40% } .c { clear: both }
 .side { float: right; width: 40%; border: 1px solid; padding: .3em } .side p { text-indent: 0; text-align: left }
@@ -196,6 +202,43 @@ def png(w, h, part_size=1 << 20):
     return b"\x89PNG\r\n\x1a\n" + head + data + part(b"IEND", b"")
 
 
+def gif(w, h):
+    """Diagonal bars in 16 grays, with LZW codes of 5 to 12 bits."""
+    pixels = [(x + 2 * y) // 7 % 16 for y in range(h) for x in range(w)]
+    size, out, bits, count = 5, bytearray(), 0, 0
+
+    def put(code):
+        nonlocal bits, count
+        bits |= code << count
+        count += size
+        while count >= 8:
+            out.append(bits & 255)
+            bits >>= 8
+            count -= 8
+
+    put(16)
+    table = {(k,): k for k in range(16)}
+    following, text = 18, ()
+    for p in pixels:
+        if text + (p,) in table:
+            text += (p,)
+            continue
+        put(table[text])
+        if following < 4096:
+            table[text + (p,)] = following
+            if following == 1 << size and size < 12:
+                size += 1
+            following += 1
+        text = (p,)
+    put(table[text])
+    put(17)
+    out.append(bits & 255)
+    data = b"".join(bytes([len(out[k:k + 255])]) + bytes(out[k:k + 255]) for k in range(0, len(out), 255))
+    palette = b"".join(bytes([k * 17] * 3) for k in range(16))
+    return (b"GIF89a" + struct.pack("<HHBBB", w, h, 0x83, 0, 0) + palette + b"," + struct.pack("<HHHHB", 0, 0, w, h, 0) + b"\x04" +
+            data + b"\0;")
+
+
 def main():
     entries = [("META-INF/container.xml",
                 '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>'
@@ -212,6 +255,8 @@ def main():
     for name, w, h in (("small", 12, 16), ("tall", 20, 40), ("wide", 120, 60)):
         entries.append((name + ".png", png(w, h)))
         items.append('<item id="%s.png" href="%s.png" media-type="image/png"/>' % (name, name))
+    entries.append(("bars.gif", gif(240, 180)))
+    items.append('<item id="bars.gif" href="bars.gif" media-type="image/gif"/>')
     entries.append(("parts.png", png(150, 100, 61)))  # many small parts, which reads of 1 KB cut
     items.append('<item id="parts.png" href="parts.png" media-type="image/png"/>')
     entries.append(("c.opf",
