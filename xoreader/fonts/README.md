@@ -89,4 +89,4 @@ The file format is the same (`.cpfont` version 4), so XOReader also reads the fo
 
 The FreeType part and the lists of characters come from [crosspoint-tools](https://github.com/crosspoint-reader/crosspoint-tools) (MIT, `LICENSE-crosspoint-tools`).
 
-All source fonts have the SIL Open Font License 1.1: Bitter, Noto Serif, Noto Sans, Noto Emoji and LXGW WenKai. A release of built fonts must contain their license notices.
+All source fonts have the SIL Open Font License 1.1: Bitter, Noto Serif, Noto Sans, Noto Sans CJK, Noto Serif CJK, Noto Emoji and LXGW WenKai. A release of built fonts must contain their license notices.

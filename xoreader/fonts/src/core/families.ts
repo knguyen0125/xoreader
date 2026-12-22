@@ -15,6 +15,8 @@ export interface Source {
 const google = 'https://raw.githubusercontent.com/google/fonts/1179807583d5/ofl/'
 const wenkai = 'https://github.com/lxgw/LxgwWenKai/releases/download/v1.530/'
 // The files of crosspoint-tools (its SOURCES.md says where they come from).
+const cjkSans = 'https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTF/TraditionalChinese/'
+const cjkSerif = 'https://raw.githubusercontent.com/notofonts/noto-cjk/9b0f1436e455d902de067a2501422e5dc71ad16b/Serif/OTF/TraditionalChinese/'
 const crosspoint = 'https://raw.githubusercontent.com/crosspoint-reader/crosspoint-tools/' +
   'a7ae0fa67e506ed53938c5879947206e8f9b0ed1/scripts/font-builder/default-fallback-fonts/'
 
@@ -66,6 +68,18 @@ export const SOURCES: Record<string, Source> = {
     title: 'LXGW WenKai Medium', url: wenkai + 'LXGWWenKai-Medium.ttf',
     sha256: 'f4b8a34d1f838fe411540cb7c97b1c384ac9738a876c4104500bc42508b2312a',
   },
+  'NotoSansCJKtc-Bold.otf': {
+    title: 'Noto Sans CJK Bold', url: cjkSans + 'NotoSansCJKtc-Bold.otf',
+    sha256: '3ee160e5015106e3ec1a394301df54fa9bbbf8a251519984aec5c0abc50840c0',
+  },
+  'NotoSerifCJKtc-Medium.otf': {
+    title: 'Noto Serif CJK Medium', url: cjkSerif + 'NotoSerifCJKtc-Medium.otf',
+    sha256: 'da0a79ee44322329dd9ff87d2cc878dc897c5180195e3f9b6cd4c8569781e887',
+  },
+  'NotoSerifCJKtc-Bold.otf': {
+    title: 'Noto Serif CJK Bold', url: cjkSerif + 'NotoSerifCJKtc-Bold.otf',
+    sha256: 'a4441a76dbf56719600c5dcbd5b5e5a068a20944cc41c959487a657133576ee6',
+  },
   ...Object.fromEntries(Object.entries(FALLBACKS).map(([file, sha256]) => [file, {
     title: file.replace(/^Noto(Sans)?(.*)-Regular.*$/, (_, sans, script) => `Noto ${sans ?? ''} ${script}`)
       .replace(/ +/g, ' ').trim(),
@@ -85,17 +99,26 @@ export const SERIF_FALLBACK: Recipe['fallback'] = {
   bolditalic: [{ font: 'noto-serif-italic.ttf', axes: { wght: 700 } }],
 }
 
-/** LXGW WenKai for Chinese: only these characters, or it would also supply Latin letters. */
-export const WENKAI: Record<'regular' | 'medium', FontRef> = {
-  regular: { font: 'wenkai-regular.ttf', only: 'cjk-sc, cjk-tc' },
-  medium: { font: 'wenkai-medium.ttf', only: 'cjk-sc, cjk-tc' },
-}
+/**
+ * The fonts for Chinese, Japanese and Korean, in the style of the family. They
+ * supply only these characters, or they would also supply signs.
+ * LXGW WenKai looks like writing with a brush, and has no Korean.
+ */
+const cjkFont = (font: string, only = 'cjk-sc, cjk-tc, cjk-jp, hangul'): FontRef => ({ font, only })
+const WENKAI = [cjkFont('wenkai-regular.ttf', 'cjk-sc, cjk-tc'), cjkFont('wenkai-medium.ttf', 'cjk-sc, cjk-tc')]
+const SANS_CJK = [cjkFont('NotoSansCJKtc-Regular.otf'), cjkFont('NotoSansCJKtc-Bold.otf')]
+const SERIF_CJK = [cjkFont('NotoSerifCJKtc-Medium.otf'), cjkFont('NotoSerifCJKtc-Bold.otf')]
+const isCjkFont = (ref: FontRef) => Boolean(ref.only) && [...WENKAI, ...SANS_CJK, ...SERIF_CJK].some((r) => r.font === ref.font)
 
-export function withCjk(fallback: Recipe['fallback']): Recipe['fallback'] {
-  const add = (style: keyof Recipe['fallback'], font: FontRef) => [...(fallback[style] ?? []), font]
+/** The fallback fonts of the styles with CJK fonts, or without them. */
+export function cjkFallback(recipe: Pick<Recipe, 'styles' | 'fallback'>, on = true): Recipe['fallback'] {
+  const own = recipe.styles.regular.font
+  const [regular, bold] = own.startsWith('noto-serif') ? SERIF_CJK : own.startsWith('noto-sans') ? SANS_CJK : WENKAI
+  const list = (style: keyof Recipe['fallback'], font: FontRef) =>
+    [...(recipe.fallback[style] ?? []).filter((r) => !isCjkFont(r)), ...(on ? [font] : [])]
   return {
-    regular: add('regular', WENKAI.regular), bold: add('bold', WENKAI.medium),
-    italic: add('italic', WENKAI.regular), bolditalic: add('bolditalic', WENKAI.medium),
+    regular: list('regular', regular), bold: list('bold', bold), italic: list('italic', regular),
+    bolditalic: list('bolditalic', bold),
   }
 }
 
@@ -121,8 +144,22 @@ const bitter: Recipe = {
   options: DEFAULT_OPTIONS,
 }
 
+/** A Noto family: it has almost all letters itself. */
+const noto = (name: string, font: string, regular: number): Recipe => ({
+  ...bitter,
+  name,
+  styles: {
+    regular: { font: `${font}.ttf`, axes: { wght: regular } },
+    bold: { font: `${font}.ttf`, axes: { wght: 700 } },
+    italic: { font: `${font}-italic.ttf`, axes: { wght: regular } },
+    bolditalic: { font: `${font}-italic.ttf`, axes: { wght: 700 } },
+  },
+  fallback: {},
+  common: COMMON_MATH,
+})
+
 const cjk = (recipe: Recipe): Recipe => ({
-  ...recipe, name: `${recipe.name}-CJK`, characters: `${LATIN}, ${CJK}`, fallback: withCjk(recipe.fallback),
+  ...recipe, name: `${recipe.name}-CJK`, characters: `${LATIN}, ${CJK}`, fallback: cjkFallback(recipe),
   common: COMMON_CJK,
 })
 
@@ -130,18 +167,13 @@ export const FAMILIES: { recipe: Recipe; about: string }[] = [
   { recipe: bitter, about: 'Bitter Medium: a slab serif for screens' },
   { recipe: cjk(bitter), about: 'Bitter Medium with Chinese, Japanese and Korean' },
   {
-    recipe: {
-      ...bitter,
-      name: 'XO-NotoSans',
-      styles: {
-        regular: { font: 'noto-sans.ttf', axes: { wght: 400 } },
-        bold: { font: 'noto-sans.ttf', axes: { wght: 700 } },
-        italic: { font: 'noto-sans-italic.ttf', axes: { wght: 400 } },
-        bolditalic: { font: 'noto-sans-italic.ttf', axes: { wght: 700 } },
-      },
-      fallback: {},
-      common: COMMON_MATH,
-    },
-    about: 'Noto Sans: the default font, with small caps, old-style figures and all sizes',
+    recipe: noto('XO-NotoSans', 'noto-sans', 400),
+    about: 'Noto Sans: the default font, with small caps and old-style figures',
   },
+  {
+    recipe: noto('XO-NotoSerif', 'noto-serif', 500),
+    about: 'Noto Serif Medium: a book font with thin and thick strokes',
+  },
+  { recipe: cjk(noto('XO-NotoSans', 'noto-sans', 400)), about: 'Noto Sans with Noto Sans CJK' },
+  { recipe: cjk(noto('XO-NotoSerif', 'noto-serif', 500)), about: 'Noto Serif Medium with Noto Serif CJK' },
 ]

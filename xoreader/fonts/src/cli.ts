@@ -18,7 +18,7 @@ import { availableParallelism, totalmem } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { Worker } from 'node:worker_threads'
-import { COMMON, COMMON_CJK, CJK, FAMILIES, LATIN, SERIF_FALLBACK, SOURCES, withCjk } from './core/families.ts'
+import { COMMON, COMMON_CJK, CJK, FAMILIES, LATIN, SERIF_FALLBACK, SOURCES, cjkFallback } from './core/families.ts'
 import { DEFAULT_OPTIONS, type Recipe, STYLES, checkName, fileName, filesOf, fontsOf } from './core/recipe.ts'
 import { SUPPORT_SIZE_FLAG } from './core/blocks.ts'
 import { MAX_SIZE, MIN_SIZE } from './core/sizes.ts'
@@ -59,7 +59,8 @@ function recipes(): Recipe[] {
     const styles = Object.fromEntries(STYLES.filter((s) => args[s]).map((s) => [s, { font: resolve(args[s]!) }]))
     return [{
       name: args.name, reading: [14], characters: args.cjk ? `${LATIN}, ${CJK}` : LATIN,
-      styles: styles as Recipe['styles'], fallback: args.cjk ? withCjk(SERIF_FALLBACK) : SERIF_FALLBACK,
+      styles: styles as Recipe['styles'],
+      fallback: args.cjk ? cjkFallback({ styles: styles as Recipe['styles'], fallback: SERIF_FALLBACK }) : SERIF_FALLBACK,
       common: args.cjk ? COMMON_CJK : COMMON, options: DEFAULT_OPTIONS,
     }]
   }

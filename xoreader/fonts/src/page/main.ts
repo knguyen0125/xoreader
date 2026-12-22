@@ -1,5 +1,5 @@
 import {
-  COMMON_CJK, COMMON_MATH, FAMILIES, LATIN, SERIF_FALLBACK, WENKAI,
+  COMMON_CJK, COMMON_MATH, FAMILIES, LATIN, SERIF_FALLBACK, cjkFallback,
 } from '../core/families.ts'
 import { parseRanges } from '../core/ranges.ts'
 import { DEFAULT_OPTIONS, type FontRef, type Recipe, STYLES, type Style, checkName, fileName, fontsOf } from '../core/recipe.ts'
@@ -78,12 +78,7 @@ function setCharacters(groups: string[], more: string) {
     ? FAMILIES[0].recipe.common : COMMON_MATH
   recipe.common = [...added, ...(groups.some(isCjk) ? COMMON_CJK
     : [...start, ...GROUPS.filter(({ id, font }) => font && groups.includes(id)).map(({ font }) => ({ font: font! }))])]
-  const chinese = groups.some((id) => id.startsWith('cjk-'))
-  for (const style of STYLES) {
-    const list = (recipe.fallback[style] ?? []).filter((r) => !r.font.startsWith('wenkai-'))
-    if (chinese) list.push(style.startsWith('bold') ? WENKAI.medium : WENKAI.regular)
-    recipe.fallback[style] = list
-  }
+  recipe.fallback = cjkFallback(recipe, groups.some(isCjk))
 }
 
 // --- The form ----------------------------------------------------------------------
@@ -225,7 +220,7 @@ function showFallback() {
       return b
     }
     const items = refs.map((ref, i) => h('li', {},
-      h('span', {}, titleOf(ref.font) + (ref.axes?.wght ? ` ${ref.axes.wght}` : '') + (ref.only ? ' (Chinese only)' : '')),
+      h('span', {}, titleOf(ref.font) + (ref.axes?.wght ? ` ${ref.axes.wght}` : '') + (ref.only ? ' (Chinese, Japanese, Korean)' : '')),
       button(`up-${i}`, '↑', `${titleOf(ref.font)}: earlier`, i === 0, () =>
         update(refs.with(i, refs[i - 1]).with(i - 1, ref))),
       button(`out-${i}`, '×', `${titleOf(ref.font)}: remove`, false, () => update(refs.toSpliced(i, 1)))))
