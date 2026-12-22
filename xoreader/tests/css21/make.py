@@ -176,7 +176,7 @@ CHAPTERS["long"] = ("h1 { font-size: 2.6em; text-align: center; margin: .5em 0 }
 <h1>The Acknowledgements</h1>
 <p class="x">Expected: no word of the heading is cut. Then: 120 notes and 120 words in italic in one paragraph, no short line in it.</p>
 <p>""" + " ".join('Word %d of <i>the text</i><a href="long.xhtml#n%d">%d</a>' % (i, i, i) for i in range(1, 121)) + """ is the end.</p>
-<p>The next paragraph.</p>
+<p>The next paragraph, and a dagger without a box after it: †︎.</p>
 """ + "\n".join('<p id="n%d">Note %d.</p>' % (i, i) for i in range(1, 121)))
 
 CHAPTERS["damaged"] = ("", """

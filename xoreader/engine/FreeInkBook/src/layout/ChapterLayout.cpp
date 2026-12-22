@@ -1245,10 +1245,14 @@ class LayoutEngine : public XmlHandler {
       for (; counted < i; ++counted) place += (static_cast<uint8_t>(text[counted]) & 0xC0) != 0x80 ? 1 : 0;
       if ((static_cast<uint8_t>(c) & 0xC0) != 0x80) place_ = rubyParens_ == 0 ? place : sourceChars_;
       // XOReader: U+FEFF (zero-width no-break space) and U+2060 (word joiner)
-      // take no space. Fonts rarely have glyphs for them.
+      // take no space. Fonts rarely have glyphs for them. The same for the
+      // variation selectors U+FE00-U+FE0F (many books have U+FE0E after the
+      // back arrow of a note), the joiners and direction marks U+200C-U+200F,
+      // and U+202A-U+202E and U+2061-U+206F.
       const auto* u = reinterpret_cast<const uint8_t*>(text + i);
-      if (i + 2 < len && ((u[0] == 0xEF && u[1] == 0xBB && u[2] == 0xBF) ||
-                          (u[0] == 0xE2 && u[1] == 0x81 && u[2] == 0xA0))) {
+      if (i + 2 < len && ((u[0] == 0xEF && u[1] == 0xBB && u[2] == 0xBF) || (u[0] == 0xEF && u[1] == 0xB8 && u[2] <= 0x8F) ||
+                          (u[0] == 0xE2 && u[1] == 0x81 && u[2] >= 0xA0 && u[2] <= 0xAF) ||
+                          (u[0] == 0xE2 && u[1] == 0x80 && ((u[2] >= 0x8C && u[2] <= 0x8F) || (u[2] >= 0xAA && u[2] <= 0xAE))))) {
         i += 2;
         continue;
       }

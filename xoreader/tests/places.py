@@ -64,7 +64,7 @@ def spine(z):
 
 
 def plain(s):
-    for hidden in "\u00ad\u2060\ufeff\u200b":
+    for hidden in "\u00ad\u2060\ufeff\u200b\u200c\u200d\u200e\u200f\ufe0e\ufe0f":
         s = s.replace(hidden, "")
     return unicodedata.normalize("NFKC", s).casefold()
 
