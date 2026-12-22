@@ -5,6 +5,8 @@
 
 #include <BookStorage.h>
 
+#include "cache_names.h"
+
 #include <cstdio>
 #include <string>
 
@@ -40,7 +42,7 @@ class HostCacheStorage : public freeink::book::CacheStorage {
   bool swapIn(uint32_t offset, void* dst, uint32_t len) override;
 
  private:
-  std::string path(const char* name) const { return dir_ + "/" + name; }
+  std::string path(const char* name) const { return dir_ + "/" + cacheFilePath(name); }
   std::string dir_;
   FILE* writeFile_ = nullptr;
   std::string swap_;

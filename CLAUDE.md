@@ -6,7 +6,7 @@ This file tells a new agent (or person) what XOReader is, what is done, how to b
 
 **Rule: keep this file current.** When a change adds a feature, a measurement, a pitfall or an open task, update the matching section in the same commit. Update the "Last updated" line.
 
-Last updated: 2026-12-23 (font builder with a page, sets of font files for a reading size, the index of a book).
+Last updated: 2026-12-23 (font builder with a page, sets of font files for a reading size, folders in the cache of a book, the CSS that books use).
 
 ## 1. What XOReader is
 
@@ -115,7 +115,9 @@ Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the no
 | Topic | How it works |
 |---|---|
 | Font families | The engine reads any `.cpfont` family in `/fonts/<family>` or `/.fonts/<family>` (CrossPoint's registry, `SdCardFontSystem::selectReaderFamily`). Also the families of CrossPoint's Manage Fonts: capitals in place of small caps, headings in the nearest size. Without a selection, or when the family is not on the card: Noto Sans of the firmware. |
-| Noto Sans | The default. `XoFlashFont.cpp` shows CrossPoint's font data in flash (12, 14, 16, 18 pt) to the engine as `.cpfont` files; the engine does not change for it. Images of letters are compressed in groups: up to 26 KB of heap while a page is drawn, freed after it (`releaseFlashImages`). It has no small caps and no old-style figures (capitals and normal figures show), and drop caps are off: 18 pt is too small. Real ones cost about 110 KB of flash, large capitals 59 KB more; Human did not decide. |
+| Sizes | A text size takes the nearest file that is at most 10 % too large (`CpFamily::pick`; test: `tests/fonts-engine/sizes.cpp`). The flag `0x0008` in a file's header says "support size" (notes, headings, drop caps): the X4 does not offer it as a text size (`readerFontPointSizes`). The font builder (`fonts/`) sets it. |
+| Drop caps | The book says only that there is one. The letter fills two lines: `FineMetrics::dropCapSize` finds the file whose capitals are nearest to line height + capitals of the text. Without a file that large, the largest letter stands on the first line (Human's decision, 2026-12-23). |
+| Noto Sans | The default. `XoFlashFont.cpp` shows CrossPoint's font data in flash (12, 14, 16, 18 pt) to the engine as `.cpfont` files; the engine does not change for it. Images of letters are compressed in groups: up to 26 KB of heap while a page is drawn, freed after it (`releaseFlashImages`). It has no small caps and no old-style figures (capitals and normal figures show), and drop caps are only a little larger than the text (18 pt). Real ones cost about 110 KB of flash, large capitals 59 KB more; Human did not decide. |
 | Menus and titles in Chinese, Japanese and other scripts | `SdCardFontSystem::loadUiScripts` loads a family with these letters (the selected one, `XO-Bitter-CJK`, or another) in 8, 10 and 12 pt: 9.8 KB. `useUiScriptsFor` unloads it while a book is open whose titles do not need it. |
 | Settings | `EpubReaderActivity::layoutXo` turns `SETTINGS` into `XoReaderBook::Layout`; the engine takes them as `xo::Options`. Alignment and line height are a user stylesheet, the others are in `LayoutParams` (`setTextOptions`). New ones: `dropCaps`, `smallCaps`, `oldstyleFigures`, `ligatures` (all on), `smoothText` (off). CrossPoint's other fields keep their meaning; line spacing 7 and indent 6 are "Book's Style". |
 | Indent and extra spacing | For a `<p>` outside lists and tables. A paragraph for which the book sets indent 0 (after a heading, in verse) keeps it. Extra spacing: at least half a line after each paragraph; a larger margin of the book wins. |
@@ -135,6 +137,8 @@ Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the no
 | Pause | A stopped layout goes on later from the same place: `Reader::pauseBuild` writes the end of a partial page file and keeps it open, and puts the layout's memory (48 KB and 24 KB blocks) into `/.crosspoint/xo/swap.bin`. Its pages can be drawn meanwhile. About 55 KB (book data, font tables) stay in use until the chapter is complete. A note, a panel, an image decode, another chapter or another screen ends the pause (`dropPaused`, `XoReaderBook::freeForOthers`); the pages so far stay. Limit agreed with Human: 0.2 s more for a page turn. Measured: about 0.08 s (table below, `[PREP] pause:` log line). |
 | Opening a chapter that is not ready | Up to 1.3 s without a box. After 0.8 s the layout stops as soon as the page to show exists; the rest is laid out while the reader reads. Longer: the "Indexing" box. The total page count is an estimate until the chapter is complete. |
 | Prepare Book / Prepare Books | `XoPrepareActivity`, with progress and Cancel. First the text of all chapters, then the images: Cancel during the images leaves every chapter ready. One book: reader menu (the open book), and the hold menu of a book in Library (tab Recent) and Browse Files. Several: Settings -> Reader -> Prepare Books takes the 5 newest books of the Recent list that are not ready, the next press the next 5 (the list keeps 10). A book that is ready costs only its opening (1-3 s). The screen lies over the caller, so less memory is free than from the home screen: 41,240 B at the lowest (3 books, 130 s). |
+| Folders | `sim/core/cache_names.h`: pages in a folder for each set of settings, unzipped files in `x0`-`x7`, images in `i0`-`i7`, all with 8.3 names; the other files in the folder of the book (`/.crosspoint/xo/b/<hash>`). An old folder (`/.crosspoint/xo/<hash>`) moves once, when its book opens: 749 files in 28 s, 83 in 3.6 s (`moveOldFolder`). |
+| Stylesheet | `css.bin`: the parsed CSS files of the book, for one `kLayoutRevision`. |
 | Files | `ready.bin` in the book's cache folder: which chapters are prepared. |
 | Host test | `xo-render --crosspoint --interrupt SEED`: random stops; `test.sh` runs it on 11 books. |
 
@@ -149,7 +153,7 @@ Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the no
 | A book with 1,924 files, first open | index in 1.2 s, 477 B in memory; lowest free memory in the first layouts 53 KB (did not open before) |
 | A book with 642 chapters, 12 fast page turns after the first open | index in 0.8 s, 2.7 KB in memory; draw 34-119 ms, layouts pause and go on; lowest free memory 50 KB (did not open before) |
 | Book Q, layout of a chapter with 55 pages, before and after the smaller book data | 35.5 s, 2.1 s |
-| Book Q, a note | 0.9 s (before: not enough memory, the reader jumped to the note file) |
+| Book Q, a note, with 749 files in the cache | 0.31 s + 0.14 s to draw; 1.54 s with all files in one folder (first: not enough memory, the reader jumped to the note file) |
 | Book Q, a page with more than 6 KB of data | draw 570 ms, now 107-118 ms; with smooth text the full turn 2.8 s, now 1.1 s |
 
 | Pause, measured on the X4 (2026-12-22, Book V, empty cache, commit `00dcd506`) | Result |
@@ -180,14 +184,14 @@ Drive the X4 from the Mac: `scripts/x4-drive.py` flashes, records and sends line
 
 ### Device state now
 
-The X4 runs the firmware with the index of a book of 2026-12-23 (copy: `out/x4-backup/xoreader-book-index.bin`; the ones before: `xoreader-many-files.bin`, `xoreader-clippings-landscape.bin`, `xoreader-text-settings.bin`). It reads its fonts from `/fonts/XO-Bitter-CJK`. Older firmware needs them in `/xo/fonts` with their old names (`ND_Bitter_M_SC_CJK_14.cpfont`...): move them back first (`CMD:MV`). Older versions: `out/x4-backup/xoreader-pause.bin` (commit `00dcd506`), `xoreader-prepare-ahead.bin` (`7edb8677`), `xoreader-v0.1.0-night-100kb.bin`; CrossPoint 2.1.0: `crosspoint-2.1.0-x3-x4.bin`.
+The X4 runs the firmware with the index of a book of 2026-12-23 with cache folders (copy: `out/x4-backup/xoreader-cache-folders.bin`; the ones before: `xoreader-book-index.bin`, `xoreader-many-files.bin`, `xoreader-clippings-landscape.bin`, `xoreader-text-settings.bin`). It reads its fonts from `/fonts/XO-Bitter-CJK`. Older firmware needs them in `/xo/fonts` with their old names (`ND_Bitter_M_SC_CJK_14.cpfont`...): move them back first (`CMD:MV`). Older versions: `out/x4-backup/xoreader-pause.bin` (commit `00dcd506`), `xoreader-prepare-ahead.bin` (`7edb8677`), `xoreader-v0.1.0-night-100kb.bin`; CrossPoint 2.1.0: `crosspoint-2.1.0-x3-x4.bin`.
 
 ### To-do (in priority order)
 
 New after the night of 2026-12-22:
 
 - **The lowest free memory during a layout** had a short dip of 11-20 KB below the known blocks (34-43 KB free). Not seen in the preparation runs (50.5 KB at the lowest). Measure again, then find the block or remove this item.
-- **The cache folder of a book is one folder for all files.** With 750 files, each search by name reads the whole folder: 70-170 ms on the X4. A note of Book Q takes 1.5 s there (0.7 s when the folder was small), and each new image needs about 5 searches. Idea: some folders for each book, with a plan for the files that exist.
+- **CSS that the library uses and the engine does not read** (count of 632 books, rules that match an element only): `page-break-after: avoid` 319, `page-break-inside: avoid` 321, `::before`/`::after` with text (few, most are empty), `white-space: nowrap` 215 and `pre`/`pre-wrap` about 30, `page-break-before: always` 62, `clear` 36, `line-through` 13, floats 51 left and 13 right (only drop caps float now), embedded fonts 90. Human wants CSS 2.1 as EPUB 3 means it: the plan is open.
 - **A stylesheet over 32 KB loses its last rules** (`budget.sheet`; about 10 of a library of 632 books). Not examined how these books look.
 - **Chapters that are not well-formed XML do not open** (5 of these 632 books; in two of them, nearly every chapter). In 2 more books, a file is missing.
 - **Measure Book E again** (103 chapters, 28 KB stylesheet block): 11.9 KB free at the lowest during a layout, before the index. About 35 KB are expected now.
@@ -195,18 +199,17 @@ New after the night of 2026-12-22:
 - **Not tested on the X4 yet:** "Go to %", which now goes to the page and not only to the chapter start.
 - **"Links and Footnotes" was missing in the menu once** (2026-12-22): Confirm was pressed while the "Indexing" box showed. Likely the menu was built before the links of the page were read. Not examined further.
 - **Old test output:** `~/Projects/crosspoint-plugin/out` holds 48 GB. Delete it only if Human says so.
-- **"Book data" costs 60-100 ms before each new chapter** (was 200-480 ms before the index): mostly the stylesheet. Idea: keep the parsed stylesheet in a cache file.
+- **"Book data" before each new chapter:** the stylesheet comes from `css.bin` now. Measure it again.
 - **Test Up and Down in the word selection by hand.** The serial test keys have only Next and Previous.
 - **EPUB files with copy protection** (CrossPoint's `decryptor`) do not open with the engine: it reads the ZIP itself.
 - **Test the first real KOReader sync** (Human).
 - **Clippings: new paragraphs are joined with a space**, not with a line break.
 - **Noto Sans: superscripts and notes are 12 pt at least**, the smallest size in the firmware.
-- **Drop caps with a large line spacing** end below the top of the first line: the largest font file is 27 pt. Idea: one more size with capitals only.
+- **Drop caps after an opening quote:** only the first character becomes the drop cap, thus the quote. CSS takes the quote and the letter.
 - **The families of CrossPoint's Manage Fonts are tested on the Mac only** (Literata, Alegreya, NotoSansSC: 6 sizes from 8 to 18 pt, no small caps).
 - **`xoreader-fonts` on GitHub:** a release with the built fonts and a manifest, for Manage Fonts. Human wants it at the end of this work, after a separate approval.
 - **Side indents of quotes and lists** (2 em and 1.5 em): Human thinks that they are a little too large on the X4, and put this aside for now.
-- **Font sizes in the engine (ADR 0005), not done yet:** the 10 % limit in `CpFamily::pick`, drop caps that fill two lines, and a list of sizes on the X4 without the support sizes (flag `0x0008` in the header).
-- **Font builder:** a public website and a release of fonts are not decided.
+- **Font builder:** Human agreed on 2026-12-23 to move it to a repository of its own later (`xoreader-fonts`, first only on the Mac). The connections: `SmallCapsBlock.h` and `FigureBlock.h`, the flag `0x0008`, and the engine for the preview (`scripts/build-web.sh`). A public website and a release of fonts are not decided.
 - **Font file format:** records and images of common letters next to each other would cut the remaining reads of cold pages.
 
 Older items:
@@ -251,7 +254,7 @@ Warning: Flash only the app at 0x10000. Do not erase or write other regions. The
 | Port | `/dev/cu.usbmodem*` |
 | Full flash backup (verified) | `out/x4-backup/witch-reader-full-2026-12-20.bin` |
 | CrossPoint 2.1.0 app (baseline) | `out/x4-backup/crosspoint-2.1.0-x3-x4.bin` |
-| SD card | `/fonts/XO-Bitter-CJK/*.cpfont`, `/xo/book.epub` (sample book), `/.crosspoint/xo/` (caches). Stage with `scripts/stage-x4-sd.sh`. |
+| SD card | `/fonts/XO-Bitter-CJK/*.cpfont`, `/xo/book.epub` (sample book), `/.crosspoint/xo/b/` (caches); older firmware does not find these caches and makes its own. Stage with `scripts/stage-x4-sd.sh`. |
 
 Flash and read the log:
 
@@ -328,7 +331,7 @@ These numbers come from the "spike", with another memory set-up. Section 2 has t
 44. **A layout without font tables has no kerning, and nobody sees an error.** `CpFamily::layoutTables` now takes the tables of another style when memory is short. When there are none, `tablesMissing()` ends the layout, and its pages are not kept. Host test: `XO_FONT_TABLES=N`.
 45. **"glyph store 0/0 B" in a `[PAGE]` line means a slow page** (0.5 s more, and 1.2 s more with smooth text): its data did not fit in the front of the work block. The page block (`pageBuf_`) prevents it. Look for it with a Vietnamese book: short words make many runs.
 46. **After a deletion of the cache, give the place in the text to `saveProgress`**, not only the page number: the new pages can be different ones.
-47. **A file that is open costs nothing; a search by name costs 100 ms.** `SdCacheStorage` keeps the last 3 files open and asks an open file for its size. Before, each page asked for the size by name, and the search for images in Book Q took 3.5-5 s for each chapter (now 0.3-0.8 s; the whole book 100 s, before about 520 s with the writes of the images). Count the `reading NAME` lines in the log.
+47. **A file that is open costs nothing; a search by name reads the folder from its start** (70-170 ms with 750 long names in one folder). A new kind of cache file with many files needs a folder and a short name in `cache_names.h`. `SdCacheStorage` keeps the last 3 files open and asks an open file for its size. Before, each page asked for the size by name, and the search for images in Book Q took 3.5-5 s for each chapter (now 0.3-0.8 s; the whole book 100 s, before about 520 s with the writes of the images). Count the `reading NAME` lines in the log.
 48. **The reader menu keeps its last row while the book is open.** The second `CONFIRM NEXT CONFIRM` opens another entry than the first one: it set a bookmark on 2026-12-23.
 49. **An entry of `BookIndex` is valid for the next 3 lookups only.** Copy it (and its name) when more files are looked up in between, as `startBuild` and `openNote` do.
 50. **A size that a glyph changes must not stay for the next one.** The old Python font build drew small caps from capitals at 83 % of the size, and then "ff" and the figures in italic at the same 83 %. A comparison with a second implementation found it.

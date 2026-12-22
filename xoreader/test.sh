@@ -109,6 +109,12 @@ fontjob=$!
 echo "== built-in stylesheet"
 scripts/gen-builtin-sheet.sh --check
 
+echo "== font sizes"
+c++ -std=c++17 -O1 -Iengine/font -Iengine/FreeInkBook/include -I../freeink-sdk/libs/font/FreeInkFont/include \
+  tests/fonts-engine/sizes.cpp build/xo/obj/CpFont.o -o build/xo/bin/font-sizes
+build/xo/bin/font-sizes | sed 's/^/   /'
+build/xo/bin/font-sizes >/dev/null || fail=1
+
 echo "== CSS probe"
 rm -rf "$OUT"
 mkdir -p "$OUT/renders"
@@ -133,11 +139,16 @@ render() {
 }
 
 echo "== renders"
-crossbooks=""
+CSS21="$OUT/css21.epub"
+python3 -I tests/css21/make.py "$CSS21"
+crossbooks="$CSS21
+"
 [ -f "$FEATURE" ] || { echo "no feature book at $FEATURE (run tests/se-features/build.sh)" >&2; exit 1; }
 mkdir -p "$OUT/counts"
 renders=""
-names="feature feature-aa feature-plain feature-spaced feature-nocss"
+names="css21 feature feature-aa feature-plain feature-spaced feature-nocss"
+render css21 "$CSS21" &
+renders="$renders $!"
 render feature "$FEATURE" &
 renders="$renders $!"
 render feature-aa "$FEATURE" --aa &
@@ -264,7 +275,7 @@ for size in 14 16 12; do
   build/xo/bin/xo-render --crosspoint --interrupt 3 --no-png --size $size --out "$OUT/settings/out" \
     --cache "$OUT/settings/cache" "$FEATURE" >"$OUT/settings-$size.txt" 2>&1 || fail=1
 done
-generations="$(find "$OUT/settings/cache" -name 's0*.fib*' | sed -E 's/.*-([0-9a-f]{8})\..*/\1/' | sort -u | wc -l | tr -d ' ')"
+generations="$(find "$OUT/settings/cache" -name '[0-9]*.p*' | sed -E 's|.*/([0-9a-f]{8})/[^/]*$|\1|' | sort -u | wc -l | tr -d ' ')"
 if [ "$generations" = 1 ]; then
   echo "   old settings: their pages are deleted"
 else
@@ -374,7 +385,7 @@ else:
     del data[len(data) // 2:]
 open(name, "wb").write(data)
 PY
-  find "$MANY/$1-cache" -name 's0*' -delete
+  find "$MANY/$1-cache" -name '[0-9]*.p*' -delete
   index "$1" 65535 many-files
 }
 index files-all 65535 3500-files &
@@ -384,16 +395,18 @@ damage zip-place zip.bin 1004 &
 damage zip-cut zip.bin "" &
 damage book-hash book.bin 100 &
 damage book-cut book.bin "" &
+damage css-rule css.bin 100 &
+damage css-cut css.bin "" &
 wait
 for name in files-all files-parts; do
   grep -q '^861 chapters (861 ok, 0 failed)' "$MANY/$name.txt" || { echo "   $name: $(cat "$MANY/$name.txt")"; fail=1; }
 done
 cmp "$(find "$MANY/files-all-cache" -name zip.bin)" "$(find "$MANY/files-parts-cache" -name zip.bin)" || fail=1
-for name in zip-hash zip-place zip-cut book-hash book-cut; do
+for name in zip-hash zip-place zip-cut book-hash book-cut css-rule css-cut; do
   grep -q '^131 chapters (131 ok, 0 failed)' "$MANY/$name.txt" || { echo "   $name: $(cat "$MANY/$name.txt")"; fail=1; }
 done
-echo "   index: 3,500 files, 5 kinds of damage"
-grep -q '(0 ok, 131 failed)' "$MANY/no-table.txt" && [ -z "$(find "$MANY/no-table-cache" -name 's0*')" ] ||
+echo "   index and stylesheet: 3,500 files, 7 kinds of damage"
+grep -q '(0 ok, 131 failed)' "$MANY/no-table.txt" && [ -z "$(find "$MANY/no-table-cache" -name '[0-9]*.p*')" ] ||
   { echo "   pages without kerning were saved"; fail=1; }
 
 if [ "$fail" = 0 ]; then

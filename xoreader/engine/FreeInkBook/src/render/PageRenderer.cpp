@@ -404,6 +404,15 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
       pen16 += run.letterSpacingQ * 4;  // XOReader: letter-spacing
       prev = cp;
     }
+    if (run.styleFlags & kStyleLineThrough) {  // XOReader: at about half the height of small letters
+      const int32_t y = run.baselineY - run.sizePx / 4;
+      const int32_t thickness = run.sizePx >= 28 ? 2 : 1;
+      const int32_t endX = (pen16 + 8) >> 4;
+      add(nullptr, run.x, y, endX - run.x, thickness, 1);
+      for (int32_t t = 0; t < thickness; ++t) {
+        for (int32_t x = run.x; x < endX; ++x) inkPixel(target, x, y + t, 255);
+      }
+    }
     if (run.styleFlags & StyleUnderline) {
       const int32_t y = run.baselineY + (run.sizePx >= 24 ? 3 : 2);
       const int32_t thickness = run.sizePx >= 28 ? 2 : 1;

@@ -53,6 +53,7 @@ class BookIndex : public freeink::book::ZipCatalog {
   const freeink::book::ZipEntry* findByHash(uint32_t nameHash) const override { return lookup(nameHash, nullptr); }
 
   size_t bytes() const { return block_.size(); }
+  uint32_t fingerprint() const { return fingerprint_; }  // of the book file
 
  private:
   freeink::book::BookStatus load(uint32_t fingerprint, bool (*fits)(size_t));
@@ -69,6 +70,7 @@ class BookIndex : public freeink::book::ZipCatalog {
   const uint32_t* css_ = nullptr;
   const uint32_t* steps_ = nullptr;
   bool zipChecked_ = false;
+  uint32_t fingerprint_ = 0;
   uint32_t spineCount_ = 0, cssCount_ = 0, fileCount_ = 0;
   const char* title_ = "";
   const char* author_ = "";

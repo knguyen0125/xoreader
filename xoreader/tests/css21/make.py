@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Makes css21.epub: one chapter for each part of CSS 2.1 that the engine
+supports beyond the Standard Ebooks feature book. test.sh renders it and
+compares the pages with tests/golden.
+
+    make.py OUT.epub
+
+Each case starts with an "Expected" line, so that a person can check a page.
+The same bytes each time.
+"""
+import struct
+import sys
+import zipfile
+import zlib
+
+CHAPTERS = {}  # name: (css, body)
+
+CHAPTERS["white-space"] = ("""
+.wrap { white-space: pre-wrap } .line { white-space: pre-line } .no { white-space: nowrap }
+""", """
+<p class="x">Expected: four lines of code, with their indents.</p>
+<pre>def add(a, b):
+    total = a + b
+    if total:
+        return total
+</pre>
+<p class="x">Expected: an empty line in the middle; tabs are 4 spaces wide.</p>
+<pre>
+one
+\ttwo\tthree
+
+a\tb
+</pre>
+<p class="x">Expected: a long line of code wraps; no word is stretched.</p>
+<pre><code>SELECT <b>name</b>, address FROM customers WHERE country = 'Portugal' ORDER BY name;
+COMMIT;</code></pre>
+<p class="x">Expected: “A   B” with three spaces, then a new line.</p>
+<p class="wrap">A   B
+new line</p>
+<p class="x">Expected: “A B” with one space, then a new line.</p>
+<p class="line">A   B
+new line</p>
+<p class="x">Expected: “not divided” is never divided.</p>
+<p>A line of text that is long enough for <span class="no">not divided</span> to come to the end of it, and again: long <span class="no">not divided</span> text, and more <span class="no">not divided</span> text.</p>
+<p class="x">Expected: no empty lines between these two paragraphs.</p>
+<div class="wrap">
+  <p>First paragraph.</p>
+
+  <p>Second paragraph.</p>
+</div>
+""")
+
+def fill(times):
+    return "<p>" + "This is text that fills the page, so that the next part comes near its end. " * times + "</p>"
+
+
+CHAPTERS["page-breaks"] = ("""
+.new { page-break-before: always } .end { page-break-after: always } .whole { page-break-inside: avoid; margin: 1em 0 }
+.top { page-break-before: always; margin-top: 4em } .near { page-break-before: avoid }
+""", """
+<p class="x">Expected: the heading is on the next page, above its text.</p>""" + fill(6) + """
+<h3>A heading stays with its text</h3>
+<p>The first paragraph below the heading. It is long enough for three lines, so it can be divided.</p>
+<p class="x">Expected: the next block is whole, on one page.</p>""" + fill(3) + """
+<div class="whole"><p>One.</p><p>Two.</p><p>Three.</p><p>Four.</p><p>Five.</p><p>Six, the last line of the block.</p></div>
+<p class="new">Expected: this paragraph starts a page.</p>
+<p class="end">Expected: the page ends here.</p>
+<p>Expected: this paragraph starts a page.</p>
+<h3 class="top">Expected: a new page, with a margin of 4 em at its top</h3>
+<p>Text.</p>""" + fill(6) + """<p>Expected: this line is with the next one.</p><p class="near">Expected: this line is with the one before.</p>
+<h2>Two headings</h2>
+<h3>stay together</h3>
+""" + fill(2))
+
+CHAPTERS["text"] = ("""
+.st { text-decoration: line-through } .cap { text-transform: capitalize } .f { font: italic bold 1.3em/1.5 serif }
+.b::before { content: "[" } .b:after { content: "]" } .dash::before { content: "\\2014\\0020" } .none::before { content: "" }
+.ib { display: inline-block } .in { list-style-position: inside } a { text-decoration: underline }
+a:link { font-weight: bold } a:hover { font-size: 3em }
+@media screen { .m1 { font-weight: bold } } @media print { .m2 { font-weight: bold } }
+@media (max-width: 300px) { .m3 { font-weight: bold } } @media not print { .m4 { font-weight: bold } }
+""", """
+<p class="x">Expected: “deleted” and “old” have a line through them.</p>
+<p>This was <del>deleted</del>, and this is <span class="st">old</span> text.</p>
+<p class="x">Expected: the line under the bold link starts at its first letter.</p>
+<p>A text with <a href="#x">a link</a> in it.</p>
+<p class="x">Expected: Each Word Has A Capital, Don’t It?</p>
+<p class="cap">each word has a capital, don’t it?</p>
+<p class="x">Expected: larger, bold and italic, with wide lines.</p>
+<p class="f">The font shorthand sets the size, the line height, the weight and the style.</p>
+<p class="x">Expected: [in brackets], a line with a dash before it, and quotes.</p>
+<p>This is <span class="b">in brackets</span> and more text.</p>
+<p class="dash">After a dash.</p>
+<p class="none">He said <q>quotes from the element</q>.</p>
+<p class="x">Expected: all on one line.</p>
+<p>One <span class="ib">inline block</span> here.</p>
+<p class="x">Expected: the numbers are inside the text block.</p>
+<ol class="in"><li>The first item is long enough for a second line of text.</li><li>Second.</li></ol>
+<p class="x">Expected: 1 and 4 are bold, 2 and 3 are not.</p>
+<p><span class="m1">One</span>, <span class="m2">two</span>, <span class="m3">three</span>, <span class="m4">four</span>.</p>
+""")
+
+CHAPTERS["boxes"] = ("""
+.box { border: 1px solid; padding: .5em 1em; margin: 1em 0 } .left { border-left: 4px solid; padding-left: 1em; margin: 1em 0 }
+.under { border-bottom: thin solid; padding-bottom: .3em } .sides { border-style: solid; border-width: 0 2px }
+.pad { padding-top: 2em; padding-bottom: 2em } .tight { border: 1px solid }
+""", """
+<p class="x">Expected: a heading with a line below it.</p>
+<h3 class="under">A heading</h3>
+<p class="x">Expected: a box with a line on all sides, around two paragraphs.</p>
+<div class="box"><p>The first paragraph in the box is long enough for two lines.</p><p>The second one.</p></div>
+<p class="x">Expected: a thick line at the left.</p>
+<blockquote class="left"><p>A quotation that has a line at its left side, over all its lines.</p></blockquote>
+<p class="x">Expected: lines at the left and right only.</p>
+<p class="sides">Two lines of text, with a line at each side of the paragraph.</p>
+<p class="x">Expected: 2 em of space above and below “Space”.</p>
+<div class="pad"><p>Space</p></div>
+<p class="x">Expected: a box with little space inside.</p>
+<p class="tight">Text in a box without padding.</p>
+<p class="x">Expected: this box goes on, on the next page, with its side lines.</p>
+<div class="box">""" + fill(11) + """</div>
+<p>The end.</p>""")
+
+CHAPTERS["tables"] = ("""
+td, th { border: 1px solid; padding: .2em .4em; text-align: left } table { margin: 1em 0 }
+""", """
+<p class="x">Expected: the heading is over two columns, with no line through it.</p>
+<table><tr><th colspan="2">Two columns</th><th>One</th></tr><tr><td>a</td><td>b</td><td>c</td></tr><tr><td>d</td><td>e</td><td>f</td></tr></table>
+<p class="x">Expected: “Tall” is beside two rows, with no line through it.</p>
+<table><tr><td rowspan="2">Tall</td><td>b</td><td>c</td></tr><tr><td>e</td><td>f</td></tr><tr><td>g</td><td>h</td><td>i</td></tr></table>
+<p class="x">Expected: no column is only one letter wide.</p>
+<table><tr><th>Intermediate result</th><th>Final result</th></tr><tr><td>WHERE true OR (true AND false)</td><td>true</td></tr><tr><td>WHERE false AND (false OR incomprehensibility)</td><td>false</td></tr></table>
+""")
+
+CHAPTERS["images"] = ("""
+.mid { vertical-align: middle } .low { vertical-align: -.5em } .em { height: 1em } .big { width: 6em }
+""", """
+<p class="x">Expected: small images in the line, on its base line, as high as capitals.</p>
+<p>Let <img src="small.png" alt=""/> be a number, and let <img src="small.png" alt=""/> be another number, so that the text needs two lines.</p>
+<p class="x">Expected: the image is in the middle of the line; the second one is lower.</p>
+<p>One <img class="mid" src="tall.png" alt=""/> in the middle, two <img class="low" src="small.png" alt=""/> lower. The line with the tall image has more space, and the other lines have not.</p>
+<p class="x">Expected: 1 em high; then 6 em wide, as a block.</p>
+<p>An image <img class="em" src="wide.png" alt=""/> of one em.</p>
+<p><img class="big" src="wide.png" alt=""/></p>
+<p class="x">Expected: an image alone is in the middle.</p>
+<p><img src="small.png" alt=""/></p>
+""")
+
+CHAPTERS["floats"] = ("""
+.l { float: left; width: 8em; margin-right: 1em } .r { float: right; width: 40% } .c { clear: both }
+.side { float: right; width: 40%; border: 1px solid; padding: .3em } .side p { text-indent: 0; text-align: left }
+.dc { float: left; font-size: 3em } .auto { float: left }
+""", """
+<p class="x">Expected: the image is at the left, with text beside it and then below it.</p>
+<p><img class="l" src="wide.png" alt=""/>""" + fill(3)[3:] + """
+<p class="x c">Expected: the image is at the right.</p>
+<p><img class="r" src="wide.png" alt=""/>""" + fill(2)[3:] + """
+<p class="x c">Expected: a box at the right with text beside it, over two paragraphs.</p>
+<div class="side"><p>A remark in a box, with some lines.</p></div>
+<p>The first paragraph beside the box.</p>""" + fill(3) + """
+<p class="x c">Expected: this starts below the box, and a drop cap follows.</p>
+<p><span class="dc">T</span>his paragraph has a drop cap that is a floating span, as many books make it.</p>
+<p class="x">Expected: a floating block without a width is an ordinary block.</p>
+<div class="auto"><p>Ordinary block.</p></div>
+<p>The next paragraph.</p>
+""")
+
+BASE = """
+body { text-align: justify } p { margin: 0; text-indent: 1em } p.x { margin: 1em 0 .3em 0; text-indent: 0; font-style: italic; text-align: left }
+"""
+
+
+def png(w, h):
+    """A gray box with a black border."""
+    rows = b"".join(b"\0" + bytes(0 if x < 2 or y < 2 or x >= w - 2 or y >= h - 2 else 170 for x in range(w)) for y in range(h))
+    part = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+    head = part(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 0, 0, 0, 0))
+    return b"\x89PNG\r\n\x1a\n" + head + part(b"IDAT", zlib.compress(rows)) + part(b"IEND", b"")
+
+
+def main():
+    entries = [("META-INF/container.xml",
+                '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>'
+                '<rootfile full-path="c.opf" media-type="application/oebps-package+xml"/></rootfiles></container>')]
+    items, spine = [], []
+    for name, (css, body) in CHAPTERS.items():
+        entries.append((name + ".xhtml",
+                        '<?xml version="1.0" encoding="utf-8"?>\n<html xmlns="http://www.w3.org/1999/xhtml"><head><title>%s</title>'
+                        '<style>%s%s</style></head><body>%s</body></html>' % (name, BASE, css, body)))
+        items.append('<item id="%s" href="%s.xhtml" media-type="application/xhtml+xml"/>' % (name, name))
+        spine.append('<itemref idref="%s"/>' % name)
+    for name, w, h in (("small", 12, 16), ("tall", 20, 40), ("wide", 120, 60)):
+        entries.append((name + ".png", png(w, h)))
+        items.append('<item id="%s.png" href="%s.png" media-type="image/png"/>' % (name, name))
+    entries.append(("c.opf",
+                    '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="u"><metadata '
+                    'xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="u">css21</dc:identifier><dc:title>CSS 2.1</dc:title>'
+                    '<dc:language>en</dc:language></metadata><manifest>%s</manifest><spine>%s</spine></package>'
+                    % ("".join(items), "".join(spine))))
+    with zipfile.ZipFile(sys.argv[1], "w") as z:
+        z.writestr(zipfile.ZipInfo("mimetype", (1980, 1, 1, 0, 0, 0)), "application/epub+zip")
+        for name, text in entries:
+            z.writestr(zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0)), text if isinstance(text, bytes) else text.encode())
+
+
+main()

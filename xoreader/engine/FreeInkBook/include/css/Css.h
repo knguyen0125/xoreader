@@ -39,6 +39,9 @@ namespace book {
 
 enum class TextAlign : uint8_t { Inherit = 0, Left, Right, Center, Justify };
 
+// XOReader: pseudo-elements, as bits of CssCompound::firstChild.
+enum CssPseudo : uint8_t { kPseudoNone = 0, kPseudoFirstLetter = 2, kPseudoBefore = 4, kPseudoAfter = 8, kPseudoMask = 14 };
+
 enum class CssOrigin : uint8_t { BuiltIn = 0, User = 1, Book = 2 };
 
 // One declaration block, with "unset" sentinels so a later rule overrides
@@ -63,15 +66,23 @@ struct CssDecl {
   int8_t marginTopWidthPct = -1;  // XOReader: -1 unset; margin-top in % of the text width (CSS %)
   int16_t paddingBottomPct = -1;  // XOReader: -1 unset; % of em (table row gaps)
   int16_t paddingTopPct = -1;     // XOReader: -1 unset; % of em (table cells)
-  int8_t border[4] = {-1, -1, -1, -1};  // XOReader: top, right, bottom, left; -1 unset, 0 none, else px
+  // XOReader: borders at the top, right, bottom and left: width in px and
+  // style (0 none, 1 a line), -1 unset. All lines are solid.
+  int8_t borderW[4] = {-1, -1, -1, -1};
+  int8_t borderS[4] = {-1, -1, -1, -1};
+  int borderPx(int side) const { return borderS[side] == 1 ? (borderW[side] < 0 ? 3 : borderW[side]) : 0; }
   int8_t listStyle = -1;          // XOReader: -1 unset, 0 none, 1 disc, 2 circle, 3 square, 4 decimal,
                                   // 5 lower-roman, 6 upper-roman, 7 lower-alpha, 8 upper-alpha
   int8_t displayNone = -1;        // -1 unset, 1 = display:none, 0 = shown
-  int8_t displayBlock = -1;       // -1 unset, 1 = block, 0 = inline
+  int8_t displayBlock = -1;       // -1 unset, 1 = block, 0 = inline, 2 = as the element is (inline-block)
   int8_t underline = -1;
-  int8_t vertAlign = -1;          // -1 unset, 0 baseline, 1 super, 2 sub
+  int8_t vertAlign = -1;          // -1 unset, 0 baseline, 1 super, 2 sub; XOReader, for images: 3 middle, 4 top, 5 bottom
   int8_t smallCaps = -1;          // -1 unset, 0 normal, 1 small-caps, 2 all-small-caps
-  int8_t textTransform = -1;      // XOReader: -1 unset, 0 none, 1 uppercase, 2 lowercase
+  int8_t textTransform = -1;      // XOReader: -1 unset, 0 none, 1 uppercase, 2 lowercase, 3 capitalize
+  int8_t lineThrough = -1;        // XOReader: -1 unset, 1 text-decoration: line-through
+  int8_t listInside = -1;         // XOReader: -1 unset, 1 list-style-position: inside (inherited)
+  int8_t contentSet = -1;         // XOReader: -1 unset, 0 none, 1 `content` below (::before and ::after)
+  char content[16] = {};          // UTF-8, ends with 0; longer texts are cut
   int8_t oldstyleNums = -1;       // XOReader: -1 unset, 0 lining (normal), 1 old-style figures
   int8_t positionAbsolute = -1;   // -1 unset, 1 absolute/fixed, 0 static
   int8_t offscreen = -1;          // 1 = left/top far negative
@@ -81,7 +92,18 @@ struct CssDecl {
   int8_t textIndentWidth = -1;    // XOReader: 1 = textIndentPct is % of the text width (CSS %), 0 = % of em
   int16_t marginLeftNegPct = -1;  // XOReader: -1 unset; a negative margin-left, its size in % of em
   int16_t lineHeightPct = -1;     // XOReader: -1 unset, 0 normal, else % of the font size (inherited)
-  int8_t floatLeft = -1;          // XOReader: -1 unset, 1 float: left, 0 none or right
+  int8_t whiteSpace = -1;         // XOReader: -1 unset, 0 normal, 1 pre, 2 nowrap, 3 pre-wrap, 4 pre-line (inherited)
+  // XOReader: page breaks before, after and inside: -1 unset, 0 auto, 1 always, 2 avoid.
+  int8_t breakBefore = -1;
+  int8_t breakAfter = -1;
+  int8_t breakInside = -1;
+  int8_t orphans = -1;            // XOReader: -1 unset, else lines (inherited)
+  int8_t widows = -1;
+  int8_t floatLeft = -1;          // XOReader: -1 unset, 0 none, 1 float: left, 2 float: right
+  int8_t clear = -1;              // XOReader: -1 unset, 0 none, 1 left, 2 right, 3 both
+  int16_t widthEm = -1;           // XOReader: -1 unset or a %; width in % of em
+  int16_t heightEm = -1;
+  int16_t vertShift = 0;          // XOReader: vertical-align as a length: % of em upwards
   // Stylesheets store declarations packed by byte position (packCssDecl),
   // the built-in sheet too: after a change to this struct, run
   // scripts/gen-builtin-sheet.sh (test.sh checks it).
@@ -110,7 +132,7 @@ struct CssCompound {
   uint32_t attrName;     // 0 = no attribute test
   uint32_t attrValue;
   CssAttrOp attrOp;
-  uint8_t firstChild;    // bit 0: :first-child; bit 1 (XOReader): ::first-letter on the subject
+  uint8_t firstChild;    // bit 0: :first-child; XOReader: the pseudo-element (CssPseudo) on the subject
   CssCombinator combinator;
   uint8_t pad;
 };
@@ -241,7 +263,9 @@ uint32_t cssHashLower(const char* s, uint32_t len);
 // (any order; origins come from each sheet), then the inline declaration.
 CssDecl cascadeFor(const CssStylesheet* const* sheets, uint8_t sheetCount, const CssContext& ctx,
                    const CssDecl* inlineDecl,
-                   bool firstLetter = false);
+                   uint8_t pseudo = kPseudoNone);
+// XOReader: which of kPseudoBefore and kPseudoAfter have a rule with text.
+uint8_t cssGeneratedText(const CssStylesheet* const* sheets, uint8_t sheetCount);
 
 // The built-in (user agent) stylesheet text.
 const char* builtInStylesheet();

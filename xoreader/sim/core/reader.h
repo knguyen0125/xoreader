@@ -516,6 +516,12 @@ class Reader {
   SheetCount sheetCount_;
   void addBookSheets(freeink::book::CssStylesheetBuilder& b, bool count);
   size_t countSheet();
+  // css.bin in the cache folder: the book's stylesheet as it is in memory, so
+  // that the CSS files are parsed once. loadSheet allocates its block.
+  struct SheetFile;
+  SheetFile sheetFile() const;
+  bool loadSheet();
+  void saveSheet();
   bool fits(size_t bytes) const { return allocCheck_ == nullptr || allocCheck_(bytes); }
   uint8_t* layoutScratch_ = nullptr;
   size_t xmlPoolSize_ = 0;

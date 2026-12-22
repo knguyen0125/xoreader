@@ -1,6 +1,6 @@
 # Choose the font files from the reading size
 
-* Status: accepted (the engine part is not done yet)
+* Status: accepted
 * Deciders: XOReader project owner
 * Date: 2026-12-23
 
@@ -47,4 +47,5 @@ Option 4 stays possible later: only letters above the text size, where hinting i
 ### Validation
 
 * `fonts/tests/`: the list of files, and the height of a drop cap (at most 1 px off).
+* `tests/fonts-engine/sizes.cpp`: which file a text size takes.
 * 10 test books, 11 million letters at each text size: the sizes that they use.

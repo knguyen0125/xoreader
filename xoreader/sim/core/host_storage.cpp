@@ -64,7 +64,12 @@ int32_t HostCacheStorage::readAt(const char* name, uint32_t offset, void* dst, u
 bool HostCacheStorage::beginWrite(const char* name) {
   if (writeFile_ != nullptr) return false;
   // Read-write so readBackAt() can serve pages while the chapter builds.
-  writeFile_ = fopen(path(name).c_str(), "w+b");
+  const std::string file = path(name);
+  writeFile_ = fopen(file.c_str(), "w+b");
+  if (writeFile_ == nullptr) {  // the first file of its folder
+    mkdir(file.substr(0, file.rfind('/')).c_str(), 0755);
+    writeFile_ = fopen(file.c_str(), "w+b");
+  }
   return writeFile_ != nullptr;
 }
 

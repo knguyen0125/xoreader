@@ -79,6 +79,9 @@ class CpFamily {
   bool hasPageGlyphs() const { return keptBuf_ != nullptr; }
 
   // Adds one size file; the name gives its point size ("XO-Bitter_14.cpfont").
+  // A bit of the header's flags (uint16 at byte 10): the file is for notes,
+  // headings or drop caps, and is no reading size.
+  static constexpr uint16_t kSupportSize = 0x0008;
   bool addFile(const std::string& name, std::unique_ptr<FontFileSource> file);
   // Host helper: adds every *.cpfont file in `dir`, then finish().
   bool loadDir(const std::string& dir, std::string* error);
@@ -92,6 +95,7 @@ class CpFamily {
   std::string describe() const;  // e.g. "12 sizes, 6-27 pt"
   uint32_t fingerprint() const { return fingerprint_; }
   bool hasSizePx(uint16_t sizePx) const;
+  uint16_t fileSizePx(uint16_t sizePx) const { return static_cast<uint16_t>(pickedPx(sizePx)); }  // of the file that a size uses
   // Advances and kerning in 1/16 px, unrounded, for layout and render.
   freeink::book::FineMetrics* fine();
 
@@ -143,9 +147,11 @@ class CpFamily {
   struct Style;
   struct SizeFile;
   const SizeFile* pick(uint16_t sizePx) const;
+  int pickedPx(uint16_t sizePx) const;
 
   // Used by the faces.
   const uint8_t* glyphRecord(const SizeFile& f, uint8_t style, uint32_t cp);
+  int16_t capHeight(const SizeFile& f, uint8_t style);
   // The advance in 1/16 px; false when the font has no glyph for cp.
   bool advance16(const SizeFile& f, uint8_t style, uint32_t cp, int16_t* out);
   int8_t kern(const SizeFile& f, uint8_t style, uint32_t left, uint32_t right);

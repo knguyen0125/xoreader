@@ -110,6 +110,10 @@ class HalFile : public Print {
   // seek is a computation instead of a walk along the cluster chain.
   bool markContiguous();
   bool truncate(uint64_t length);
+#if XO_ENGINE
+  // Moves this open file: no search for its old name.
+  bool rename(const char* newPath);
+#endif
   int available() const;
   size_t position() const;
   int read(void* buf, size_t count);

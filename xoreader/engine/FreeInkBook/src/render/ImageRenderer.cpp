@@ -86,6 +86,35 @@ struct RowScaler {
     memset(counts, 0, static_cast<size_t>(dstW) * sizeof(uint16_t));
   }
 
+  // XOReader: an image that is shown larger than its file: each output pixel
+  // lies between two source pixels in both directions (bilinear). The
+  // accumulators hold the last two source rows, already dstW wide.
+  bool feedEnlarged(uint32_t srcY, const uint8_t* gray) {
+    auto* before = reinterpret_cast<uint8_t*>(sums);
+    uint8_t* now = before + dstW;
+    if (srcY > 0) memcpy(before, now, dstW);
+    const uint32_t stepX = dstW > 1 ? (static_cast<uint32_t>(srcW - 1) << 16) / (dstW - 1u) : 0;
+    for (uint32_t x = 0; x < dstW; ++x) {
+      const uint32_t at = x * stepX, k = at >> 16, part = at >> 8 & 255;
+      const uint32_t next = k + 1 < srcW ? k + 1 : k;
+      now[x] = static_cast<uint8_t>((gray[k] * (256 - part) + gray[next] * part) >> 8);
+    }
+    if (srcY == 0) memcpy(before, now, dstW);
+    const bool last = srcY + 1 >= srcH;
+    while (nextDst < dstH) {
+      const uint32_t at = dstH > 1 ? static_cast<uint32_t>((static_cast<uint64_t>(nextDst) * (srcH - 1u) << 8) / (dstH - 1u)) : 0;
+      if (!last && at > srcY << 8) break;  // it needs the next row
+      const uint32_t part = srcY == 0 || at >= srcY << 8 ? 256 : at - ((srcY - 1) << 8);
+      for (uint32_t x = 0; x < dstW; ++x) dstRow[x] = static_cast<uint8_t>((before[x] * (256 - part) + now[x] * part) >> 8);
+      if (!rowFn(user, static_cast<uint16_t>(nextDst), dstRow, dstW)) {
+        stopped = true;
+        return false;
+      }
+      ++nextDst;
+    }
+    return true;
+  }
+
   bool emitAveraged() {
     for (uint32_t x = 0; x < dstW; ++x) {
       dstRow[x] = counts[x] != 0 ? static_cast<uint8_t>(sums[x] / counts[x]) : 0xFF;
@@ -102,6 +131,7 @@ struct RowScaler {
   // Feeds one completed source row; emits output rows as their source bands
   // complete.
   bool feedSourceRow(uint32_t srcY, const uint8_t* gray) {
+    if (dstW > srcW || dstH > srcH) return feedEnlarged(srcY, gray);
     // Emit any output rows whose source band ended before this row.
     while (nextDst < dstH &&
            srcY >= static_cast<uint64_t>(nextDst + 1) * srcH / dstH) {
@@ -327,8 +357,8 @@ BookStatus renderJpeg(BookSource& source, const ZipEntry& entry, const PageImage
 
   state.scaler.srcW = srcW;
   state.scaler.srcH = srcH;
-  state.scaler.dstW = image.width < srcW ? image.width : srcW;
-  state.scaler.dstH = image.height < srcH ? image.height : srcH;
+  state.scaler.dstW = image.width;
+  state.scaler.dstH = image.height;
   state.scaler.rowFn = rowFn;
   state.scaler.user = user;
   state.bandW = srcW;

@@ -20,6 +20,7 @@
 
 #include "XoFlashFont.h"
 #include "XoTextBook.h"
+#include "cache_names.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 
@@ -186,6 +187,9 @@ class SdCacheStorage : public CacheStorage {
     const std::string to = path(writeName_.c_str()), from = path(tmpName_);
     Storage.remove(to.c_str());
     if (Storage.rename(from.c_str(), to.c_str())) return true;
+    // The first file of its folder.
+    Storage.ensureDirectoryExists(to.substr(0, to.rfind('/')).c_str());
+    if (Storage.rename(from.c_str(), to.c_str())) return true;
     LOG_ERR("XO", "cannot rename %s to %s", from.c_str(), to.c_str());
     return false;
   }
@@ -217,7 +221,7 @@ class SdCacheStorage : public CacheStorage {
     if (!swapFile_) swapFile_ = Storage.open((std::string(kCacheRoot) + "/swap.bin").c_str(), O_RDWR | O_CREAT);
     return static_cast<bool>(swapFile_);
   }
-  std::string path(const char* name) const { return dir_ + "/" + name; }
+  std::string path(const char* name) const { return dir_ + "/" + xo::cacheFilePath(name); }
   // The files read last stay open (about 0.6 KB each): the book's index, a
   // page file and an unzipped file. To open one again means a search by name,
   // which takes 100 ms in a folder with 750 files.
@@ -251,6 +255,43 @@ class SdCacheStorage : public CacheStorage {
 };
 
 std::unique_ptr<XoReaderBook> gBook;
+
+// The cache folder of a book. `old`: until 2026-12-23, with all files in one folder.
+std::string bookFolder(const std::string& epubPath, const bool old = false) {
+  char name[16];
+  snprintf(name, sizeof(name), "%08x", static_cast<unsigned>(fnv1a(epubPath)));
+  return std::string(kCacheRoot) + (old ? "/" : "/b/") + name;
+}
+
+// Moves the files of the old folder to their new places, once: a prepared book
+// stays prepared. After a power loss, the next open moves the others.
+void moveOldFolder(const std::string& from, const std::string& to, GfxRenderer& renderer) {
+  HalFile dir = Storage.open(from.c_str(), O_RDONLY);
+  if (!dir || !dir.isDirectory()) return;
+  const uint32_t t0 = millis();
+  unsigned moved = 0, left = 0;
+  for (HalFile f = dir.openNextFile(); f; f = dir.openNextFile()) {
+    if (moved + left == 0) GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
+    char name[96];
+    if (f.isDirectory() || f.getName(name, sizeof(name)) == 0) {
+      ++left;
+      continue;
+    }
+    const std::string path = to + "/" + xo::cacheFilePath(name);
+    bool ok = f.rename(path.c_str());
+    if (!ok && !Storage.exists(path.c_str())) {
+      Storage.ensureDirectoryExists(path.substr(0, path.rfind('/')).c_str());
+      ok = f.rename(path.c_str());
+    }
+    // A file that is in both places can be the same one, from a power loss
+    // during its move. Then the old one must not be deleted: they share their data.
+    ++(ok ? moved : left);
+  }
+  dir.close();
+  if (left == 0) Storage.rmdir(from.c_str());
+  LOG_INF("XO", "[CACHE] moved %u files to %s in %u ms, %u left", moved, to.c_str(),
+          static_cast<unsigned>(millis() - t0), left);
+}
 
 // One log line: SD access since `before`, and font cache misses since `fb`.
 void logIo(const char* what, const IoStats& before, const xo::CpFamily::Stats& fb, const xo::CpFamily::Stats& fa) {
@@ -342,10 +383,10 @@ void XoReaderBook::freeForOthers() {
 void XoReaderBook::deleteCache(const std::string& epubPath) {
   if (gBook) gBook->cacheDeleted_ = true;
   gBook.reset();  // its files are open
-  char dirName[64];
-  snprintf(dirName, sizeof(dirName), "%s/%08x", kCacheRoot, static_cast<unsigned>(fnv1a(epubPath)));
-  const bool ok = Storage.removeDir(dirName);
-  LOG_INF("XO", "[CACHE] deleted %s: %s", dirName, ok ? "ok" : "failed");
+  const std::string dirName = bookFolder(epubPath), oldName = bookFolder(epubPath, true);
+  if (Storage.exists(oldName.c_str())) Storage.removeDir(oldName.c_str());
+  const bool ok = Storage.removeDir(dirName.c_str());
+  LOG_INF("XO", "[CACHE] deleted %s: %s", dirName.c_str(), ok ? "ok" : "failed");
 }
 
 XoReaderBook::~XoReaderBook() {
@@ -437,16 +478,16 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
       return false;
     }
   }
-  char dirName[64];
-  snprintf(dirName, sizeof(dirName), "%s/%08x", kCacheRoot, static_cast<unsigned>(fnv1a(epubPath)));
-  Storage.ensureDirectoryExists(kCacheRoot);
+  const std::string dirName = bookFolder(epubPath);
+  Storage.ensureDirectoryExists(dirName.c_str());
+  moveOldFolder(bookFolder(epubPath, true), dirName, renderer);
   const std::string file = xoBookFile(epubPath, dirName, [&] { GUI.drawPopup(renderer, tr(STR_INDEXING)); });
   if (file.empty() || !files_->book.open(file)) {
     LOG_ERR("XO", "cannot open %s", epubPath.c_str());
     return false;
   }
   if (!files_->cache.init(dirName)) {
-    LOG_ERR("XO", "cannot create %s", dirName);
+    LOG_ERR("XO", "cannot create %s", dirName.c_str());
     return false;
   }
 

@@ -94,6 +94,8 @@ struct LayoutParams {
 // XOReader: a run's styleFlags bit for `visibility: hidden` text: it keeps
 // its space, but the renderer draws nothing.
 constexpr uint8_t kStyleInvisible = 1u << 7;
+// XOReader: a run with a line through it (in the layout, the bit has another meaning).
+constexpr uint8_t kStyleLineThrough = 1u << 6;
 
 struct PageTextRun {
   const char* text;
