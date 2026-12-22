@@ -67,30 +67,44 @@ function latin(cp: number): boolean {
   return letter < 0x250 || letter >= 0x1e00
 }
 
+/** The letters of most books: Latin with Vietnamese, and punctuation. */
+const common = (cp: number) => cp < 0x180 || (cp >= 0x1a0 && cp <= 0x1b0) || (cp >= 0x1ea0 && cp <= 0x1ef9) ||
+  (cp >= 0x2000 && cp <= 0x206f) || (cp >= 0xfb00 && cp <= 0xfb06)
+
 /**
- * Small caps add many classes. So only pairs of two small caps are kept, then
- * only Latin ones, then these in steps of 1/2 px, until everything fits.
+ * All pairs, when they fit. Small caps add many classes. So only pairs of two
+ * small caps are kept, then only Latin ones, then these in steps of 1/2 px,
+ * then none. When this is still too much, the letters of the fallback fonts
+ * go, and at last the rare ones. `own`: the characters of the font itself.
  */
-export function kernClasses(pairs: PairMap, log: (line: string) => void): KernClasses {
-  const plain: PairMap = new Map()
+export function kernClasses(pairs: PairMap, log: (line: string) => void, own?: Set<number>): KernClasses {
+  const plain: [number, number][] = []
   const small: [number, number][] = []
-  for (const [key, value] of pairs) {
-    if (isSmallCap(Math.floor(key / 65536)) || isSmallCap(key % 65536)) small.push([key, value])
-    else plain.set(key, value)
-  }
-  const attempts: [(cp: number) => boolean, number][] = [[isSmallCap, 1], [latin, 1], [latin, 8]]
-  for (const [keep, step] of small.length ? attempts : []) {
-    const some: PairMap = new Map(plain)
-    for (const [key, value] of small) {
-      if (!keep(Math.floor(key / 65536)) || !keep(key % 65536)) continue
-      const v = roundEven(value / step) * step
-      if (v) some.set(key, int8(v))
+  for (const pair of pairs) (isSmallCap(Math.floor(pair[0] / 65536)) || isSmallCap(pair[0] % 65536) ? small : plain).push(pair)
+  const both = (key: number, keep: (cp: number) => boolean) => keep(Math.floor(key / 65536)) && keep(key % 65536)
+  const isOwn = (cp: number) => !own || own.has(cp)
+  const levels: [(cp: number) => boolean, string][] = [
+    [() => true, ''],
+    [isOwn, 'kerning only for the letters of the font itself: too many classes'],
+    [(cp) => isOwn(cp) && common(cp), 'kerning only for Latin letters and punctuation: too many classes'],
+  ]
+  const attempts: [(cp: number) => boolean, number][] = [[isSmallCap, 1], [latin, 1], [latin, 8], [() => false, 1]]
+  for (const [level, note] of levels) {
+    const base = plain.filter(([key]) => both(key, level))
+    for (const [keep, step] of small.length ? attempts : attempts.slice(-1)) {
+      const some: PairMap = new Map(base)
+      for (const [key, value] of small) {
+        if (!both(key, keep)) continue
+        const v = roundEven(value / step) * step
+        if (v) some.set(key, int8(v))
+      }
+      const made = classify(some)
+      if (!made) continue
+      if (note) log(note)
+      if (small.length && some.size === base.length) log('no kerning for small caps: too many classes')
+      return made
     }
-    const made = classify(some)
-    if (made) return made
   }
-  if (small.length) log('no kerning for small caps: too many classes')
-  const made = classify(plain)
-  if (!made) log('no kerning for this style: too many classes')
-  return made ?? NONE
+  log('no kerning for this style: too many classes')
+  return NONE
 }

@@ -20,6 +20,8 @@ export interface DrawOptions {
   smallCaps: SmallCaps
   figures: boolean
   share: boolean
+  /** Line height / size. Without it: the value of the font. */
+  lineHeight?: number
 }
 
 export interface StyleSources {
@@ -98,8 +100,16 @@ export function buildSize(
       ligatures.push(...source.ligaturePairs(characters[s], log))
     })
     ligatures = ligatures.sort((a, b) => a[0] - b[0]).slice(0, 255)
-    return { id, ranges: found, glyphs, ...face.metrics(), kerning: kernClasses(pairs, log), ligatures }
+    return { id, ranges: found, glyphs, ...lines(face.metrics()), kerning: kernClasses(pairs, log, characters[0]), ligatures }
   })
+
+  // More or less space is shared by the top and the bottom of the line.
+  function lines(own: { lineHeight: number; ascender: number; descender: number }) {
+    if (!options.lineHeight) return own
+    const lineHeight = Math.ceil((options.lineHeight * points * 150) / 72)
+    const extra = lineHeight - own.lineHeight
+    return { lineHeight, ascender: own.ascender + Math.ceil(extra / 2), descender: own.descender - Math.floor(extra / 2) }
+  }
 
   function draw(source: FontSource, cp: number): GlyphImage {
     const glyph = source.glyphs.get(cp)!

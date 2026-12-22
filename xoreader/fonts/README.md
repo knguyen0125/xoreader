@@ -15,7 +15,7 @@ This opens the font builder in the browser: select a family or own font files, l
 | Topic | How it works |
 |---|---|
 | Preview | The pages come from XOReader's engine, so their pixels are the pixels of the X4. It also shows own text or an EPUB file. |
-| Advanced | Weight of variable fonts, fit to the pixels, darker edges, even spaces, small caps, figures, fallback fonts for each style, more characters. |
+| Advanced | Weight of variable fonts, fit to the pixels, darker edges, even spaces, line height, small caps, figures, fallback fonts for each style, more characters. |
 | Save these settings | A `.json` file for the page and for `fonts/build.sh --recipe`. |
 | Save to the SD card | Chrome and Edge only. Other browsers download a ZIP file. |
 

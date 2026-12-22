@@ -55,7 +55,7 @@ export function checkName(name: string): string | null {
 
 /** The files of a recipe. `regular`: the bytes of its regular font. */
 export function filesOf(recipe: Recipe, regular: Uint8Array): SizeFile[] {
-  const files = filesFor(recipe.reading, dropCapFactor(new FontTables(regular, recipe.styles.regular.font)))
+  const files = filesFor(recipe.reading, dropCapFactor(new FontTables(regular, recipe.styles.regular.font), recipe.options.lineHeight))
   if (!recipe.sizes) return files
   return [...new Set(recipe.sizes)].sort((a, b) => a - b).map((size) => files.find((f) => f.size === size) ??
     { size, reading: recipe.reading.includes(size), reasons: ['selected'] })

@@ -21,9 +21,8 @@ export interface SizeFile {
  * A drop cap fills two lines: it is one line higher than the capitals of the
  * text. The factor is thus different for each font: 2.7 for Bitter, 2.9 for Noto Sans.
  */
-export function dropCapFactor(tables: FontTables): number {
-  const { lineHeight, capHeight } = tables.proportions()
-  return 1 + lineHeight / capHeight
+export function dropCapFactor(tables: FontTables, lineHeight = tables.proportions().lineHeight): number {
+  return 1 + lineHeight / tables.proportions().capHeight
 }
 
 /** About the size of a file in MB: measured with XO-Bitter, without and with all CJK letters. */

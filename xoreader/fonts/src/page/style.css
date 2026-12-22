@@ -48,11 +48,12 @@ section > :last-child, details > :last-child { margin-bottom: 0; }
 #files-error:not(:empty) { margin-block: 0 1rem; }
 
 input, select, textarea, button { font: inherit; }
-input[type='text'], select, textarea {
+input[type='text'], input[type='number'], select, textarea {
   width: 100%; min-height: 2.75rem; padding: 0.45rem 0.7rem; color: inherit; background: var(--panel);
   border: 1px solid var(--control); border-radius: 0.4rem;
 }
 textarea { resize: vertical; display: block; }
+input[type='number'] { max-width: 8rem; }
 [aria-invalid='true'] { border-color: var(--error) !important; outline-color: var(--error); }
 .field { margin-block: 0 1rem; }
 .field > label { display: block; font-weight: 600; margin-bottom: 0.25rem; }

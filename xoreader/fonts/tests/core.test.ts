@@ -71,6 +71,17 @@ test('too many kerning classes: small caps lose theirs first', () => {
   assert.ok(k.leftCount <= 255)
 })
 
+test('too many kerning classes: fallback and rare letters go before the common ones', () => {
+  const pairs = new Map<number, number>([[65 * 65536 + 86, -20]])
+  for (let i = 0; i < 300; i++) pairs.set((0x400 + i) * 65536 + 0x400 + i, 100)
+  const notes: string[] = []
+  const log = (line: string) => notes.push(line)
+  assert.deepEqual(kernClasses(pairs, log, new Set([65, 86])).left, [[65, 1]])
+  assert.match(notes[0], /letters of the font itself/)
+  assert.deepEqual(kernClasses(pairs, log).left, [[65, 1]]) // all of them are the font's own
+  assert.match(notes[1], /only for Latin/)
+})
+
 test('equal images are stored once and read back the same', () => {
   const image = (n: number, value: number) =>
     ({ width: n, height: 4, left: 0, top: 4, advance: 16 * n, data: new Uint8Array(n).fill(value) })
@@ -184,6 +195,16 @@ test('a drop cap is one line higher than the capitals of the text', () => {
   const [text, cap] = [14, 38].map((size) => build({}, {}, size).styles[0])
   const wanted = text.lineHeight + text.glyph(cp('H'))!.height
   assert.ok(Math.abs(cap.glyph(cp('H'))!.height - wanted) <= 1)
+})
+
+test('line height: of the font, or another one with the space above and below', () => {
+  const [own, wide] = [undefined, 1.5].map((lineHeight) => build({}, { lineHeight }).styles[0])
+  assert.equal(own.lineHeight, 35) // 1.2 x 14 pt
+  assert.equal(wide.lineHeight, 44)
+  assert.deepEqual([wide.ascender - own.ascender, own.descender - wide.descender], [5, 4])
+  const recipe = FAMILIES[0].recipe
+  const files = filesOf({ ...recipe, options: { ...recipe.options, lineHeight: 1.5 } }, bytes['bitter.ttf'])
+  assert.equal(files.at(-1)!.size, 44) // the drop cap follows
 })
 
 test('only reading sizes have no mark', () => {

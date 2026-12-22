@@ -163,9 +163,14 @@ function setReading(sizes: number[]) {
 /** Reading sizes, the files that they need, and the space that these take. */
 async function showSizes() {
   const now = recipe
-  const { dropCap } = await infoOf(recipe.styles.regular.font).catch(() => ({ dropCap: 2.8 }))
+  const info = await infoOf(recipe.styles.regular.font).catch(() => null)
   if (now !== recipe) return
-  files = filesFor(recipe.reading, dropCap)
+  files = filesFor(recipe.reading, info?.dropCap(recipe.options.lineHeight) ?? 2.8)
+  if (document.activeElement?.id !== 'line-height') {
+    $<HTMLInputElement>('line-height').value = (recipe.options.lineHeight ?? info?.lineHeight ?? 1.2).toFixed(2)
+  }
+  $('line-height-hint').textContent = `Space for one line, as a factor of the size. The font says ${(info?.lineHeight ?? 1.2).toFixed(2)}. ` +
+    'A book or the reader settings can change it.'
   for (const size of recipe.sizes ?? []) { // loaded settings can have more files
     if (!files.some((f) => f.size === size)) files.push({ size, reading: false, reasons: ['selected'] })
   }
@@ -388,6 +393,14 @@ for (const id of ['darken', 'recentre', 'figures'] as const) {
     changed()
   })
 }
+$('line-height').addEventListener('change', () => {
+  const input = $<HTMLInputElement>('line-height')
+  const value = Number(input.value)
+  if (value >= 0.9 && value <= 2) recipe.options.lineHeight = value
+  else delete recipe.options.lineHeight
+  input.blur()
+  void showSizes()
+})
 $('more').addEventListener('change', () => {
   const text = $<HTMLInputElement>('more').value.trim()
   try {
@@ -417,7 +430,8 @@ async function useFiles(files: Iterable<File>) {
     if (styles.regular) {
       recipe = {
         ...copy(FAMILIES[0].recipe), styles: styles as Recipe['styles'], fallback: structuredClone(SERIF_FALLBACK), common: COMMON_MATH,
-        options: { ...DEFAULT_OPTIONS }, reading: recipe.reading, name: family.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 31) || 'My-Font',
+        // Some fonts for computers have very close lines: too close for a book.
+        options: { ...DEFAULT_OPTIONS, ...((await infoOf(styles.regular.font)).lineHeight < 1.15 ? { lineHeight: 1.3 } : {}) }, reading: recipe.reading, name: family.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 31) || 'My-Font',
       }
       showAll()
     }
@@ -460,7 +474,7 @@ $('load-recipe').addEventListener('change', async () => {
     const lost = fontsOf(loaded).filter((font) => !has(font))
     if (lost.length) throw new Error(`First choose these font files, then load the settings again: ${lost.join(', ')}`)
     recipe = { ...loaded, options: { ...DEFAULT_OPTIONS, ...loaded.options } }
-    files = filesFor(recipe.reading, (await infoOf(recipe.styles.regular.font)).dropCap)
+    files = filesFor(recipe.reading, (await infoOf(recipe.styles.regular.font)).dropCap(recipe.options.lineHeight))
     showAll()
   } catch (error) {
     $('status').textContent = (error as Error).message

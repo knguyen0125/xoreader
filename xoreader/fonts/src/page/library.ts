@@ -12,7 +12,9 @@ export interface FontInfo {
   /** How well it fits as the regular or bold one: 0 is best. */
   distance: number
   axes: Axis[]
-  dropCap: number
+  /** Line height / size, as the font says. */
+  lineHeight: number
+  dropCap(lineHeight?: number): number
 }
 
 interface Entry {
@@ -54,7 +56,8 @@ function read(bytes: Uint8Array, label: string): FontInfo {
     : /semi|demi/i.test(style) ? 2 : /(thin|light|black|heavy|extra|ultra)/i.test(style) ? 3 : 0
   return {
     family: tables.name(16) || tables.name(1), bold: /bold|black|heavy/i.test(style), italic: /italic|oblique/i.test(style),
-    distance: weight, axes: tables.axes, dropCap: dropCapFactor(tables),
+    distance: weight, axes: tables.axes, lineHeight: tables.proportions().lineHeight,
+    dropCap: (lineHeight) => dropCapFactor(tables, lineHeight),
   }
 }
 
@@ -70,7 +73,7 @@ export async function addFiles(files: Iterable<File>): Promise<{ added: string[]
       fonts.set(name, { title: file.name, own: true, blob: Promise.resolve(file), info: Promise.resolve(info) })
       added.push(name)
     } catch (error) {
-      errors.push((error as Error).message)
+      errors.push(`${file.name}: ${(error as Error).message.replace(`${file.name}: `, '')}`)
     }
   }
   return { added, errors }
