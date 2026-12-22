@@ -12,7 +12,7 @@ Last updated: 2026-12-22 (source positions, clippings, landscape, Noto Sans as t
 
 XOReader is a custom firmware for Xteink-class e-readers that focuses on typography. See `xoreader/README.md` for the aims and the design principles.
 
-**One repository, two parts.** It is a clone of CrossPoint (branch `xoreader-engine`; remote `origin`: Human's public fork `knguyen0125/xoreader`, nothing is pushed yet), with everything of XOReader's own in the folder `xoreader/`.
+**One repository, two parts.** It is a clone of CrossPoint (branch `xoreader-engine`; remote `origin`: Human's public fork `knguyen0125/xoreader`, first push on 2026-12-22; push only after Human's approval), with everything of XOReader's own in the folder `xoreader/`.
 
 | Part | Rules |
 |---|---|
