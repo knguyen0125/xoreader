@@ -1,2 +1,0 @@
-fonttools==4.69.1
-freetype-py==2.5.1

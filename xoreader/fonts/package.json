@@ -1,0 +1,6 @@
+{
+  "name": "xoreader-font-builder",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" }
+}

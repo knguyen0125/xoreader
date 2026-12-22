@@ -12,6 +12,7 @@
 #                                book with and without AA and with other text
 #                                settings, corpus books)
 #   tests/golden/counts.tsv      chapters and pages per book
+#   tests/golden/fonts.sha256    the font files that fonts/build.sh makes
 # Corpus books are not in git, and neither are their names: each tester has a
 # list in tests/golden/corpus.local.txt (see corpus.txt). Without it, only the
 # books of this repository are tested. Corpus renders use the X4 work block
@@ -70,6 +71,40 @@ fi
 }
 memory_checker >"$ROOT/out/memory-checker.txt" 2>&1 &
 checker=$!
+
+# The font builder: its own tests, and some files built again must be the
+# references. The pages below need the same fonts in out/fonts.
+echo "== fonts"
+FONTS="XO-Bitter XO-NotoSans"
+fonts/build.sh $FONTS >"$ROOT/out/fonts.txt" || { cat "$ROOT/out/fonts.txt"; exit 1; }
+[ "$UPDATE" = 0 ] || (cd out/fonts && shasum -a 256 XO-Bitter/*.cpfont XO-NotoSans/*.cpfont) >"$GOLD/fonts.sha256"
+if (cd out/fonts && shasum -a 256 -c "$GOLD/fonts.sha256") >"$ROOT/out/fonts.txt" 2>&1; then
+  echo "   out/fonts is current"
+else
+  grep -v ': OK' "$ROOT/out/fonts.txt" | head -3 | sed 's/^/   /'
+  echo "   out/fonts is not the reference: delete out/fonts/XO-Bitter and out/fonts/XO-NotoSans, and run fonts/build.sh"
+  fail=1
+fi
+font_builder() {
+  bad=0
+  node --test fonts/tests/ >"$ROOT/out/font-tests.txt" 2>&1 || bad=1
+  [ "$bad" = 0 ] || grep -B1 -A12 '^✖' "$ROOT/out/font-tests.txt" | head -40
+  echo "   $(grep -c '^✔' "$ROOT/out/font-tests.txt") tests passed"
+  rm -rf "$ROOT/out/font-check"
+  fonts/build.sh --jobs 3 --sizes 8,14,27 --out "$ROOT/out/font-check" $FONTS >"$ROOT/out/font-check.txt" 2>&1 || bad=1
+  (cd "$ROOT/out/font-check" && shasum -a 256 */*.cpfont) | while read -r line; do
+    grep -qF "$line" "$GOLD/fonts.sha256" || echo "   changed: ${line#* }"
+  done >"$ROOT/out/font-changed.txt"
+  if [ "$bad" = 0 ] && [ ! -s "$ROOT/out/font-changed.txt" ]; then
+    echo "   $(ls "$ROOT"/out/font-check/*/*.cpfont | wc -l | tr -d ' ') files built again: the same bytes"
+  else
+    cat "$ROOT/out/font-check.txt" "$ROOT/out/font-changed.txt" | grep 'FAILED\|Error\|changed'
+    bad=1
+  fi
+  return "$bad"
+}
+font_builder >"$ROOT/out/font-builder.txt" 2>&1 &
+fontjob=$!
 
 echo "== built-in stylesheet"
 scripts/gen-builtin-sheet.sh --check
@@ -150,6 +185,7 @@ if [ "$UPDATE" = 1 ]; then
   cp "$OUT/counts.tsv" "$GOLD/counts.tsv"
   echo "== references updated in tests/golden"
   wait "$checker" || { cat "$ROOT/out/memory-checker.txt"; fail=1; }
+  wait "$fontjob" || { cat "$ROOT/out/font-builder.txt"; fail=1; }
   exit "$fail"
 fi
 
@@ -178,6 +214,10 @@ if [ -n "$changed" ]; then
 else
   echo "   all pages match"
 fi
+
+echo "== font builder"
+wait "$fontjob" || fail=1
+cat "$ROOT/out/font-builder.txt"
 
 echo "== memory checker (CrossPoint set-up)"
 wait "$checker" || fail=1
