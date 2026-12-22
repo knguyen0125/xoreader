@@ -480,19 +480,26 @@ bool Reader::openPanelText(const std::string& xhtml, const PanelBox& box, std::s
 bool Reader::layoutPanel(PanelSource& source, const char* href, bool bookStyle, const PanelBox& box, std::string* error) {
   if (options_.leanMemory) loadLayoutFonts();
   else family_->beginLayout();
+  const Options& options = box.options != nullptr ? *box.options : options_;
   LayoutParams params = params_;
   params.pageWidth = box.width;
   params.pageHeight = box.height;
   params.marginLeft = params.marginRight = box.marginX;
   params.marginTop = params.marginBottom = 0;
+  if (box.options != nullptr) {
+    params.baseSizePx = options.sizePx();
+    setTextOptions(options, &params);
+    if (options.hyphenate) loadHyphenation();
+    params.hyphenator = options.hyphenate ? &hyphenator_ : nullptr;
+  }
   if (box.sizePt > 0) params.baseSizePx = static_cast<uint16_t>((box.sizePt * 150 + 36) / 72);
   params.chapterFlags = 0;
-  params.stylesheet = bookStyle ? &sheet_ : nullptr;
+  params.stylesheet = bookStyle && options.bookStyle ? &sheet_ : nullptr;
   // The reader's settings, and no back links (they make no sense here).
   MemBlock sheetBlock;
   Arena sheetArena;
   CssStylesheet panelSheet;
-  const std::string css = userStylesheetText(options_) +
+  const std::string css = userStylesheetText(options) +
                           "[epub|type~=\"backlink\"],[role~=\"doc-backlink\"]{display:none !important}" + box.css;
   if (!sheetBlock.allocate(24 * sizeof(CssRule) + 24 * 24 + 48 * sizeof(CssCompound) + 64)) {
     *error = "not enough memory for the panel";

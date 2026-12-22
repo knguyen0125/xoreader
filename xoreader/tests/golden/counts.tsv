@@ -1,5 +1,8 @@
 feature	22 chapters, 0 failed, 60 pages
 feature-aa	22 chapters, 0 failed, 60 pages
+feature-plain	22 chapters, 0 failed, 61 pages
+feature-spaced	22 chapters, 0 failed, 67 pages
+feature-nocss	22 chapters, 0 failed, 52 pages
 corpus-01	33 chapters, 0 failed, 1791 pages
 corpus-02	21 chapters, 0 failed, 906 pages
 corpus-03	14 chapters, 0 failed, 280 pages

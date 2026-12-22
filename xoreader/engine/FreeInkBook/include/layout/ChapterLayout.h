@@ -70,6 +70,21 @@ struct LayoutParams {
   bool repeatTableHeader = true;                 // XOReader: repeat <thead> rows on continued pages
   uint8_t chapterFlags = 0;                      // XOReader: ChapterScan::flags of this chapter; 0: layout scans it
   const Hyphenator* hyphenator = nullptr;        // soft hyphenation (optional)
+
+  // XOReader: reader settings that no stylesheet can express. The defaults
+  // change nothing.
+  bool dropCaps = true;          // false: a ::first-letter drop cap is an ordinary letter
+  bool smallCaps = true;         // false: small caps show as the letters of the book's text
+  bool oldstyleFigures = true;   // false: figures as high as capitals, also where the CSS asks for old-style ones
+  bool ligatures = true;         // false: no ff, fi, fl (Arabic keeps its required ones)
+  uint8_t wordSpacingPct = 100;  // width of a space
+  int8_t letterSpacingQ = 0;     // added after each character, in 1/4 px, on top of the CSS
+  // First-line indent of a <p> in % of its font size; -1: the book's. A
+  // paragraph for which the book itself sets 0 (after a heading, in verse)
+  // keeps it, and so do centered and right-aligned ones.
+  int16_t indentPct = -1;
+  // The smallest gap after a <p>, in % of its line height; the book's larger margin wins.
+  uint8_t paragraphGapPct = 0;
 };
 
 // One horizontal run of same-styled text. `text` points into layout scratch
@@ -85,7 +100,7 @@ struct PageTextRun {
   int16_t baselineY;
   uint16_t sizePx;     // resolved size — headings differ from body
   uint8_t styleFlags;  // StyleFlags bits
-  uint8_t letterSpacingQ = 0;  // XOReader: extra space after each character, in 1/4 px
+  int8_t letterSpacingQ = 0;  // XOReader: extra space after each character, in 1/4 px
   // XOReader: the run's kerning, stored in the page file so that drawing
   // needs no kerning tables: pairs of bytes (codepoints to skip, kerning
   // before the next one as int8 in 1/16 px). nullptr: ask the font.

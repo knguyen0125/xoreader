@@ -10,11 +10,14 @@
 //     --aa             4 gray levels (default off: black and white, as the X4 default)
 //     --no-repeat-thead  XOReader: do not repeat table header rows on continued pages
 //     --align A        XOReader: book | justify | left; add "!" to force
+//     --no-book-style --focus --no-drop-caps --no-small-caps --no-oldstyle
+//     --no-ligatures --word-space PCT --letter-space QUARTER_PX
+//     --indent-pct PCT --gap-pct PCT    the settings of core/reader.h, Options
 //     --indent E       XOReader: book | size in em; add "!" to force
 //     --para-space E   XOReader: book | size in em; add "!" to force
 //     --line-height N  XOReader: book (default: the book's CSS) | a number; overrides the book
 //     --interrupt N    XOReader: prepare each chapter in pieces first (N: random seed); the pages must not change
-//     --cpfont DIR     XOReader: .cpfont family (default out/fonts/ND_Bitter_M_SC)
+//     --cpfont DIR     XOReader: .cpfont family (default out/fonts/XO-Bitter)
 //   Pages are rendered in the X4's 4 gray levels (aa4).
 
 #include <sys/stat.h>
@@ -110,6 +113,16 @@ int main(int argc, char** argv) {
     else if (arg == "--align" && a + 1 < argc) options.align = argv[++a];
     else if (arg == "--indent" && a + 1 < argc) options.indent = argv[++a];
     else if (arg == "--para-space" && a + 1 < argc) options.paraSpace = argv[++a];
+    else if (arg == "--no-book-style") options.bookStyle = false;
+    else if (arg == "--focus") options.focusReading = true;
+    else if (arg == "--no-drop-caps") options.dropCaps = false;
+    else if (arg == "--no-small-caps") options.smallCaps = false;
+    else if (arg == "--no-oldstyle") options.oldstyleFigures = false;
+    else if (arg == "--no-ligatures") options.ligatures = false;
+    else if (arg == "--word-space" && a + 1 < argc) options.wordSpacingPct = static_cast<uint8_t>(atoi(argv[++a]));
+    else if (arg == "--letter-space" && a + 1 < argc) options.letterSpacingQ = static_cast<int8_t>(atoi(argv[++a]));
+    else if (arg == "--indent-pct" && a + 1 < argc) options.indentPct = static_cast<int16_t>(atoi(argv[++a]));
+    else if (arg == "--gap-pct" && a + 1 < argc) options.paragraphGapPct = static_cast<uint8_t>(atoi(argv[++a]));
     else if (arg == "--line-height" && a + 1 < argc) options.lineHeight = argv[++a];
     else if (arg == "--cache" && a + 1 < argc) options.cacheDir = argv[++a];
     else if (arg[0] != '-') bookPath = argv[a];
@@ -321,6 +334,7 @@ int main(int argc, char** argv) {
   fclose(f);
   printf("%s: %zu chapters (%u ok, %u failed), %u pages, layout %.0f ms, %u PNG -> %s\n", baseName(bookPath).c_str(),
          reader.chapterCount(), okChapters, failedChapters, totalPages, totalMs, written, bookDir.c_str());
+  if (interruptSeed != 0) reader.removeOldPages([&] { return rand() % 4 == 0; }), reader.removeOldPages({});
   if (interruptSeed != 0) printf("  interrupts: %u, %u of them pauses; early pages: %u differ\n", interrupts, pauses, earlyDiff);
   if (crosspoint) {
     printf("  crosspoint: layout peak %zu B (lent), layout buffers %zu B, XML pool %zu B, XML heap %zu B, 1-bit frames: %llu pixels differ\n", layoutPeak,

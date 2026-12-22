@@ -95,6 +95,11 @@ uint32_t layoutGenerationHash(const LayoutParams& params, uint32_t fontFingerpri
   hash = hashMix(hash, params.stylesheet != nullptr ? params.stylesheet->contentHash : 0);
   hash = hashMix(hash, params.userStylesheet != nullptr ? params.userStylesheet->contentHash : 0);
   hash = hashMix(hash, params.repeatTableHeader ? 1u : 0u);
+  hash = hashMix(hash, (params.dropCaps ? 1u : 0u) | (params.smallCaps ? 2u : 0u) | (params.oldstyleFigures ? 4u : 0u) |
+                           (params.ligatures ? 8u : 0u) | static_cast<uint32_t>(params.wordSpacingPct) << 8 |
+                           static_cast<uint32_t>(static_cast<uint8_t>(params.letterSpacingQ)) << 16 |
+                           static_cast<uint32_t>(params.paragraphGapPct) << 24);
+  hash = hashMix(hash, static_cast<uint16_t>(params.indentPct));
   hash = hashMix(hash, params.hyphenator != nullptr && params.hyphenator->ready() ? 1u : 0u);
   for (const char* p = params.language; p != nullptr && *p != '\0'; ++p) {
     hash = hashMix(hash, static_cast<uint8_t>(*p));
@@ -120,6 +125,8 @@ bool PageCacheWriter::begin(CacheStorage& storage, const char* name, uint32_t ge
   arena_ = &arena;
   firstChunk_ = nullptr;
   curChunk_ = nullptr;
+  freeChunk_ = nullptr;
+  spilled_ = 0;
   anchorHashes_ = arena.allocArray<uint32_t>(kAnchorBlock);
   anchorChars_ = arena.allocArray<uint32_t>(kAnchorBlock);
   anchorBlockAt_ = 0;
@@ -259,6 +266,10 @@ bool PageCacheWriter::onPage(const Page& page) {
   const uint32_t slot = pageCount_ % IndexChunk::kEntries;
   if (slot == 0) {  // current chunk full (or first page): grow the list
     IndexChunk* chunk = static_cast<IndexChunk*>(arena_->alloc(sizeof(IndexChunk), alignof(IndexChunk)));
+    if (chunk == nullptr && spillOldestChunk()) {
+      chunk = freeChunk_;
+      freeChunk_ = nullptr;
+    }
     if (chunk == nullptr) {
       failed_ = true;
       return false;
@@ -289,7 +300,7 @@ bool PageCacheWriter::onPage(const Page& page) {
     putU16(rec + 2, static_cast<uint16_t>(run.baselineY));
     putU16(rec + 4, run.sizePx);
     rec[6] = run.styleFlags;
-    rec[7] = run.letterSpacingQ;  // XOReader (was a spare zero byte)
+    rec[7] = static_cast<uint8_t>(run.letterSpacingQ);  // XOReader (was a spare zero byte)
     putU16(rec + 8, run.len);
     if (!writeRaw(rec, sizeof(rec))) return false;
     if (!writeRaw(run.text, run.len)) return false;
@@ -363,14 +374,27 @@ bool PageCacheWriter::finish() {
 bool PageCacheWriter::writeIndexAndAnchors(uint32_t* indexOffsetOut, uint32_t* anchorOffsetOut,
                                            uint32_t* anchorCountOut) {
   *indexOffsetOut = writeOffset_;
-  const IndexChunk* chunk = firstChunk_;
-  for (uint32_t i = 0; i < pageCount_ && !failed_; ++i) {
-    const uint32_t slot = i % IndexChunk::kEntries;
-    uint8_t rec[8];
-    putU32(rec, chunk->offsets[slot]);
-    putU32(rec + 4, chunk->charStarts[slot]);
-    writeRaw(rec, sizeof(rec));
-    if (slot == IndexChunk::kEntries - 1) chunk = chunk->next;
+  for (uint32_t i = 0; i < pageCount_ && !failed_;) {
+    uint8_t recs[256];  // a part of a chunk in the file, or one page
+    const uint32_t number = i / IndexChunk::kEntries;
+    uint32_t n = 1;
+    if (number < spilled_) {
+      n = sizeof(recs) / 8;  // divides kEntries
+      if (storage_->readBackAt(spilledAt_[number] + i % IndexChunk::kEntries * 8, recs, n * 8) != static_cast<int32_t>(n * 8)) {
+        failed_ = true;
+        break;
+      }
+    } else {
+      uint32_t offset = 0, start = 0;
+      if (!entry(i, &offset, &start)) {
+        failed_ = true;
+        break;
+      }
+      putU32(recs, offset);
+      putU32(recs + 4, start);
+    }
+    writeRaw(recs, n * 8);
+    i += n;
   }
   *anchorOffsetOut = writeOffset_;
   *anchorCountOut = anchorCount_;
@@ -446,32 +470,65 @@ bool PageCacheWriter::suspend(uint32_t bytesConsumed, uint32_t bytesTotal) {
   return !failed_;
 }
 
-const PageCacheWriter::IndexChunk* PageCacheWriter::chunkFor(uint32_t pageIndex) const {
-  const IndexChunk* chunk = firstChunk_;
-  for (uint32_t hops = pageIndex / IndexChunk::kEntries; hops > 0 && chunk != nullptr; --hops) {
-    chunk = chunk->next;
+bool PageCacheWriter::entry(uint32_t pageIndex, uint32_t* offset, uint32_t* charStart) const {
+  if (pageIndex >= pageCount_) return false;
+  const uint32_t slot = pageIndex % IndexChunk::kEntries;
+  uint32_t number = pageIndex / IndexChunk::kEntries;
+  if (number < spilled_) {
+    uint8_t rec[8];
+    if (storage_->readBackAt(spilledAt_[number] + slot * sizeof(rec), rec, sizeof(rec)) != static_cast<int32_t>(sizeof(rec))) {
+      return false;
+    }
+    *offset = getU32(rec);
+    *charStart = getU32(rec + 4);
+    return true;
   }
-  return chunk;
+  const IndexChunk* chunk = firstChunk_;
+  for (number -= spilled_; number > 0 && chunk != nullptr; --number) chunk = chunk->next;
+  if (chunk == nullptr) return false;
+  *offset = chunk->offsets[slot];
+  *charStart = chunk->charStarts[slot];
+  return true;
+}
+
+bool PageCacheWriter::spillOldestChunk() {
+  if (firstChunk_ == nullptr || spilled_ >= kMaxSpilled) return false;
+  IndexChunk* chunk = firstChunk_;
+  spilledAt_[spilled_] = writeOffset_;
+  for (uint32_t i = 0; i < IndexChunk::kEntries; ++i) {
+    uint8_t rec[8];
+    putU32(rec, chunk->offsets[i]);
+    putU32(rec + 4, chunk->charStarts[i]);
+    if (!writeRaw(rec, sizeof(rec))) return false;
+  }
+  if (!flush()) return false;  // entry() reads it from the file
+  ++spilled_;
+  firstChunk_ = chunk->next;
+  if (curChunk_ == chunk) curChunk_ = nullptr;
+  chunk->next = freeChunk_;
+  freeChunk_ = chunk;
+  return true;
 }
 
 uint32_t PageCacheWriter::charStart(uint32_t pageIndex) const {
-  if (pageIndex >= pageCount_) return 0;
-  const IndexChunk* chunk = chunkFor(pageIndex);
-  return chunk != nullptr ? chunk->charStarts[pageIndex % IndexChunk::kEntries] : 0;
+  uint32_t offset = 0, start = 0;
+  return entry(pageIndex, &offset, &start) ? start : 0;
 }
 
 uint32_t PageCacheWriter::pageForChar(uint32_t charOffset) const {
   if (pageCount_ == 0) return 0;
-  // Linear over the chunk list — a giant chapter is ~6 chunks; this runs on
-  // position restore, not per page turn.
-  uint32_t best = 0;
-  const IndexChunk* chunk = firstChunk_;
-  for (uint32_t i = 0; i < pageCount_ && chunk != nullptr; ++i) {
-    const uint32_t slot = i % IndexChunk::kEntries;
-    if (chunk->charStarts[slot] <= charOffset) best = i;
-    if (slot == IndexChunk::kEntries - 1) chunk = chunk->next;
+  // Last page whose charStart <= charOffset.
+  uint32_t lo = 0;
+  uint32_t hi = pageCount_ - 1;
+  while (lo < hi) {
+    const uint32_t mid = lo + (hi - lo + 1) / 2;
+    if (charStart(mid) <= charOffset) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
   }
-  return best;
+  return lo;
 }
 
 bool PageCacheWriter::charForAnchor(uint32_t idHash, uint32_t* charOut) const {
@@ -487,15 +544,9 @@ bool PageCacheWriter::charForAnchor(uint32_t idHash, uint32_t* charOut) const {
 BookStatus PageCacheWriter::readPage(uint32_t pageIndex, Arena& scratch, Page* out) {
   if (!open_ || failed_) return BookStatus::NotFound;
   if (pageIndex >= pageCount_) return BookStatus::NotFound;
-  const IndexChunk* chunk = chunkFor(pageIndex);
-  if (chunk == nullptr) return BookStatus::NotFound;
-  const uint32_t blobOffset = chunk->offsets[pageIndex % IndexChunk::kEntries];
-  uint32_t blobEnd = writeOffset_;
-  if (pageIndex + 1 < pageCount_) {
-    const IndexChunk* nextChunk = (pageIndex + 1) % IndexChunk::kEntries == 0 ? chunk->next : chunk;
-    if (nextChunk == nullptr) return BookStatus::NotFound;
-    blobEnd = nextChunk->offsets[(pageIndex + 1) % IndexChunk::kEntries];
-  }
+  uint32_t blobOffset = 0, blobEnd = writeOffset_, start = 0;
+  if (!entry(pageIndex, &blobOffset, &start)) return BookStatus::NotFound;
+  if (pageIndex + 1 < pageCount_ && !entry(pageIndex + 1, &blobEnd, &start)) return BookStatus::NotFound;
   if (blobEnd <= blobOffset || blobEnd - blobOffset > kMaxBlobSize) return BookStatus::Stale;
   const uint32_t blobLen = blobEnd - blobOffset;
 
@@ -726,7 +777,7 @@ static BookStatus decodePageBlob(const uint8_t* blob, uint32_t blobLen, uint32_t
     run.baselineY = static_cast<int16_t>(getU16(blob + pos + 2));
     run.sizePx = getU16(blob + pos + 4);
     run.styleFlags = blob[pos + 6];
-    run.letterSpacingQ = blob[pos + 7];
+    run.letterSpacingQ = static_cast<int8_t>(blob[pos + 7]);
     run.len = getU16(blob + pos + 8);
     pos += 10;
     if (pos + run.len > blobLen) return BookStatus::Stale;

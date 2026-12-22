@@ -1277,6 +1277,7 @@ class LayoutEngine : public XmlHandler {
     uint16_t spaceBeforePct;
     uint16_t spaceAfterPct;
     uint16_t lineHeightPct = 0;  // XOReader: CSS line-height of the paragraph; 0 = normal
+    uint8_t gapPct = 0;          // XOReader: LayoutParams::paragraphGapPct, or 0
     // XOReader: drop cap (::first-letter with float: left).
     uint16_t dropCapPct = 0;   // its font size in % of the paragraph size; 0 = none
     uint32_t dropCapCp = 0;    // the letter, taken out of the paragraph text
@@ -1319,7 +1320,13 @@ class LayoutEngine : public XmlHandler {
     if (decl.smallCaps == 0 || decl.smallCaps == 1) next.flags &= static_cast<uint8_t>(~kStyleAllSmallCaps);
     if (decl.smallCaps == 0) next.flags &= static_cast<uint8_t>(~kStyleSmallCaps);
     if (decl.textTransform >= 0) next.transform = static_cast<uint8_t>(decl.textTransform);
-    if (decl.oldstyleNums >= 0) next.oldstyle = decl.oldstyleNums == 1;
+    if (decl.oldstyleNums >= 0) next.oldstyle = decl.oldstyleNums == 1 && params_.oldstyleFigures;
+    if (!params_.smallCaps && (next.flags & kStyleSmallCaps) != 0) {
+      // The letters as in the book's text: all small caps can come with
+      // text-transform: lowercase (SE's compatible build).
+      next.flags &= static_cast<uint8_t>(~(kStyleSmallCaps | kStyleAllSmallCaps));
+      if (next.transform == 2) next.transform = 0;
+    }
     if (decl.listStyle >= 0) next.listStyle = static_cast<uint8_t>(decl.listStyle);
     if (block) {
       const int32_t inset = static_cast<int32_t>(sizePxForPct(next.sizePct)) *
@@ -1380,10 +1387,19 @@ class LayoutEngine : public XmlHandler {
   // the page cache stores it (PageTextRun::letterSpacingQ), so layout and
   // drawing agree.
   int32_t letterSpacingQ(const Span& span) const {
-    const int32_t q = static_cast<int32_t>(spanSizePx(span)) * 4 * span.letterSpacingPct / 100;
-    return q > 255 ? 255 : q;
+    const int32_t q = static_cast<int32_t>(spanSizePx(span)) * 4 * span.letterSpacingPct / 100 + params_.letterSpacingQ;
+    return q > 127 ? 127 : q;
   }
   int32_t letterSpacing16(const Span& span) const { return letterSpacingQ(span) * 4; }
+
+  // XOReader: the width of a space that is a gap between two runs, as
+  // advance16For() measured it.
+  int32_t gapAdvance(const Span& span) const {
+    if (params_.wordSpacingPct == 100 && letterSpacingQ(span) == 0) {
+      return params_.font->advance(' ', spanSizePx(span), span.flags);
+    }
+    return round16(advance16For(' ', 0, span));
+  }
 
   uint8_t currentFlags() const { return stack_[stackTop_].flags; }
   uint16_t currentSizePct() const { return stack_[stackTop_].sizePct; }
@@ -1459,8 +1475,16 @@ class LayoutEngine : public XmlHandler {
     para_.indentPx = state.insetPx;
     para_.rightIndentPx = state.rightInsetPx;
     para_.hangPx = 0;
-    (void)local;
     para_.textIndentPct = state.textIndentPct;
+    // XOReader: the reader's indent and gap, for ordinary paragraphs.
+    para_.gapPct = 0;
+    if (strcmp(local, "p") == 0 && listDepth_ == 0 && tableDepth_ == 0) {
+      para_.gapPct = params_.paragraphGapPct;
+      const bool start = state.align == TextAlign::Left || state.align == TextAlign::Justify;
+      if (params_.indentPct >= 0 && start && state.textIndentPct >= 0 && !(decl.textIndentSet && decl.textIndentPct == 0)) {
+        para_.textIndentPct = params_.indentPct;
+      }
+    }
     para_.lineHeightPct = state.lineHeightPct;
     // XOReader: a ::first-letter rule with float: left and a larger size
     // makes a drop cap.
@@ -1468,7 +1492,7 @@ class LayoutEngine : public XmlHandler {
     para_.dropCapCp = 0;
     {
       const CssDecl fl = cssCascadeFirstLetter();
-      if (fl.floatLeft == 1 && fl.sizePct > 100) para_.dropCapPct = fl.sizePct;
+      if (params_.dropCaps && fl.floatLeft == 1 && fl.sizePct > 100) para_.dropCapPct = fl.sizePct;
     }
     para_.spaceBeforePct = decl.marginTopPct >= 0 ? static_cast<uint16_t>(decl.marginTopPct) : 0;
     if (decl.marginTopWidthPct > 0) {  // XOReader: % of the text width
@@ -1493,6 +1517,7 @@ class LayoutEngine : public XmlHandler {
     para_.rightIndentPx = state.rightInsetPx;
     para_.hangPx = 0;
     para_.textIndentPct = 0;
+    para_.gapPct = 0;
     para_.lineHeightPct = state.lineHeightPct;
     para_.dropCapPct = 0;
     para_.dropCapCp = 0;
@@ -1703,7 +1728,7 @@ class LayoutEngine : public XmlHandler {
       const uint32_t shaped = arabPresentation(cp, form);
       if (shaped != 0 && params_.font->covers(shaped)) cp = shaped;
     }
-    while (i < end) {
+    while (i < end && params_.ligatures) {
       if (params_.fine != nullptr && !params_.fine->startsLigature(cp)) break;  // most letters
       if (&spanAt(i) != &span) break;
       if (params_.focusReading && ((levels_[pos] ^ levels_[i]) & kFocusBold)) break;
@@ -1738,6 +1763,7 @@ class LayoutEngine : public XmlHandler {
     if (adv == 0 && missingGlyph::showsBox(cp) && !params_.font->covers(cp)) {
       adv = missingGlyph::advance16(sizePx);  // XOReader: drawn as a box
     }
+    if (cp == ' ' && params_.wordSpacingPct != 100) adv = adv * params_.wordSpacingPct / 100;
     adv += letterSpacing16(span);  // XOReader: letter-spacing, as the renderer adds it
     if (prevCp != 0) {
       adv += fine != nullptr ? fine->kerning16(prevCp, cp, sizePx, flags)
@@ -2058,7 +2084,9 @@ class LayoutEngine : public XmlHandler {
     // page break. It was added at once, so margins added up (SE copyright
     // page: 2 em between paragraphs instead of 1 em).
     {
-      const int32_t after = static_cast<int32_t>(sizePx) * para_.spaceAfterPct * params_.paragraphSpacingPct / 10000;
+      int32_t after = static_cast<int32_t>(sizePx) * para_.spaceAfterPct * params_.paragraphSpacingPct / 10000;
+      const int32_t gap = static_cast<int32_t>(lineHeight) * para_.gapPct / 100;
+      if (gap > after) after = gap;
       if (after > carryBeforePx_) carryBeforePx_ = after;
     }
     parCharBase_ += countChars(parText_, parLen_);
@@ -2163,7 +2191,7 @@ class LayoutEngine : public XmlHandler {
         uint32_t next = charStart;
         const uint32_t cp = decodeShaped(rec.end, next, *span);
 
-        if (justify && cp == ' ') {
+        if ((justify || params_.wordSpacingPct != 100) && cp == ' ') {
           close(charStart, true, true, false, false);
           segStart = next;
           segSpan = &spanAt(next < rec.end ? next : charStart);
@@ -2235,8 +2263,7 @@ class LayoutEngine : public XmlHandler {
         const Seg& logicalOwner = sg;
         if (logicalOwner.gapBefore || logicalOwner.spaceBefore) {
           if (logicalOwner.spaceBefore) {
-            x += params_.font->advance(' ', spanSizePx(*logicalOwner.span),
-                                       logicalOwner.span->flags);
+            x += gapAdvance(*logicalOwner.span);
           }
           if (justify) {
             x += perGap;
@@ -2319,7 +2346,7 @@ class LayoutEngine : public XmlHandler {
                           runBaseline,
                           spanSizePx(*sg.span),
                           runFlags,
-                          static_cast<uint8_t>(letterSpacingQ(*sg.span))};
+                          static_cast<int8_t>(letterSpacingQ(*sg.span))};
     if (sg.span->link != 0 && linkCount_ < kMaxLinksPerPage) {
       const uint8_t li = static_cast<uint8_t>(sg.span->link - 1);
       const uint16_t sz = spanSizePx(*sg.span);

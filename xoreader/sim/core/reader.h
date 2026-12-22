@@ -33,7 +33,7 @@ using freeink::book::BookStatus;
 using freeink::book::Page;
 
 struct Options {
-  std::string cpfontDir = "out/fonts/ND_Bitter_M_SC";     // .cpfont family (ADR 0002)
+  std::string cpfontDir = "out/fonts/XO-Bitter";     // .cpfont family (ADR 0002)
   std::string cacheDir = "out/cache";
   int16_t pageWidth = 480;   // X4 portrait
   int16_t pageHeight = 800;
@@ -50,6 +50,17 @@ struct Options {
   // XOReader: book (the book's CSS line-height, as a browser) | a number
   // such as 1.4: the reader's line height, which then overrides the book.
   std::string lineHeight = "book";
+  // Settings that are no CSS (freeink::book::LayoutParams has the details).
+  bool bookStyle = true;         // false: only the built-in stylesheet and the reader's settings
+  bool focusReading = false;     // the first letters of each word in bold
+  bool dropCaps = true;
+  bool smallCaps = true;
+  bool oldstyleFigures = true;
+  bool ligatures = true;
+  uint8_t wordSpacingPct = 100;
+  int8_t letterSpacingQ = 0;     // 1/4 px
+  int16_t indentPct = -1;        // first-line indent, % of the font size; -1: the book's
+  uint8_t paragraphGapPct = 0;   // smallest gap after a paragraph, % of the line height
   // Page margins in px; -1 keeps the engine default (24 left/right, 20 top/bottom).
   // A host firmware (CrossPoint) sets them from its screen margins and status bar.
   // Bytes at the end of the work block that keep glyph bitmaps from page to
@@ -70,6 +81,8 @@ struct Options {
 
 // The user stylesheet text for `options`.
 std::string userStylesheetText(const Options& options);
+// The settings of `options` that the stylesheet cannot express.
+void setTextOptions(const Options& options, freeink::book::LayoutParams* params);
 
 // One chapter (spine item). Small: a long book has hundreds.
 struct ChapterInfo {
@@ -213,6 +226,7 @@ class Reader {
     int16_t marginX = 24;
     uint16_t sizePt = 0;    // 0: the reader's size
     std::string css;        // more rules, user origin
+    const Options* options = nullptr;  // other text settings than the book's (a preview); same fonts
   };
   // The note `id` in `file` (a PageLink's target and fragment; file "" is the
   // chapter's own file).
@@ -225,6 +239,11 @@ class Reader {
   int chapterIndexOf(const char* path);  // -1: none
   // The page of chapter `chapterIndex` with the element `id`; -1: unknown, -2: no page file.
   int32_t pageForAnchor(size_t chapterIndex, const char* id);
+  // The place in the text, to find a page again after a change of the
+  // settings: the first character of a page (UINT32_MAX: no such page), and
+  // the page with a character (-1: not laid out yet).
+  uint32_t pageChar(size_t chapterIndex, uint32_t page);
+  int32_t pageForChar(size_t chapterIndex, uint32_t at);
   // Any well-formed XHTML body content (a dictionary definition).
   bool openPanelText(const std::string& xhtml, const PanelBox& box, std::string* error);
   uint32_t panelPages() const { return panelPages_; }
@@ -295,6 +314,8 @@ class Reader {
   // As buildChapter: stops `morePages` pages after the page with the element
   // `id` (the whole chapter when it has no such element).
   const ChapterInfo& buildToAnchor(size_t index, const char* id, uint32_t morePages);
+  // The same for the page with character `at` of the chapter's text.
+  const ChapterInfo& buildToChar(size_t index, uint32_t at, uint32_t morePages);
   // A layout that the host can give up at any moment (a button press, a time
   // limit): the function is asked between pages and while files are unzipped,
   // scanned and decoded. Then interrupted() is true, and the chapter keeps
@@ -311,6 +332,12 @@ class Reader {
   bool interrupted() const { return interrupted_; }
   // The pages of the layout that runs now (for the interrupt function).
   uint32_t buildingPages() const { return buildingPages_; }
+
+  // Deletes the page files of other settings than the present ones: after a
+  // change they only fill the card. It takes about 70 ms for each chapter on the
+  // X4, so it is work for the background: `stop` is asked before each one, and
+  // the next call goes on. True: nothing is left to do.
+  bool removeOldPages(const std::function<bool()>& stop);
 
   // --- Preparation: chapters laid out before the reader needs them. -------
   // beginPrepare(), then prepareChapter() for each chapter, then
@@ -387,7 +414,9 @@ class Reader {
   bool guardReads_ = false;
   bool preparing_ = false;
   bool leanFonts_ = false;     // the font tables for a layout are loaded
+  void loadHyphenation();
   uint32_t wantAnchor_ = 0;    // buildToAnchor: the id's hash
+  uint32_t wantChar_ = UINT32_MAX;  // buildToChar
   uint32_t wantMorePages_ = 0;
   bool pollInterrupt() {
     if (!interrupted_ && interrupt_ && interrupt_()) interrupted_ = true;
@@ -417,6 +446,11 @@ class Reader {
   // the next start does not look for images on every page again.
   std::vector<uint8_t> readyBits_;
   bool readyChanged_ = false;
+  void loadGenerations();
+  void addGeneration(uint32_t generation);
+  void saveGenerations();
+  std::vector<uint32_t> generations_;  // gens.bin
+  size_t oldPagesAt_ = 0;              // removeOldPages: the next chapter
   void loadReadyFile();
   void saveReadyFile();
   bool readyBit(size_t i) const { return i / 8 < readyBits_.size() && (readyBits_[i / 8] >> (i % 8) & 1) != 0; }

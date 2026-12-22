@@ -101,7 +101,13 @@ class PageCacheWriter : public PageSink {
   };
 
   bool writeRaw(const void* data, uint32_t len);
-  const IndexChunk* chunkFor(uint32_t pageIndex) const;
+  // The index entry of a page, from RAM or from a chunk in the file.
+  bool entry(uint32_t pageIndex, uint32_t* offset, uint32_t* charStart) const;
+  // XOReader: when the arena is full, the oldest chunk goes into the page
+  // file (between two pages, as the anchor blocks) and its memory holds the
+  // next pages. An 8 KB block held 640 pages before, and a longer chapter
+  // failed at its end. The records there are as in the final index.
+  bool spillOldestChunk();
   // Streams the page index + anchor table; shared by finish() and suspend().
   bool writeIndexAndAnchors(uint32_t* indexOffsetOut, uint32_t* anchorOffsetOut, uint32_t* anchorCountOut);
   bool writePartialEnd(uint32_t bytesConsumed, uint32_t bytesTotal);
@@ -143,12 +149,16 @@ class PageCacheWriter : public PageSink {
   Arena* arena_ = nullptr;  // chunk source; caller's build scratch
   IndexChunk* firstChunk_ = nullptr;
   IndexChunk* curChunk_ = nullptr;
+  IndexChunk* freeChunk_ = nullptr;
   uint32_t* anchorHashes_ = nullptr;
   uint32_t* anchorChars_ = nullptr;
   uint32_t anchorCount_ = 0;
   uint32_t totalChars_ = 0;
   uint32_t pageCount_ = 0;
   uint32_t writeOffset_ = 0;
+  static constexpr uint32_t kMaxSpilled = kMaxPages / IndexChunk::kEntries;
+  uint32_t spilledAt_[kMaxSpilled] = {};
+  uint32_t spilled_ = 0;  // chunks in the file; firstChunk_ is the one after them
   bool failed_ = false;
   bool open_ = false;
 };

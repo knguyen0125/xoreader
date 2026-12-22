@@ -9,7 +9,8 @@
 # References:
 #   tests/golden/feature/*.png   every page of the SE feature book (AA off)
 #   tests/golden/pages.sha256    SHA-256 of every reference render (feature
-#                                book with and without AA, corpus books)
+#                                book with and without AA and with other text
+#                                settings, corpus books)
 #   tests/golden/counts.tsv      chapters and pages per book
 # Corpus books are not in git: tests/golden/corpus.txt lists them under
 # $CORPUS (default ~/books); a missing book is skipped
@@ -94,9 +95,14 @@ echo "== renders"
 crossbooks=""
 [ -f "$FEATURE" ] || { echo "no feature book at $FEATURE (run tests/se-features/build.sh)" >&2; exit 1; }
 mkdir -p "$OUT/counts"
-names="feature feature-aa"
+names="feature feature-aa feature-plain feature-spaced feature-nocss"
 render feature "$FEATURE" &
 render feature-aa "$FEATURE" --aa &
+# The text settings of the reader (Options in sim/core/reader.h).
+render feature-plain "$FEATURE" --no-drop-caps --no-small-caps --no-oldstyle --no-ligatures \
+  --line-height 1.2 --indent-pct 50 --gap-pct 50 &
+render feature-spaced "$FEATURE" --word-space 150 --letter-space 4 --align left &
+render feature-nocss "$FEATURE" --no-book-style --focus --letter-space -4 --indent-pct 100 &
 while IFS= read -r rel; do
   case "$rel" in ''|'#'*) continue ;; esac
   book="$CORPUS/$rel"
@@ -165,6 +171,20 @@ if grep -v '^PASS' "$OUT/interrupt.txt"; then
   fail=1
 else
   echo "   $(wc -l <"$OUT/interrupt.txt" | tr -d ' ') books: every page the same"
+fi
+
+# After a change of the settings, only the page files of the new ones stay.
+rm -rf "$OUT/settings"
+for size in 14 16 12; do
+  build/xo/bin/xo-render --crosspoint --interrupt 3 --no-png --size $size --out "$OUT/settings/out" \
+    --cache "$OUT/settings/cache" "$FEATURE" >"$OUT/settings-$size.txt" 2>&1 || fail=1
+done
+generations="$(find "$OUT/settings/cache" -name 's0*.fib*' | sed -E 's/.*-([0-9a-f]{8})\..*/\1/' | sort -u | wc -l | tr -d ' ')"
+if [ "$generations" = 1 ]; then
+  echo "   old settings: their pages are deleted"
+else
+  echo "   old settings: page files of $generations settings are left"
+  fail=1
 fi
 
 # Endnotes, page words and definition panels (xo-panel). "text" pages are

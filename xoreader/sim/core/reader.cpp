@@ -61,6 +61,20 @@ std::string userStylesheetText(const Options& o) {
 }
 
 
+// The settings that are not in the user stylesheet.
+void setTextOptions(const Options& o, LayoutParams* p) {
+  p->embeddedStyles = o.bookStyle;
+  p->focusReading = o.focusReading;
+  p->dropCaps = o.dropCaps;
+  p->smallCaps = o.smallCaps;
+  p->oldstyleFigures = o.oldstyleFigures;
+  p->ligatures = o.ligatures;
+  p->wordSpacingPct = o.wordSpacingPct;
+  p->letterSpacingQ = o.letterSpacingQ;
+  p->indentPct = o.indentPct;
+  p->paragraphGapPct = o.paragraphGapPct;
+}
+
 void Reader::extractName(const ZipEntry& entry, char* out, size_t cap) const {
   // Keyed by the entry and the book file, not by the settings: a copy stays
   // valid when the reader changes the font size.
@@ -299,7 +313,7 @@ bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& op
   initRenderArena(false);
 
   if (!loadFonts(error)) return false;
-  if (options_.hyphenate) hyphenator_.init(k_hyph_en_us, k_hyph_en_us_size);
+  if (options_.hyphenate) loadHyphenation();
 
   params_.pageWidth = options_.pageWidth;
   params_.pageHeight = options_.pageHeight;
@@ -309,7 +323,8 @@ bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& op
   if (options_.marginBottom >= 0) params_.marginBottom = options_.marginBottom;
   if (options_.marginLeft >= 0) params_.marginLeft = options_.marginLeft;
   params_.font = &fonts_;
-  params_.stylesheet = &sheet_;
+  params_.stylesheet = options_.bookStyle ? &sheet_ : nullptr;
+  setTextOptions(options_, &params_);
   params_.repeatTableHeader = options_.repeatTableHeader;
   // The built-in root alignment is left, as in browsers; the reader's
   // alignment comes from the user stylesheet.
@@ -576,6 +591,18 @@ const ChapterInfo& Reader::buildToAnchor(size_t index, const char* id, uint32_t 
   return info;
 }
 
+void Reader::loadHyphenation() {
+  if (!hyphenator_.ready()) hyphenator_.init(k_hyph_en_us, k_hyph_en_us_size);
+}
+
+const ChapterInfo& Reader::buildToChar(size_t index, uint32_t at, uint32_t morePages) {
+  wantChar_ = at;
+  wantMorePages_ = morePages;
+  const ChapterInfo& info = buildChapter(index, UINT32_MAX, [] { return true; });
+  wantChar_ = UINT32_MAX;
+  return info;
+}
+
 Reader::Prepared Reader::prepareChapter(size_t index, const std::function<bool()>& stop) {
   ChapterInfo& info = chapters_[index];
   if (prepared(index)) return Prepared::Done;
@@ -607,15 +634,70 @@ Reader::Prepared Reader::prepareChapter(size_t index, const std::function<bool()
 
 namespace {
 constexpr const char* kReadyFile = "ready.bin";  // the generation hash, then the bits
+constexpr const char* kGenerationsFile = "gens.bin";
+constexpr size_t kMaxGenerations = 32;
+}
+
+// The settings that the cache folder has pages of, the present ones first.
+void Reader::loadGenerations() {
+  generations_.clear();
+  oldPagesAt_ = 0;
+  const int64_t bytes = store_->fileSize(kGenerationsFile);
+  if (bytes > 0 && bytes % 4 == 0 && bytes <= static_cast<int64_t>(kMaxGenerations * 4)) {
+    generations_.resize(static_cast<size_t>(bytes) / 4);
+    if (store_->readAt(kGenerationsFile, 0, generations_.data(), static_cast<uint32_t>(bytes)) != bytes) generations_.clear();
+  }
+  if (!generations_.empty() && generations_[0] == generation_) return;
+  generations_.erase(std::remove(generations_.begin(), generations_.end(), generation_), generations_.end());
+  if (generations_.size() >= kMaxGenerations) generations_.pop_back();  // its pages stay
+  generations_.insert(generations_.begin(), generation_);
+  saveGenerations();
+}
+
+void Reader::addGeneration(uint32_t generation) {
+  if (generations_.size() >= kMaxGenerations ||
+      std::find(generations_.begin(), generations_.end(), generation) != generations_.end()) {
+    return;
+  }
+  generations_.push_back(generation);
+  saveGenerations();
+}
+
+void Reader::saveGenerations() {
+  if (!store_->beginWrite(kGenerationsFile)) return;
+  const bool ok = store_->write(generations_.data(), static_cast<uint32_t>(generations_.size() * 4));
+  if (!store_->endWrite() || !ok) store_->remove(kGenerationsFile);
+}
+
+bool Reader::removeOldPages(const std::function<bool()>& stop) {
+  if (build_ != nullptr) return false;
+  while (generations_.size() > 1) {
+    for (; oldPagesAt_ < chapters_.size(); ++oldPagesAt_) {
+      if (stop && stop()) return false;
+      char name[40];
+      if (!pageCacheName(static_cast<uint16_t>(oldPagesAt_), generations_.back(), name, sizeof(name) - 1)) continue;
+      if (store_->exists(name)) store_->remove(name);
+      strcat(name, "b");  // ChapterInfo::secondFile
+      if (store_->exists(name)) store_->remove(name);
+    }
+    oldPagesAt_ = 0;
+    generations_.pop_back();
+    saveGenerations();
+  }
+  return true;
 }
 
 void Reader::loadReadyFile() {
+  loadGenerations();
   readyChanged_ = false;
   readyBits_.assign((chapters_.size() + 7) / 8, 0);
   uint32_t generation = 0;
   if (store_->fileSize(kReadyFile) != static_cast<int64_t>(sizeof(generation) + readyBits_.size()) ||
-      store_->readAt(kReadyFile, 0, &generation, sizeof(generation)) != static_cast<int32_t>(sizeof(generation)) ||
-      generation != generation_) {
+      store_->readAt(kReadyFile, 0, &generation, sizeof(generation)) != static_cast<int32_t>(sizeof(generation))) {
+    return;
+  }
+  if (generation != generation_) {  // other settings
+    addGeneration(generation);
     return;
   }
   const auto n = static_cast<uint32_t>(readyBits_.size());
@@ -797,8 +879,9 @@ bool Reader::startBuild(size_t index) {
     if (mem == nullptr && fits(budget_.index) && indexBuf_.allocate(budget_.index)) mem = indexBuf_.data();
     b.indexArena.init(mem, mem != nullptr ? budget_.index : 0);
   }
-  // The writer's page index: 1.5 KB of anchors + 1 KB per 128 pages (an
-  // 8 KB block holds 768 pages). Not in the layout scratch: the layout
+  // The writer's page index: 2.5 KB fixed + 1 KB per 128 pages (an
+  // 8 KB block holds 640; the writer moves the others into the page file).
+  // Not in the layout scratch: the layout
   // releases its scratch to marks, which would free index chunks.
   if (!b.writer.begin(*store_, b.target.c_str(), generation_, options_.leanMemory ? b.indexArena : indexArena_)) {
     build_.reset();
@@ -860,6 +943,10 @@ void Reader::runBuild(uint32_t untilPages, const std::function<bool()>& stop) {
     uint32_t at = 0;
     if (wantAnchor_ != 0 && b.writer.charForAnchor(wantAnchor_, &at)) {
       wantAnchor_ = 0;
+      untilPages = b.session.pagesEmitted() + wantMorePages_;
+    }
+    if (wantChar_ != UINT32_MAX && buildingPages_ > 0 && b.writer.charStart(buildingPages_ - 1) > wantChar_) {
+      wantChar_ = UINT32_MAX;
       untilPages = b.session.pagesEmitted() + wantMorePages_;
     }
     if (pollInterrupt()) {
@@ -1098,6 +1185,26 @@ int32_t Reader::pageForAnchor(size_t chapterIndex, const char* id) {
   if (openChapterFile(pages, chapterIndex) != BookStatus::Ok) return -2;
   uint32_t at = 0;
   if (!pages.charForAnchor(ZipCatalog::hashPath(id), &at)) return -1;
+  return static_cast<int32_t>(pages.pageForChar(at));
+}
+
+uint32_t Reader::pageChar(size_t chapterIndex, uint32_t page) {
+  PageCacheReader pages;
+  if (chapterIndex >= chapters_.size() || pageOpen_ || page >= chapters_[chapterIndex].pages ||
+      openChapterFile(pages, chapterIndex) != BookStatus::Ok) {
+    return UINT32_MAX;
+  }
+  return pages.charStart(page);
+}
+
+int32_t Reader::pageForChar(size_t chapterIndex, uint32_t at) {
+  if (chapterIndex >= chapters_.size() || pageOpen_) return -1;
+  const ChapterInfo& info = chapters_[chapterIndex];
+  if (!info.laidOut || info.pages == 0) return -1;
+  PageCacheReader pages;
+  if (openChapterFile(pages, chapterIndex) != BookStatus::Ok) return -1;
+  // Of a part of the chapter, only a page before the last one is certain.
+  if (info.partial && pages.charStart(info.pages - 1) <= at) return -1;
   return static_cast<int32_t>(pages.pageForChar(at));
 }
 
