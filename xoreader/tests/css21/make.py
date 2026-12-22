@@ -70,6 +70,34 @@ CHAPTERS["page-breaks"] = ("""
 <h3>stay together</h3>
 """ + fill(2))
 
+CHAPTERS["text"] = ("""
+.st { text-decoration: line-through } .cap { text-transform: capitalize } .f { font: italic bold 1.3em/1.5 serif }
+.b::before { content: "[" } .b:after { content: "]" } .dash::before { content: "\\2014\\0020" } .none::before { content: "" }
+.ib { display: inline-block } .in { list-style-position: inside } a { text-decoration: underline }
+a:link { font-weight: bold } a:hover { font-size: 3em }
+@media screen { .m1 { font-weight: bold } } @media print { .m2 { font-weight: bold } }
+@media (max-width: 300px) { .m3 { font-weight: bold } } @media not print { .m4 { font-weight: bold } }
+""", """
+<p class="x">Expected: “deleted” and “old” have a line through them.</p>
+<p>This was <del>deleted</del>, and this is <span class="st">old</span> text.</p>
+<p class="x">Expected: the line under the bold link starts at its first letter.</p>
+<p>A text with <a href="#x">a link</a> in it.</p>
+<p class="x">Expected: Each Word Has A Capital, Don’t It?</p>
+<p class="cap">each word has a capital, don’t it?</p>
+<p class="x">Expected: larger, bold and italic, with wide lines.</p>
+<p class="f">The font shorthand sets the size, the line height, the weight and the style.</p>
+<p class="x">Expected: [in brackets], a line with a dash before it, and quotes.</p>
+<p>This is <span class="b">in brackets</span> and more text.</p>
+<p class="dash">After a dash.</p>
+<p class="none">He said <q>quotes from the element</q>.</p>
+<p class="x">Expected: all on one line.</p>
+<p>One <span class="ib">inline block</span> here.</p>
+<p class="x">Expected: the numbers are inside the text block.</p>
+<ol class="in"><li>The first item is long enough for a second line of text.</li><li>Second.</li></ol>
+<p class="x">Expected: 1 and 4 are bold, 2 and 3 are not.</p>
+<p><span class="m1">One</span>, <span class="m2">two</span>, <span class="m3">three</span>, <span class="m4">four</span>.</p>
+""")
+
 BASE = """
 body { text-align: justify } p { margin: 0; text-indent: 1em } p.x { margin: 1em 0 .3em 0; text-indent: 0; font-style: italic; text-align: left }
 """

@@ -168,6 +168,67 @@ int8_t parseBorder(const char* value, uint32_t valueLen, bool styleOnly) {
   return static_cast<int8_t>(width > 6 ? 6 : (width < 1 ? 1 : width));
 }
 
+// XOReader: `content` of ::before and ::after: texts in quotes and the quote
+// words. With attr(), counter() or url() there is no text.
+void parseContent(const char* v, uint32_t len, CssDecl* decl) {
+  char out[sizeof(decl->content)] = {};
+  uint32_t n = 0;
+  const auto put = [&](uint32_t cp) {
+    char utf8[4];
+    uint32_t k = 0;
+    if (cp < 0x80) utf8[k++] = static_cast<char>(cp);
+    else if (cp < 0x800) utf8[k++] = static_cast<char>(0xC0 | cp >> 6), utf8[k++] = static_cast<char>(0x80 | (cp & 63));
+    else if (cp < 0x10000) {
+      utf8[k++] = static_cast<char>(0xE0 | cp >> 12);
+      utf8[k++] = static_cast<char>(0x80 | (cp >> 6 & 63));
+      utf8[k++] = static_cast<char>(0x80 | (cp & 63));
+    }
+    if (k == 0 || n + k >= sizeof(out)) return;
+    memcpy(out + n, utf8, k);
+    n += k;
+  };
+  decl->contentSet = 0;
+  memset(decl->content, 0, sizeof(decl->content));
+  for (uint32_t i = 0; i < len;) {
+    if (isSpace(v[i])) {
+      ++i;
+    } else if (v[i] == '"' || v[i] == '\'') {
+      const char quote = v[i++];
+      while (i < len && v[i] != quote) {
+        if (v[i] != '\\') {
+          // Bytes of UTF-8 as they are; never a part of a character.
+          uint32_t k = 1;
+          while (i + k < len && (static_cast<uint8_t>(v[i + k]) & 0xC0) == 0x80) ++k;
+          if (n + k < sizeof(out)) {
+            memcpy(out + n, v + i, k);
+            n += k;
+          }
+          i += k;
+          continue;
+        }
+        ++i;
+        uint32_t cp = 0, digits = 0;
+        const auto hex = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; };
+        while (i < len && digits < 6 && hex(v[i]) >= 0) cp = cp << 4 | static_cast<uint32_t>(hex(v[i++])), ++digits;
+        if (digits == 0 && i < len) put(static_cast<uint8_t>(v[i++]));
+        else put(cp == 0xA || cp == 0xD ? ' ' : cp);
+        if (digits > 0 && i < len && isSpace(v[i])) ++i;  // it ends the number
+      }
+      ++i;
+    } else {
+      const char* word = v + i;
+      while (i < len && !isSpace(v[i]) && v[i] != '"' && v[i] != '\'') ++i;
+      const uint32_t w = static_cast<uint32_t>(v + i - word);
+      if (w == 10 && strncmp(word, "open-quote", 10) == 0) put(0x201C);
+      else if (w == 11 && strncmp(word, "close-quote", 11) == 0) put(0x201D);
+      else return;
+    }
+  }
+  if (n == 0) return;
+  memcpy(decl->content, out, sizeof(out));
+  decl->contentSet = 1;
+}
+
 void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const char* value,
                       uint32_t valueLen) {
   while (valueLen > 0 && isSpace(value[0])) {
@@ -226,6 +287,7 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
     // small-caps + text-transform: lowercase.
     if (valueIs("uppercase")) decl->textTransform = 1;
     else if (valueIs("lowercase")) decl->textTransform = 2;
+    else if (valueIs("capitalize")) decl->textTransform = 3;
     else if (valueIs("none")) decl->textTransform = 0;
   } else if (propIs("text-align")) {
     if (valueIs("left") || valueIs("start")) decl->align = TextAlign::Left;
@@ -328,6 +390,38 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
     }
     if (containsWord(value, valueLen, "lower-latin")) decl->listStyle = 7;
     if (containsWord(value, valueLen, "upper-latin")) decl->listStyle = 8;
+    if (propIs("list-style")) decl->listInside = containsWord(value, valueLen, "inside") ? 1 : 0;
+  } else if (propIs("list-style-position")) {
+    decl->listInside = valueIs("inside") ? 1 : 0;
+  } else if (propIs("content")) {
+    parseContent(value, valueLen, decl);
+  } else if (propIs("font")) {
+    // [style variant weight] size[/line-height] family
+    const char* parts[8];
+    uint32_t lens[8];
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < valueLen && n < 8;) {
+      while (i < valueLen && isSpace(value[i])) ++i;
+      parts[n] = value + i;
+      while (i < valueLen && !isSpace(value[i])) ++i;
+      lens[n] = static_cast<uint32_t>(value + i - parts[n]);
+      if (lens[n] > 0) ++n;
+    }
+    decl->styleItalic = decl->weightBold = decl->smallCaps = decl->lineHeightPct = 0;
+    for (uint32_t k = 0; k < n; ++k) {
+      const auto is = [&](const char* w) { return lens[k] == strlen(w) && strncmp(parts[k], w, lens[k]) == 0; };
+      if (is("italic") || is("oblique")) decl->styleItalic = 1;
+      else if (is("small-caps")) decl->smallCaps = 1;
+      else if (is("bold") || is("bolder") || is("600") || is("700") || is("800") || is("900")) decl->weightBold = 1;
+      else if (is("normal") || is("lighter") || (lens[k] == 3 && parts[k][1] == '0' && parts[k][2] == '0')) continue;
+      else {
+        const char* slash = static_cast<const char*>(memchr(parts[k], '/', lens[k]));
+        const uint32_t size = slash != nullptr ? static_cast<uint32_t>(slash - parts[k]) : lens[k];
+        applyDeclaration(decl, "font-size", 9, parts[k], size);
+        if (slash != nullptr) applyDeclaration(decl, "line-height", 11, slash + 1, lens[k] - size - 1);
+        break;  // the family names follow
+      }
+    }
   } else if (propIs("max-width")) {
     if (valueLen > 1 && value[valueLen - 1] == '%' && lengthToPct(value, valueLen, &pct) && pct > 0) {
       decl->maxWidthPct = static_cast<int8_t>(pct > 100 ? 100 : pct);
@@ -378,16 +472,21 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
       decl->displayNone = 1;
     } else {
       decl->displayNone = 0;
-      if (valueIs("block") || valueIs("list-item") || valueIs("flex") || valueIs("inline-block") ||
+      if (valueIs("block") || valueIs("list-item") || valueIs("flex") || valueIs("grid") ||
           valueIs("table") || valueIs("flow-root")) {
         decl->displayBlock = 1;
+      } else if (valueIs("inline-block") || valueIs("inline-table") || valueIs("inline-flex")) {
+        decl->displayBlock = 2;  // XOReader: a span stays in its line
       } else if (valueIs("inline")) {
         decl->displayBlock = 0;
       }
     }
   } else if (propIs("text-decoration") || propIs("text-decoration-line")) {
-    if (containsWord(value, valueLen, "underline")) decl->underline = 1;
-    else if (valueIs("none")) decl->underline = 0;
+    const bool under = containsWord(value, valueLen, "underline"), through = containsWord(value, valueLen, "line-through");
+    if (under || through || valueIs("none") || valueIs("overline")) {
+      decl->underline = under ? 1 : 0;
+      decl->lineThrough = through ? 1 : 0;
+    }
   } else if (propIs("vertical-align")) {
     if (valueIs("super")) decl->vertAlign = 1;
     else if (valueIs("sub")) decl->vertAlign = 2;
@@ -442,6 +541,33 @@ bool parseDeclarations(const char* text, uint32_t len, CssDecl* normal, CssDecl*
 bool isNameChar(char c) {
   return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' ||
          c == '_' || static_cast<uint8_t>(c) >= 0x80 || c == '\\';
+}
+
+uint8_t pseudoNamed(const char* s, uint32_t len) {
+  if (len == 12 && strncmp(s, "first-letter", 12) == 0) return kPseudoFirstLetter;
+  if (len == 6 && strncmp(s, "before", 6) == 0) return kPseudoBefore;
+  if (len == 5 && strncmp(s, "after", 5) == 0) return kPseudoAfter;
+  return kPseudoNone;
+}
+
+// XOReader: whether an @media rule is for this reader: a list of media types
+// without conditions in brackets.
+bool mediaApplies(const char* s, const char* end) {
+  while (s < end) {
+    const char* comma = static_cast<const char*>(memchr(s, ',', static_cast<size_t>(end - s)));
+    const char* stop = comma != nullptr ? comma : end;
+    const char* next = comma != nullptr ? comma + 1 : end;
+    while (s < stop && isSpace(*s)) ++s;
+    while (stop > s && isSpace(stop[-1])) --stop;
+    bool inverted = false;
+    if (stop - s > 4 && strncmp(s, "not ", 4) == 0) inverted = true, s += 4;
+    else if (stop - s > 5 && strncmp(s, "only ", 5) == 0) s += 5;
+    while (s < stop && isSpace(*s)) ++s;
+    const auto is = [&](const char* w) { return static_cast<size_t>(stop - s) == strlen(w) && strncmp(s, w, strlen(w)) == 0; };
+    if (memchr(s, '(', static_cast<size_t>(stop - s)) == nullptr && stop > s && (is("all") || is("screen")) != inverted) return true;
+    s = next;
+  }
+  return false;
 }
 
 // Parses one compound selector at `p`. Returns false if it uses a feature
@@ -543,13 +669,14 @@ bool parseCompound(const char*& p, const char* end, CssCompound* c, uint32_t* sp
       *specificity += 1u << 8;
     } else if (ch == ':') {
       if (p + 1 < end && p[1] == ':') {
-        // XOReader: ::first-letter (only this pseudo-element; at the end).
+        // XOReader: ::first-letter, ::before and ::after, at the end.
         const char* s = p + 2;
         const char* q = s;
         while (q < end && isNameChar(*q)) ++q;
-        if (static_cast<uint32_t>(q - s) != 12 || strncmp(s, "first-letter", 12) != 0) return false;
+        const uint8_t pseudo = pseudoNamed(s, static_cast<uint32_t>(q - s));
+        if (pseudo == kPseudoNone) return false;
         p = q;
-        c->firstChild |= 2;
+        c->firstChild |= pseudo;
         *specificity += 1;
         any = true;
         continue;
@@ -558,8 +685,13 @@ bool parseCompound(const char*& p, const char* end, CssCompound* c, uint32_t* sp
       const char* s = p;
       while (p < end && isNameChar(*p)) ++p;
       if (static_cast<uint32_t>(p - s) == 11 && strncmp(s, "first-child", 11) == 0) {
-        c->firstChild = 1;
+        c->firstChild |= 1;
         *specificity += 1u << 8;
+      } else if (const uint8_t pseudo = pseudoNamed(s, static_cast<uint32_t>(p - s))) {
+        c->firstChild |= pseudo;  // the names of CSS 2.1, with one colon
+        *specificity += 1;
+      } else if (static_cast<uint32_t>(p - s) == 4 && strncmp(s, "link", 4) == 0) {
+        *specificity += 1u << 8;  // every link; :visited, :hover and others never match
       } else if (static_cast<uint32_t>(p - s) == 3 && (strncmp(s, "not", 3) == 0 || strncmp(s, "has", 3) == 0) &&
                  p < end && *p == '(' && argOut != nullptr && *argKind == 0) {
         // XOReader: :not(one simple compound), :has(compound) or
@@ -760,6 +892,12 @@ void CssDecl::applyOver(const CssDecl& over) {
   }
   if (over.weightBold >= 0) weightBold = over.weightBold;
   if (over.whiteSpace >= 0) whiteSpace = over.whiteSpace;
+  if (over.lineThrough >= 0) lineThrough = over.lineThrough;
+  if (over.listInside >= 0) listInside = over.listInside;
+  if (over.contentSet >= 0) {
+    contentSet = over.contentSet;
+    memcpy(content, over.content, sizeof(content));
+  }
   if (over.breakBefore >= 0) breakBefore = over.breakBefore;
   if (over.breakAfter >= 0) breakAfter = over.breakAfter;
   if (over.breakInside >= 0) breakInside = over.breakInside;
@@ -895,12 +1033,27 @@ void CssStylesheetBuilder::addText(const char* css, uint32_t len) {
   }
 
   Cursor cur{css, css + len};
+  bool inMedia = false;
   for (;;) {
     cur.skipSpaceAndComments();
     if (cur.done()) return;
 
     // At-rules are skipped (with their nested blocks): @media, @supports,
     // @font-face, @namespace, @charset.
+    if (inMedia && cur.peek() == '}') {  // XOReader: the end of an @media block that applies
+      ++cur.p;
+      inMedia = false;
+      continue;
+    }
+    if (!inMedia && cur.end - cur.p > 7 && strncmp(cur.p, "@media", 6) == 0) {
+      const char* q = cur.p + 6;
+      while (q < cur.end && *q != '{' && *q != ';') ++q;
+      if (q < cur.end && *q == '{' && mediaApplies(cur.p + 6, q)) {
+        cur.p = q + 1;
+        inMedia = true;
+        continue;
+      }
+    }
     if (cur.peek() == '@') {
       int depth = 0;
       bool sawBrace = false;
@@ -1097,7 +1250,7 @@ CssDecl parseInlineStyle(const char* text) {
 
 CssDecl cascadeFor(const CssStylesheet* const* sheets, uint8_t sheetCount, const CssContext& ctx,
                    const CssDecl* inlineDecl,
-                   bool firstLetter) {
+                   uint8_t pseudo) {
   struct Match {
     uint8_t level;  // 0-2 normal by origin, 3-5 important (book, user, built-in)
     uint32_t specificity;
@@ -1120,8 +1273,8 @@ CssDecl cascadeFor(const CssStylesheet* const* sheets, uint8_t sheetCount, const
       const CssCompound* comps = sheet->compounds + rule.firstCompound;
       // Cheap reject on the subject's tag before the full match.
       if (comps[0].tag != 0 && comps[0].tag != el.tag) continue;
-      // XOReader: ::first-letter rules apply only to the first-letter cascade.
-      if (((comps[0].firstChild & 2) != 0) != firstLetter) continue;
+      // XOReader: the rules of a pseudo-element apply only to its cascade.
+      if ((comps[0].firstChild & kPseudoMask) != pseudo) continue;
       if (!matchFrom(comps, rule.compoundCount, 0, ctx, subject, -1)) continue;
       const uint32_t order = static_cast<uint32_t>(s) << 16 | rule.order;
       if (count < kMaxMatches) matches[count++] = {origin, rule.specificity, order, sheet->decls + rule.declAt};
@@ -1159,6 +1312,24 @@ CssDecl cascadeFor(const CssStylesheet* const* sheets, uint8_t sheetCount, const
   return out;
 }
 
+uint8_t cssGeneratedText(const CssStylesheet* const* sheets, uint8_t sheetCount) {
+  uint8_t found = 0;
+  for (uint8_t s = 0; s < sheetCount; ++s) {
+    const CssStylesheet* sheet = sheets[s];
+    if (sheet == nullptr || sheet->decls == nullptr) continue;
+    for (uint16_t r = 0; r < sheet->ruleCount; ++r) {
+      const uint8_t pseudo = sheet->compounds[sheet->rules[r].firstCompound].firstChild & (kPseudoBefore | kPseudoAfter);
+      if (pseudo == 0 || (found & pseudo) != 0) continue;
+      for (int important = 0; important <= (sheet->rules[r].hasImportant ? 1 : 0); ++important) {
+        CssDecl decl;
+        unpackCssDecl(sheet->decls + (important ? sheet->rules[r].importantAt : sheet->rules[r].declAt), &decl);
+        if (decl.contentSet == 1) found |= pseudo;
+      }
+    }
+  }
+  return found;
+}
+
 const char* builtInStylesheet() {
   // The user-agent defaults. FreeInkBook's earlier C++ defaults, as CSS, with
   // two changes: blockquote is not italic (browsers do not do that), and
@@ -1179,6 +1350,8 @@ const char* builtInStylesheet() {
          "sub{font-size:.75em;vertical-align:sub}"
          "sup{font-size:.75em;vertical-align:super}"
          "u,ins{text-decoration:underline}"
+         "s,strike,del{text-decoration:line-through}"
+         "q::before{content:open-quote}q::after{content:close-quote}"
          "hr{margin-top:.5em;margin-bottom:.5em}"
          "h1,h2,h3,h4,h5,h6{page-break-after:avoid;page-break-inside:avoid}"
          "pre{white-space:pre;text-indent:0;margin-top:.8em;margin-bottom:.8em}"
