@@ -8,6 +8,7 @@ compares the pages with tests/golden.
 Each case starts with an "Expected" line, so that a person can check a page.
 The same bytes each time.
 """
+import re
 import struct
 import sys
 import zipfile
@@ -186,7 +187,9 @@ def main():
     for name, (css, body) in CHAPTERS.items():
         entries.append((name + ".xhtml",
                         '<?xml version="1.0" encoding="utf-8"?>\n<html xmlns="http://www.w3.org/1999/xhtml"><head><title>%s</title>'
-                        '<style>%s%s</style></head><body>%s</body></html>' % (name, BASE, css, body)))
+                        # White space between blocks, as in real books: tests/places.py compares the texts.
+                        '<style>%s%s</style></head><body>%s</body></html>' %
+                        (name, BASE, css, re.sub(r"(</(?:p|div|table)>)(?=<(?:p|div|table)\b)", r"\1\n", body))))
         items.append('<item id="%s" href="%s.xhtml" media-type="application/xhtml+xml"/>' % (name, name))
         spine.append('<itemref idref="%s"/>' % name)
     for name, w, h in (("small", 12, 16), ("tall", 20, 40), ("wide", 120, 60)):

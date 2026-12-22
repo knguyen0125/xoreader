@@ -861,6 +861,7 @@ class LayoutEngine : public XmlHandler {
   ~LayoutEngine() {
     free(styleHeap_);
     free(styleSheetHeap_);
+    free(words_);
   }
 
   void setBufferArena(Arena* arena) { bufArena_ = arena; }
@@ -2272,6 +2273,20 @@ class LayoutEngine : public XmlHandler {
     const int16_t lineHeight = lineHeightFor(gridPx_);
     lineLeft_ = lineRight_ = 0;
     uint32_t insetLine = UINT32_MAX;
+    // Even lines (below): the words of a justified paragraph, with their
+    // places on one endless line (1/16 px).
+    const bool even = params_.evenLines && para_.align == TextAlign::Justify && !para_.preserved && evenWords();
+    wordCount_ = 0;
+    wordsFrom_ = 0;
+    wordsLine_ = 0;
+    bool wordsOk = even;
+    int32_t endless16 = 0, endlessInk16 = 0;
+    uint16_t spaces = 0;
+    const auto lineMax = [&](uint32_t line) {
+      const int32_t y = pageY_ + static_cast<int32_t>(line) * lineHeight;
+      return baseMaxWidth - (floatOn(0, y) ? float_[0].w : 0) - (floatOn(1, y) ? float_[1].w : 0) -
+             (para_.dropCapCp != 0 ? (line < para_.dropCapLines ? para_.dropCapW : 0) : (line == 0 && !continued_ ? textIndentPx : 0));
+    };
     while (i < parLen_ && lineCount_ + 1 < kMaxLinesPerPar) {
       if (insetLine != lineCount_ && (float_[0].w > 0 || float_[1].w > 0)) {
         insetLine = lineCount_;
@@ -2309,11 +2324,16 @@ class LayoutEngine : public XmlHandler {
         } else if (lastBreakEnd > lineStart) {
           breakEnd = lastBreakEnd;
           if (lastBreakShy_) flags = kLineHyphen;
+          if (wordCount_ > 0) {
+            endless16 = endlessInk16 = words_[wordCount_ - 1].next16;
+            spaces = words_[wordCount_ - 1].spaces;
+          }
           width16 = breakInkWidth16;
         } else {
           breakEnd = charStart;  // force mid-word, no opportunity at all
           width16 = inkWidth16;
         }
+        if (flags != 0 || breakEnd != lastBreakEnd) wordsOk = false;  // a hyphen, or a word longer than the line
         recordLine(lineStart, breakEnd, flags, width16);
         inkWidth16 = 0;
         lineStart = breakEnd;
@@ -2330,10 +2350,26 @@ class LayoutEngine : public XmlHandler {
       lineWidth16 += adv16;
       prevCp = cp;
       if (cp != ' ' && cp != '\n') inkWidth16 = lineWidth16;
+      if (wordsOk) {
+        endless16 += adv16;
+        if (cp == ' ') ++spaces;
+        else if (cp != '\n') endlessInk16 = endless16;
+        if (isCjk(cp)) wordsOk = false;  // its gaps are between all characters
+      }
 
       const char brk = breaks_[i - 1];  // opportunity after this character
       if (brk == LINEBREAK_MUSTBREAK) {
         recordLine(lineStart, i, kLineLast, inkWidth16);
+        if (wordsOk) {
+          addWord(i, endlessInk16, endless16, spaces);
+          evenLines(lineMax, true);
+        }
+        wordsOk = even;
+        wordCount_ = 0;
+        wordsFrom_ = i;
+        wordsLine_ = lineCount_;
+        endless16 = endlessInk16 = 0;
+        spaces = 0;
         inkWidth16 = 0;
         lineStart = i;
         lineWidth = 0;
@@ -2345,6 +2381,34 @@ class LayoutEngine : public XmlHandler {
         lastBreakEnd = i;
         breakInkWidth16 = inkWidth16;
         lastBreakShy_ = cp == 0xAD;  // breaking here must render a hyphen
+        if (wordsOk && !lastBreakShy_) {
+          if (wordCount_ + 2 >= kMaxWords) {
+            // A long paragraph: the complete lines so far.
+            uint16_t done = 0;
+            while (done < wordCount_ && words_[done].end <= lineStart) ++done;
+            if (done > 0 && lineCount_ > wordsLine_) {
+              const uint16_t all = wordCount_;
+              wordCount_ = done;
+              evenLines(lineMax, false);
+              const Word last = words_[done - 1];
+              memmove(words_, words_ + done, (all - done) * sizeof(Word));
+              wordCount_ = static_cast<uint16_t>(all - done);
+              for (uint16_t k = 0; k < wordCount_; ++k) {
+                words_[k].ink16 -= last.next16;
+                words_[k].next16 -= last.next16;
+                words_[k].spaces = static_cast<uint16_t>(words_[k].spaces - last.spaces);
+              }
+              endless16 -= last.next16;
+              endlessInk16 -= last.next16;
+              spaces = static_cast<uint16_t>(spaces - last.spaces);
+              wordsFrom_ = lineStart;
+              wordsLine_ = lineCount_;
+            } else {
+              wordsOk = false;
+            }
+          }
+          if (wordsOk) addWord(i, endlessInk16, endless16, spaces);
+        }
         wordStart = i;
         while (wordStart < parLen_ && parText_[wordStart] == ' ') ++wordStart;
       }
@@ -2352,8 +2416,123 @@ class LayoutEngine : public XmlHandler {
     if (lineStart < parLen_ && lineCount_ < kMaxLinesPerPar) {
       // i < parLen_: the line limit was reached, the rest was not measured.
       recordLine(lineStart, parLen_, kLineLast, i >= parLen_ ? inkWidth16 : kMeasure);
+      if (wordsOk && i >= parLen_) {
+        addWord(parLen_, endlessInk16, endless16, spaces);
+        evenLines(lineMax, true);
+      }
     }
     if (lineCount_ > 0) lines_[lineCount_ - 1].flags |= kLineLast;
+  }
+
+  // --- XOReader: even lines ---------------------------------------------------
+  // The pass above fills one line after the other. In justified text that
+  // gives lines with wide gaps next to tight ones. With the places of the
+  // words known, this chooses all breaks of the paragraph together, for the
+  // smallest sum of costs; the cost of a line grows with its gaps. It never
+  // takes more lines.
+  struct Word {
+    uint32_t cost;     // of the best breaks up to this word
+    int32_t ink16;     // the end of the word, and the start of the next one
+    int32_t next16;
+    uint16_t end;      // in parText_
+    uint16_t spaces;   // up to the start of the next word
+    uint16_t from;     // the first word of its line, in the best breaks
+    uint8_t line;      // how many lines the best breaks have
+  };
+  static constexpr uint16_t kMaxWords = 200;
+  Word* words_ = nullptr;  // on the heap, 4 KB: the layout's own memory has no room
+  bool wordsTried_ = false;
+  uint16_t wordCount_ = 0;
+  uint32_t wordsFrom_ = 0;  // where the first of these words starts
+  uint32_t wordsLine_ = 0;  // and its line
+
+  bool evenWords() {
+    if (!wordsTried_) {
+      wordsTried_ = true;
+      words_ = static_cast<Word*>(malloc(kMaxWords * sizeof(Word)));
+    }
+    return words_ != nullptr;
+  }
+  bool dashAt(uint32_t at) const {  // an en or em dash
+    return at + 2 < parLen_ && static_cast<uint8_t>(parText_[at]) == 0xE2 && static_cast<uint8_t>(parText_[at + 1]) == 0x80 &&
+           (static_cast<uint8_t>(parText_[at + 2]) == 0x93 || static_cast<uint8_t>(parText_[at + 2]) == 0x94);
+  }
+  void addWord(uint32_t end, int32_t ink16, int32_t next16, uint16_t spaces) {
+    if (wordCount_ > 0 && words_[wordCount_ - 1].end == end) return;
+    if (wordCount_ >= kMaxWords) return;
+    words_[wordCount_++] = {0, ink16, next16, static_cast<uint16_t>(end), spaces, 0, 0};
+  }
+
+  // `last`: the last line ends the paragraph, so it may be short.
+  template <typename LineMax>
+  void evenLines(LineMax lineMax, bool last) {
+    const uint32_t before = lineCount_ - wordsLine_;
+    if (before < (last ? 3u : 2u) || wordCount_ < 3) return;  // two lines: the first one is full, nothing to choose
+    const Span& span = spanAt(wordsFrom_);
+    const int32_t space16 = advance16For(' ', 0, span);
+    if (space16 <= 0) return;
+    for (uint16_t w = 0; w < wordCount_; ++w) {
+      Word& word = words_[w];
+      word.cost = UINT32_MAX;
+      for (int32_t f = w; f >= 0; --f) {
+        // The line with the words f to w.
+        const int32_t start16 = f > 0 ? words_[f - 1].next16 : 0;
+        if (f > 0 && words_[f - 1].cost == UINT32_MAX) continue;
+        const uint8_t line = f > 0 ? words_[f - 1].line : 0;
+        const int32_t slack16 = lineMax(wordsLine_ + line) * 16 + 7 - (word.ink16 - start16);
+        if (slack16 < 0) {
+          if (word.ink16 - start16 > (lineMax(wordsLine_) + para_.dropCapW) * 16 * 2) break;
+          if (line > 0 || f == 0) break;
+          continue;
+        }
+        uint32_t cost = 0;
+        if (!last || w + 1 < wordCount_) {
+          const uint32_t gaps = f < w ? static_cast<uint32_t>(words_[w - 1].spaces - (f > 0 ? words_[f - 1].spaces : 0)) : 0;
+          // The added space for each gap, in 1/16 of a normal space.
+          uint32_t added = static_cast<uint32_t>(slack16) * 16u / (static_cast<uint32_t>(space16) * (gaps > 0 ? gaps : 1u));
+          if (gaps == 0) added *= 2;
+          if (added > 400) added = 400;
+          cost = (added * added * (16 + added) >> 8) + 4;
+          if (dashAt(word.end)) cost += 300;  // the next line would start with a dash
+        } else if (word.ink16 - start16 < space16 * 6) {
+          cost = 24;  // a very short last line
+        }
+        const uint32_t sum = cost + (f > 0 ? words_[f - 1].cost : 0);
+        if (sum < word.cost) {
+          word.cost = sum;
+          word.from = static_cast<uint16_t>(f);
+          word.line = static_cast<uint8_t>(line + 1);
+        }
+      }
+    }
+    const Word& end = words_[wordCount_ - 1];
+    if (end.cost == UINT32_MAX || end.line != before) return;
+    // The first word of each line, from the last line to the first.
+    const uint8_t endFlags = lines_[lineCount_ - 1].flags;
+    bool same = true;
+    uint16_t w = static_cast<uint16_t>(wordCount_ - 1);
+    for (uint32_t line = before; line-- > 0;) {
+      const uint16_t from = words_[w].from;
+      LineRec& rec = lines_[wordsLine_ + line];
+      const uint32_t start = from > 0 ? words_[from - 1].end : wordsFrom_;
+      if (line > 0 && rec.start != start) same = false;
+      words_[line].cost = w;  // the line's last word (line <= w always)
+      if (from == 0) break;
+      w = static_cast<uint16_t>(from - 1);
+    }
+    if (same) return;
+    lineCount_ = wordsLine_;
+    uint16_t from = 0;
+    for (uint32_t line = 0; line < before; ++line) {
+      const auto to = static_cast<uint16_t>(words_[line].cost);
+      const int32_t start16 = from > 0 ? words_[from - 1].next16 : 0;
+      const int32_t y = pageY_ + static_cast<int32_t>(lineCount_) * lineHeightFor(gridPx_);
+      lineLeft_ = floatOn(0, y) ? float_[0].w : 0;
+      lineRight_ = floatOn(1, y) ? float_[1].w : 0;
+      recordLine(from > 0 ? words_[from - 1].end : wordsFrom_, words_[to].end, line + 1 == before ? endFlags : 0,
+                 words_[to].ink16 - start16);
+      from = static_cast<uint16_t>(to + 1);
+    }
   }
 
   int16_t lineLeft_ = 0, lineRight_ = 0;  // floats beside the line that is measured

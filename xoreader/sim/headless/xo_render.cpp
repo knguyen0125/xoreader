@@ -134,6 +134,7 @@ int main(int argc, char** argv) {
     else if (arg == "--crosspoint") crosspoint = true;
     else if (arg == "--interrupt" && a + 1 < argc) interruptSeed = static_cast<unsigned>(atoi(argv[++a]));
     else if (arg == "--keep-glyphs" && a + 1 < argc) options.keptGlyphStore = static_cast<size_t>(atoi(argv[++a])) * 1024;
+    else if (arg == "--line-by-line") options.evenLines = false;
     else if (arg == "--cpfont" && a + 1 < argc) options.cpfontDir = argv[++a];
     else if (arg == "--align" && a + 1 < argc) options.align = argv[++a];
     else if (arg == "--indent" && a + 1 < argc) options.indent = argv[++a];

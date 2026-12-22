@@ -73,6 +73,7 @@ struct LayoutParams {
 
   // XOReader: reader settings that no stylesheet can express. The defaults
   // change nothing.
+  bool evenLines = true;         // XOReader: choose the line breaks of a justified paragraph together
   bool dropCaps = true;          // false: a ::first-letter drop cap is an ordinary letter
   bool smallCaps = true;         // false: small caps show as the letters of the book's text
   bool oldstyleFigures = true;   // false: figures as high as capitals, also where the CSS asks for old-style ones

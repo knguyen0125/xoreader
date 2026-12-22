@@ -66,6 +66,7 @@ void setTextOptions(const Options& o, LayoutParams* p) {
   p->embeddedStyles = o.bookStyle;
   p->focusReading = o.focusReading;
   p->dropCaps = o.dropCaps;
+  p->evenLines = o.evenLines;
   p->smallCaps = o.smallCaps;
   p->oldstyleFigures = o.oldstyleFigures;
   p->ligatures = o.ligatures;
