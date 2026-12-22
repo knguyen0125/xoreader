@@ -257,6 +257,12 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
       }
       if (any && i == valueLen) decl->lineHeightPct = clampPct(whole * 100 + frac * 100 / div, 0, 1000);
     }
+  } else if (propIs("white-space")) {
+    if (valueIs("normal")) decl->whiteSpace = 0;
+    else if (valueIs("pre")) decl->whiteSpace = 1;
+    else if (valueIs("nowrap")) decl->whiteSpace = 2;
+    else if (valueIs("pre-wrap") || valueIs("break-spaces")) decl->whiteSpace = 3;
+    else if (valueIs("pre-line")) decl->whiteSpace = 4;
   } else if (propIs("float")) {
     // XOReader: only float: left is used (drop caps).
     if (valueIs("left")) decl->floatLeft = 1;
@@ -737,6 +743,7 @@ void CssDecl::applyOver(const CssDecl& over) {
     sizeRootRelative = over.sizeRootRelative;
   }
   if (over.weightBold >= 0) weightBold = over.weightBold;
+  if (over.whiteSpace >= 0) whiteSpace = over.whiteSpace;
   if (over.styleItalic >= 0) styleItalic = over.styleItalic;
   if (over.align != TextAlign::Inherit) align = over.align;
   if (over.textIndentSet) {
@@ -1152,6 +1159,7 @@ const char* builtInStylesheet() {
          "sup{font-size:.75em;vertical-align:super}"
          "u,ins{text-decoration:underline}"
          "hr{margin-top:.5em;margin-bottom:.5em}"
+         "pre{white-space:pre;text-indent:0;margin-top:.8em;margin-bottom:.8em}"
          "head,script,style,title{display:none}";
 }
 

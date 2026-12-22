@@ -543,7 +543,8 @@ bool isBlockElement(const char* local) {
                                   "section", "article", "figure",     "aside", "figcaption",
                                   "ul",      "ol",      "table",      "tr",    "td",
                                   "th",      "dt",      "dd",         "hgroup", "header",
-                                  "footer",  "main",    "nav",        "address"};
+                                  "footer",  "main",    "nav",        "address", "pre",
+                                  "dl",      "center",  "form",       "fieldset"};
   for (const char* b : kBlocks) {
     if (strcmp(local, b) == 0) return true;
   }
@@ -897,6 +898,7 @@ class LayoutEngine : public XmlHandler {
     root.displayNone = false;
     root.insetPx = 0;
     root.letterSpacingPct = 0;
+    root.whiteSpace = 0;
     root.lineHeightPct = 0;
     root.rightInsetPx = 0;
     root.transform = 0;
@@ -1210,6 +1212,7 @@ class LayoutEngine : public XmlHandler {
           continue;
         }
       }
+      if ((c == ' ' || c == '\t' || c == '\n') && appendPreserved(c)) continue;
       if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
         // Collapse runs; drop leading white space and white space after a <br>.
         if (!pendingSpace_) spacePlace_ = place_;
@@ -1242,6 +1245,7 @@ class LayoutEngine : public XmlHandler {
     uint16_t marginBeforeRootPct;
     uint8_t link;  // 0 = none, else 1-based index into parLinks_
     uint8_t letterSpacingPct = 0;  // XOReader: % of em after each character
+    bool noWrap = false;           // XOReader: white-space: nowrap
   };
 
   struct LineRec {
@@ -1267,6 +1271,7 @@ class LayoutEngine : public XmlHandler {
     uint8_t listStyle;  // XOReader: list-style-type (CssDecl::listStyle values)
     uint8_t letterSpacingPct;  // XOReader: letter-spacing in % of em (inherited)
     uint16_t lineHeightPct;    // XOReader: CSS line-height in % of the font size; 0 = normal (inherited)
+    uint8_t whiteSpace;        // XOReader: CssDecl::whiteSpace (inherited)
   };
 
   struct ParaStyle {
@@ -1281,6 +1286,7 @@ class LayoutEngine : public XmlHandler {
     uint16_t spaceAfterPct;
     uint16_t lineHeightPct = 0;  // XOReader: CSS line-height of the paragraph; 0 = normal
     uint8_t gapPct = 0;          // XOReader: LayoutParams::paragraphGapPct, or 0
+    bool preserved = false;      // XOReader: white-space: pre or pre-wrap: no justification, no hyphens
     // XOReader: drop cap (::first-letter with float: left).
     uint16_t dropCapPct = 0;   // its font size in % of the paragraph size; 0 = none
     uint32_t dropCapCp = 0;    // the letter, taken out of the paragraph text
@@ -1316,6 +1322,7 @@ class LayoutEngine : public XmlHandler {
     if (decl.align != TextAlign::Inherit) next.align = decl.align;
     if (decl.textIndentSet) next.textIndentPct = decl.textIndentPct;
     if (decl.letterSpacingPct >= 0) next.letterSpacingPct = static_cast<uint8_t>(decl.letterSpacingPct);
+    if (decl.whiteSpace >= 0) next.whiteSpace = static_cast<uint8_t>(decl.whiteSpace);
     if (decl.lineHeightPct >= 0) next.lineHeightPct = static_cast<uint16_t>(decl.lineHeightPct);
     if (decl.displayNone == 1) next.displayNone = true;
     if (decl.smallCaps > 0) next.flags |= kStyleSmallCaps;
@@ -1411,14 +1418,16 @@ class LayoutEngine : public XmlHandler {
     const uint16_t marginBeforeRootPct = currentPendingMarginRootPct();
     Span& last = spans_[spanCount_ - 1];
     const uint8_t spacing = stack_[stackTop_].letterSpacingPct;
+    const bool noWrap = stack_[stackTop_].whiteSpace == kNoWrap;
     if (last.flags == flags && last.sizePct == sizePct && last.link == currentLink_ &&
-        last.letterSpacingPct == spacing && marginBeforeRootPct == 0) {
+        last.letterSpacingPct == spacing && last.noWrap == noWrap && marginBeforeRootPct == 0) {
       return;
     }
     if (last.start == parLen_) {
       last.flags = flags;
       last.sizePct = sizePct;
       last.letterSpacingPct = spacing;
+      last.noWrap = noWrap;
       last.link = currentLink_;
       last.marginBeforeRootPct = static_cast<uint16_t>(
           last.marginBeforeRootPct + marginBeforeRootPct > 65535u
@@ -1427,7 +1436,7 @@ class LayoutEngine : public XmlHandler {
       pendingMarginRootPct_ = 0;
     } else if (spanCount_ < kMaxSpans) {
       spans_[spanCount_++] = {static_cast<uint16_t>(parLen_), flags, sizePct,
-                              marginBeforeRootPct, currentLink_, spacing};
+                              marginBeforeRootPct, currentLink_, spacing, noWrap};
       pendingMarginRootPct_ = 0;
     }
   }
@@ -1493,21 +1502,69 @@ class LayoutEngine : public XmlHandler {
     // Cut before a lead byte when its sequence might not fit, never mid-codepoint.
     const bool lead = (static_cast<uint8_t>(c) & 0xC0) != 0x80;
     if (parLen_ + 1 >= kParTextCap || (lead && parLen_ + 4 >= kParTextCap)) {
-      // Pathological paragraph: flush what we have and continue seamlessly.
-      const ParaStyle style = para_;
-      flushParagraph();
-      para_ = style;
-      para_.spaceBeforePct = 0;
-      continued_ = true;  // continuation lines get no first-line indent
+      flushAndContinue();  // pathological paragraph
     }
     if (spanCount_ == 0) {
       spans_[spanCount_++] = {0, currentFlags(), currentSizePct(),
-                              currentPendingMarginRootPct(), currentLink_, stack_[stackTop_].letterSpacingPct};
+                              currentPendingMarginRootPct(), currentLink_, stack_[stackTop_].letterSpacingPct,
+                              stack_[stackTop_].whiteSpace == kNoWrap};
       pendingMarginRootPct_ = 0;
     }
     if (lead) notePlace();
     parText_[parLen_++] = c;
   }
+
+  // Places the text so far and goes on in the same paragraph.
+  void flushAndContinue() {
+    const ParaStyle style = para_;
+    para_.spaceAfterPct = 0;  // XOReader: the margin belongs after the last part
+    para_.gapPct = 0;
+    flushParagraph();
+    para_ = style;
+    para_.spaceBeforePct = 0;
+    continued_ = true;  // continuation lines get no first-line indent
+  }
+
+  // XOReader: white-space: pre, pre-wrap and pre-line keep line ends, the
+  // first two also each space. Lines of `pre` wrap too: a page cannot scroll.
+  static constexpr uint8_t kPre = 1, kNoWrap = 2, kPreWrap = 3, kPreLine = 4;
+  static constexpr uint32_t kTabStop = 4;  // CSS has 8: too wide for a small page
+  static bool keepsSpaces(uint8_t whiteSpace) { return whiteSpace == kPre || whiteSpace == kPreWrap; }
+  bool appendPreserved(char c) {
+    const uint8_t mode = stack_[stackTop_].whiteSpace;
+    if (!keepsSpaces(mode) && !(mode == kPreLine && c == '\n')) return false;
+    if (parLen_ == 0) {
+      preservedLen_ = preservedLines_ = 0;
+      if (c == '\n') return true;  // the line end after the start tag, as in HTML
+    }
+    if (mode == kPreLine) pendingSpace_ = false;
+    else appendPendingSpace();
+    if (c == '\n') {
+      // Long code: in parts, each of whole lines.
+      if (++preservedLines_ >= kMaxLinesPerPar / 4 || parLen_ > kParTextCap / 2) {
+        flushAndContinue();
+        return true;
+      }
+      appendRaw('\n');
+      ++preservedLen_;
+      return true;
+    }
+    uint32_t count = 1;
+    if (c == '\t') {
+      uint32_t column = 0;
+      for (uint32_t k = parLen_; k > 0 && parText_[k - 1] != '\n'; --k) column += (static_cast<uint8_t>(parText_[k - 1]) & 0xC0) != 0x80;
+      count = kTabStop - column % kTabStop;
+    }
+    for (uint32_t k = 0; k < count; ++k) {
+      if (k == 1) keepPlaces_ = true;  // more spaces than the source has
+      appendRaw(' ');
+      ++preservedLen_;
+    }
+    keepPlaces_ = false;
+    return true;
+  }
+  uint32_t preservedLen_ = 0;    // preserved white space in parText_
+  uint32_t preservedLines_ = 0;  // line ends in it
 
   void resetParagraphLinks() {
     parLinkCount_ = 0;
@@ -1538,6 +1595,7 @@ class LayoutEngine : public XmlHandler {
       }
     }
     para_.lineHeightPct = state.lineHeightPct;
+    latchWhiteSpace(state);
     // XOReader: a ::first-letter rule with float: left and a larger size
     // makes a drop cap.
     para_.dropCapPct = 0;
@@ -1560,6 +1618,12 @@ class LayoutEngine : public XmlHandler {
     pendingSpace_ = false;
   }
 
+  void latchWhiteSpace(const ElemState& state) {
+    preservedLen_ = preservedLines_ = 0;
+    para_.preserved = keepsSpaces(state.whiteSpace);
+    if (para_.preserved && para_.align == TextAlign::Justify) para_.align = TextAlign::Left;
+  }
+
   void latchParagraphFromStack() {
     const ElemState& state = stack_[stackTop_];
     para_.sizePct = state.sizePct;
@@ -1571,6 +1635,7 @@ class LayoutEngine : public XmlHandler {
     para_.textIndentPct = 0;
     para_.gapPct = 0;
     para_.lineHeightPct = state.lineHeightPct;
+    latchWhiteSpace(state);
     para_.dropCapPct = 0;
     para_.dropCapCp = 0;
     para_.spaceBeforePct = 0;
@@ -1864,6 +1929,7 @@ class LayoutEngine : public XmlHandler {
   // (plus a hyphen) fits in `budget` measured from `lineStart`. Returns the
   // byte split position, or 0 if hyphenation does not help.
   uint32_t tryHyphenBreak(uint32_t lineStart, uint32_t wordStart, int32_t budget) {
+    if (para_.preserved) return 0;  // XOReader: code
     if (params_.hyphenator == nullptr || !params_.hyphenator->ready()) return 0;
     uint32_t wordEnd = wordStart;
     uint32_t wordChars = 0;
@@ -1928,6 +1994,16 @@ class LayoutEngine : public XmlHandler {
 
     const int32_t baseMaxWidth =
         params_.pageWidth - params_.marginLeft - params_.marginRight - para_.indentPx - para_.rightIndentPx;
+    // XOReader: white-space: nowrap: no break inside the span, unless it is
+    // longer than a line.
+    for (uint16_t s = 0; s < spanCount_; ++s) {
+      if (!spans_[s].noWrap) continue;
+      const uint32_t from = spans_[s].start, to = s + 1 < spanCount_ ? spans_[s + 1].start : parLen_;
+      if (to < from + 2 || measureRange(from, to) > baseMaxWidth) continue;
+      for (uint32_t k = from; k + 1 < to; ++k) {
+        if (breaks_[k] == LINEBREAK_ALLOWBREAK && !(parText_[k] == ' ' && k == from)) breaks_[k] = LINEBREAK_NOBREAK;
+      }
+    }
     const uint16_t sizePx = paragraphSizePx();
     const int32_t textIndentPx =
         para_.hangPx > 0 ? -para_.hangPx : static_cast<int32_t>(sizePx) * para_.textIndentPct / 100;
@@ -2065,6 +2141,14 @@ class LayoutEngine : public XmlHandler {
       continued_ = false;
       return;
     }
+    if (preservedLen_ == parLen_) {
+      // Only preserved white space, as between the blocks in a pre-wrap
+      // container: no empty lines from it.
+      parLen_ = preservedLen_ = 0;
+      spanCount_ = 0;
+      pendingSpace_ = false;
+      return;
+    }
     const uint16_t sizePx = paragraphSizePx();
     // One line height for the whole paragraph, from the paragraph font size.
     // Inline spans render at their own size on this shared grid — larger
@@ -2157,6 +2241,7 @@ class LayoutEngine : public XmlHandler {
       if (after > carryBeforePx_) carryBeforePx_ = after;
     }
     parLen_ = 0;
+    preservedLen_ = 0;
     markerEnd_ = 0;
     spanCount_ = 0;
     pendingMarginRootPct_ = 0;
@@ -2275,8 +2360,11 @@ class LayoutEngine : public XmlHandler {
                             isCjk(cp) &&
                             (hangulStretch || !(isHangul(linePrev) && isHangul(cp)));
         const bool mixGap = linePrev != 0 && crossesScripts(linePrev, cp);
+        // After a tab (more spaces than the source has), a run counts its
+        // places again.
+        const bool afterTab = para_.preserved && linePrev == ' ' && placeStepAt(charStart);
         if (span != segSpan || level != segLevel || extra != segExtra || cjkGap || mixGap ||
-            compGap) {
+            compGap || afterTab) {
           close(charStart, cjkGap, false, mixGap, compGap);
           segStart = charStart;
           segSpan = span;

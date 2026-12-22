@@ -104,11 +104,16 @@ render() {
 }
 
 echo "== renders"
-crossbooks=""
+CSS21="$OUT/css21.epub"
+python3 -I tests/css21/make.py "$CSS21"
+crossbooks="$CSS21
+"
 [ -f "$FEATURE" ] || { echo "no feature book at $FEATURE (run tests/se-features/build.sh)" >&2; exit 1; }
 mkdir -p "$OUT/counts"
 renders=""
-names="feature feature-aa feature-plain feature-spaced feature-nocss"
+names="css21 feature feature-aa feature-plain feature-spaced feature-nocss"
+render css21 "$CSS21" &
+renders="$renders $!"
 render feature "$FEATURE" &
 renders="$renders $!"
 render feature-aa "$FEATURE" --aa &

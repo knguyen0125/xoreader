@@ -81,6 +81,7 @@ struct CssDecl {
   int8_t textIndentWidth = -1;    // XOReader: 1 = textIndentPct is % of the text width (CSS %), 0 = % of em
   int16_t marginLeftNegPct = -1;  // XOReader: -1 unset; a negative margin-left, its size in % of em
   int16_t lineHeightPct = -1;     // XOReader: -1 unset, 0 normal, else % of the font size (inherited)
+  int8_t whiteSpace = -1;         // XOReader: -1 unset, 0 normal, 1 pre, 2 nowrap, 3 pre-wrap, 4 pre-line (inherited)
   int8_t floatLeft = -1;          // XOReader: -1 unset, 1 float: left, 0 none or right
   // Stylesheets store declarations packed by byte position (packCssDecl),
   // the built-in sheet too: after a change to this struct, run
