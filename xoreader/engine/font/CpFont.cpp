@@ -206,6 +206,7 @@ struct CpFamily::SizeFile {
   int pt = 0;
   int px = 0;  // pt at 150 DPI
   uint16_t flags = 0;
+  mutable int16_t capHeight[4] = {};  // of a style, when it was asked for
   Style styles[4];
   mutable bool open = true;      // the file handle is open (addFile opened it)
   mutable uint32_t lastRead = 0;
@@ -1128,6 +1129,19 @@ class CpFamily::Fine : public freeink::book::FineMetrics {
     const SizeFile* f = family_->pick(sizePx);
     return f != nullptr ? family_->kern(*f, styleFlags & 3, left, right) : 0;  // 4.4 fixed point = 1/16 px
   }
+  int16_t capHeight(uint16_t sizePx, uint8_t styleFlags) override {
+    const SizeFile* f = family_->pick(sizePx);
+    return f != nullptr ? family_->capHeight(*f, styleFlags & 3) : 0;
+  }
+  uint16_t dropCapSize(int32_t capPx, uint16_t textPx, uint8_t styleFlags) override {
+    const SizeFile* text = family_->pick(textPx);
+    const SizeFile* best = nullptr;
+    for (const auto& f : family_->files_) {  // from small to large
+      if (text != nullptr && f->px <= text->px) continue;
+      if (family_->capHeight(*f, styleFlags & 3) <= capPx + capPx / 32) best = f.get();
+    }
+    return best != nullptr ? static_cast<uint16_t>(best->px) : 0;
+  }
   bool startsLigature(uint32_t codepoint) override {
     for (uint8_t s = 0; s < 4; ++s) {
       const SharedTables* t = family_->faceTables(s);
@@ -1240,6 +1254,17 @@ bool CpFamily::loadDir(const std::string& dir, std::string* error) {
 }
 #endif
 
+int16_t CpFamily::capHeight(const SizeFile& f, uint8_t style) {
+  int16_t& kept = f.capHeight[style];
+  if (kept == 0) {
+    const uint8_t* record = glyphRecord(f, style, 'H');
+    kept = record != nullptr ? rds16(record + 6) : 0;
+  }
+  return kept;
+}
+
+// The nearest file, but at most 10 % too large: a letter that is a little too
+// small is less visible than one that is too large. None: the smallest file.
 const CpFamily::SizeFile* CpFamily::pick(uint16_t sizePx) const {
   // Asked for every character, with two sizes in turn (the text's and 28).
   for (const Picked& p : picked_) {
@@ -1247,11 +1272,17 @@ const CpFamily::SizeFile* CpFamily::pick(uint16_t sizePx) const {
   }
   const SizeFile* best = nullptr;
   for (const auto& f : files_) {
-    if (best == nullptr || std::abs(f->px - sizePx) < std::abs(best->px - sizePx)) best = f.get();
+    if (best != nullptr && f->px * 10 > sizePx * 11) continue;  // files_ is sorted: the first one is the smallest
+    if (best == nullptr || std::abs(f->px - sizePx) <= std::abs(best->px - sizePx)) best = f.get();
   }
   picked_[nextPicked_] = {sizePx, best};
   nextPicked_ = static_cast<uint8_t>((nextPicked_ + 1) % 4);
   return best;
+}
+
+int CpFamily::pickedPx(uint16_t sizePx) const {
+  const SizeFile* f = pick(sizePx);
+  return f != nullptr ? f->px : 0;
 }
 
 bool CpFamily::hasSizePx(uint16_t sizePx) const {

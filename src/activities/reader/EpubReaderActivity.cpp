@@ -3958,8 +3958,7 @@ XoReaderBook::Layout EpubReaderActivity::layoutXo(const int marginTop, const int
   layout.letterSpacingQ = static_cast<int8_t>(SETTINGS.getCharacterSpacing() * 4);
   layout.bookStyle = SETTINGS.embeddedStyle != 0;
   layout.focusReading = SETTINGS.focusReadingEnabled != 0;
-  // The largest letters of the firmware's font (18 pt) are too small for drop caps.
-  layout.dropCaps = SETTINGS.dropCaps != 0 && !layout.fontDir.empty();
+  layout.dropCaps = SETTINGS.dropCaps != 0;
   layout.smallCaps = SETTINGS.smallCaps != 0;
   layout.oldstyleFigures = SETTINGS.oldstyleFigures != 0;
   layout.ligatures = SETTINGS.ligatures != 0;

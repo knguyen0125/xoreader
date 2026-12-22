@@ -74,6 +74,12 @@ checker=$!
 echo "== built-in stylesheet"
 scripts/gen-builtin-sheet.sh --check
 
+echo "== font sizes"
+c++ -std=c++17 -O1 -Iengine/font -Iengine/FreeInkBook/include -I../freeink-sdk/libs/font/FreeInkFont/include \
+  tests/fonts-engine/sizes.cpp build/xo/obj/CpFont.o -o build/xo/bin/font-sizes
+build/xo/bin/font-sizes | sed 's/^/   /'
+build/xo/bin/font-sizes >/dev/null || fail=1
+
 echo "== CSS probe"
 rm -rf "$OUT"
 mkdir -p "$OUT/renders"

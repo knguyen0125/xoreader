@@ -2079,7 +2079,8 @@ class LayoutEngine : public XmlHandler {
 
     // XOReader: a drop cap takes the paragraph's first letter out of the
     // text (the spans after it move back with it).
-    if (para_.dropCapPct != 0 && para_.dropCapCp == 0 && !continued_ && parLen_ > 0 && spanCount_ > 0) {
+    if (para_.dropCapPct != 0 && para_.dropCapCp == 0 && !continued_ && parLen_ > 0 && spanCount_ > 0 &&
+        dropCapMetrics(sizePx, lineHeight)) {
       uint32_t at = 0;
       const uint32_t cp = decodeUtf8(parText_, parLen_, at);
       if (cp != '\n' && at < parLen_) {
@@ -2100,17 +2101,10 @@ class LayoutEngine : public XmlHandler {
         }
       }
     }
-    // XOReader: drop cap metrics: the letter at its CSS size (the font file
-    // closest to it), its width plus a quarter em is the indent of the lines
-    // beside it, and as many lines as its height covers (at least 2).
+    // The letter's width plus a quarter em is the indent of the lines beside it.
     if (para_.dropCapCp != 0) {
-      const uint32_t capPx = static_cast<uint32_t>(sizePx) * para_.dropCapPct / 100;
-      para_.dropCapPx = static_cast<uint16_t>(capPx > 255 ? 255 : capPx);
       para_.dropCapW = static_cast<int16_t>(params_.font->advance(para_.dropCapCp, para_.dropCapPx, para_.baseFlags) +
                                             sizePx / 4);
-      const int32_t asc = params_.font->ascent(para_.dropCapPx);
-      int32_t lines = (asc + lineHeight / 2) / lineHeight;
-      para_.dropCapLines = static_cast<uint8_t>(lines < 2 ? 2 : (lines > 6 ? 6 : lines));
     }
     measureParagraphLines();
     dropCapBottomY_ = -1;
@@ -3194,6 +3188,28 @@ class LayoutEngine : public XmlHandler {
     hist[0] = cssPath_[d];
     cssSibCount_[d] = n;
     if (cssChildCount_[d] < 255) ++cssChildCount_[d];
+  }
+
+  // XOReader: the size of a drop cap. The book only says that there is one: its
+  // size cannot fit every font and line height. The letter fills two lines:
+  // its top is level with the capitals of the first line and its foot is on
+  // the second. A font without letters that large gives its largest ones; when
+  // they do not reach the second line, the letter stands on the first line.
+  // False: the font has nothing larger than the text.
+  bool dropCapMetrics(uint16_t sizePx, int16_t lineHeight) {
+    const int32_t textCap = params_.fine != nullptr ? params_.fine->capHeight(sizePx, para_.baseFlags) : 0;
+    if (textCap <= 0) {  // a font without this knowledge: the size of the book
+      const uint32_t capPx = static_cast<uint32_t>(sizePx) * para_.dropCapPct / 100;
+      para_.dropCapPx = static_cast<uint16_t>(capPx > 255 ? 255 : capPx);
+      const int32_t lines = (params_.font->ascent(para_.dropCapPx) + lineHeight / 2) / lineHeight;
+      para_.dropCapLines = static_cast<uint8_t>(lines < 2 ? 2 : (lines > 6 ? 6 : lines));
+      return true;
+    }
+    para_.dropCapPx = params_.fine->dropCapSize(textCap + lineHeight, sizePx, para_.baseFlags);
+    if (para_.dropCapPx == 0) return false;
+    const int32_t over = params_.fine->capHeight(para_.dropCapPx, para_.baseFlags) - textCap;
+    para_.dropCapLines = over * 2 >= lineHeight ? 2 : 1;
+    return true;
   }
 
   // XOReader: the drop cap's run, beside the first lines: its baseline on

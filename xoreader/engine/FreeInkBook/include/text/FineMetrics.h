@@ -23,6 +23,20 @@ class FineMetrics {
     (void)codepoint;
     return true;
   }
+  // The height of the capitals in px; 0: not known.
+  virtual int16_t capHeight(uint16_t sizePx, uint8_t styleFlags) {
+    (void)sizePx;
+    (void)styleFlags;
+    return 0;
+  }
+  // The size of a drop cap: the font's size, larger than the text's, with
+  // capitals of about `capPx` and not visibly higher. 0: there is none.
+  virtual uint16_t dropCapSize(int32_t capPx, uint16_t textPx, uint8_t styleFlags) {
+    (void)capPx;
+    (void)textPx;
+    (void)styleFlags;
+    return 0;
+  }
 };
 
 }  // namespace book
