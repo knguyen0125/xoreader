@@ -33,7 +33,9 @@ int main() {
            c.tag, c.id, c.classes[0], c.classes[1], c.classes[2], c.attrName, c.attrValue,
            static_cast<unsigned>(c.attrOp), c.firstChild, static_cast<unsigned>(c.combinator));
   }
-  printf("};\n");
+  printf("};\nconstexpr uint16_t kBuiltInRefs[] = {");
+  for (uint16_t i = 0; i < s.refCount; ++i) printf("%s%u,", i % 24 == 0 ? "\n  " : " ", s.refs[i]);
+  printf("\n};\n");
   // Packed declarations: they hold byte positions in CssDecl.
   printf("static_assert(sizeof(CssDecl) == %u, \"run scripts/gen-builtin-sheet.sh\");\n",
          static_cast<unsigned>(sizeof(CssDecl)));

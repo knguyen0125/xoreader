@@ -12,10 +12,6 @@ constexpr CssCompound kBuiltInCompounds[] = {
   {0x5f433734u, 0x00000000u, {0x00000000u, 0x00000000u, 0x00000000u}, 0x00000000u, 0x00000000u, static_cast<CssAttrOp>(0), 0, static_cast<CssCombinator>(0), 0},
   {0x633432f6u, 0x00000000u, {0x00000000u, 0x00000000u, 0x00000000u}, 0x00000000u, 0x00000000u, static_cast<CssAttrOp>(0), 0, static_cast<CssCombinator>(0), 0},
   {0x5f433734u, 0x00000000u, {0x00000000u, 0x00000000u, 0x00000000u}, 0x00000000u, 0x00000000u, static_cast<CssAttrOp>(0), 0, static_cast<CssCombinator>(1), 0},
-  {0x5f433734u, 0x00000000u, {0x00000000u, 0x00000000u, 0x00000000u}, 0x00000000u, 0x00000000u, static_cast<CssAttrOp>(0), 0, static_cast<CssCombinator>(0), 0},
-  {0x5f433734u, 0x00000000u, {0x00000000u, 0x00000000u, 0x00000000u}, 0x00000000u, 0x00000000u, static_cast<CssAttrOp>(0), 0, static_cast<CssCombinator>(1), 0},
-  {0x5f433734u, 0x00000000u, {0x00000000u, 0x00000000u, 0x00000000u}, 0x00000000u, 0x00000000u, static_cast<CssAttrOp>(0), 0, static_cast<CssCombinator>(1), 0},
-  {0x5f433734u, 0x00000000u, {0x00000000u, 0x00000000u, 0x00000000u}, 0x00000000u, 0x00000000u, static_cast<CssAttrOp>(0), 0, static_cast<CssCombinator>(0), 0},
   {0xf50c43efu, 0x00000000u, {0x00000000u, 0x00000000u, 0x00000000u}, 0x00000000u, 0x00000000u, static_cast<CssAttrOp>(0), 0, static_cast<CssCombinator>(0), 0},
   {0xe562ab48u, 0x00000000u, {0x00000000u, 0x00000000u, 0x00000000u}, 0x00000000u, 0x00000000u, static_cast<CssAttrOp>(0), 0, static_cast<CssCombinator>(0), 0},
   {0xe70c2de5u, 0x00000000u, {0x00000000u, 0x00000000u, 0x00000000u}, 0x00000000u, 0x00000000u, static_cast<CssAttrOp>(0), 0, static_cast<CssCombinator>(0), 0},
@@ -37,20 +33,18 @@ constexpr CssCompound kBuiltInCompounds[] = {
   {0xf40c425cu, 0x00000000u, {0x00000000u, 0x00000000u, 0x00000000u}, 0x00000000u, 0x00000000u, static_cast<CssAttrOp>(0), 4, static_cast<CssCombinator>(0), 0},
   {0xf40c425cu, 0x00000000u, {0x00000000u, 0x00000000u, 0x00000000u}, 0x00000000u, 0x00000000u, static_cast<CssAttrOp>(0), 8, static_cast<CssCombinator>(0), 0},
   {0x4f3acf3fu, 0x00000000u, {0x00000000u, 0x00000000u, 0x00000000u}, 0x00000000u, 0x00000000u, static_cast<CssAttrOp>(0), 0, static_cast<CssCombinator>(0), 0},
-  {0x903b3592u, 0x00000000u, {0x00000000u, 0x00000000u, 0x00000000u}, 0x00000000u, 0x00000000u, static_cast<CssAttrOp>(0), 0, static_cast<CssCombinator>(0), 0},
-  {0x8f3b33ffu, 0x00000000u, {0x00000000u, 0x00000000u, 0x00000000u}, 0x00000000u, 0x00000000u, static_cast<CssAttrOp>(0), 0, static_cast<CssCombinator>(0), 0},
-  {0x8e3b326cu, 0x00000000u, {0x00000000u, 0x00000000u, 0x00000000u}, 0x00000000u, 0x00000000u, static_cast<CssAttrOp>(0), 0, static_cast<CssCombinator>(0), 0},
-  {0x8d3b30d9u, 0x00000000u, {0x00000000u, 0x00000000u, 0x00000000u}, 0x00000000u, 0x00000000u, static_cast<CssAttrOp>(0), 0, static_cast<CssCombinator>(0), 0},
-  {0x8c3b2f46u, 0x00000000u, {0x00000000u, 0x00000000u, 0x00000000u}, 0x00000000u, 0x00000000u, static_cast<CssAttrOp>(0), 0, static_cast<CssCombinator>(0), 0},
-  {0x8b3b2db3u, 0x00000000u, {0x00000000u, 0x00000000u, 0x00000000u}, 0x00000000u, 0x00000000u, static_cast<CssAttrOp>(0), 0, static_cast<CssCombinator>(0), 0},
   {0x41454691u, 0x00000000u, {0x00000000u, 0x00000000u, 0x00000000u}, 0x00000000u, 0x00000000u, static_cast<CssAttrOp>(0), 0, static_cast<CssCombinator>(0), 0},
   {0x3d454045u, 0x00000000u, {0x00000000u, 0x00000000u, 0x00000000u}, 0x00000000u, 0x00000000u, static_cast<CssAttrOp>(0), 0, static_cast<CssCombinator>(0), 0},
-  {0x41454691u, 0x00000000u, {0x00000000u, 0x00000000u, 0x00000000u}, 0x00000000u, 0x00000000u, static_cast<CssAttrOp>(0), 0, static_cast<CssCombinator>(0), 0},
   {0x4a7ab7e6u, 0x00000000u, {0x00000000u, 0x00000000u, 0x00000000u}, 0x00000000u, 0x00000000u, static_cast<CssAttrOp>(0), 0, static_cast<CssCombinator>(0), 0},
   {0x32694bc3u, 0x00000000u, {0x00000000u, 0x00000000u, 0x00000000u}, 0x00000000u, 0x00000000u, static_cast<CssAttrOp>(0), 0, static_cast<CssCombinator>(0), 0},
   {0x203e6faau, 0x00000000u, {0x00000000u, 0x00000000u, 0x00000000u}, 0x00000000u, 0x00000000u, static_cast<CssAttrOp>(0), 0, static_cast<CssCombinator>(0), 0},
   {0xac307ed6u, 0x00000000u, {0x00000000u, 0x00000000u, 0x00000000u}, 0x00000000u, 0x00000000u, static_cast<CssAttrOp>(0), 0, static_cast<CssCombinator>(0), 0},
   {0x9865b509u, 0x00000000u, {0x00000000u, 0x00000000u, 0x00000000u}, 0x00000000u, 0x00000000u, static_cast<CssAttrOp>(0), 0, static_cast<CssCombinator>(0), 0},
+};
+constexpr uint16_t kBuiltInRefs[] = {
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 8, 10, 10, 8, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+  20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 0, 1, 2, 3, 4, 5, 32, 33, 32, 34, 35, 36,
+  37, 38,
 };
 static_assert(sizeof(CssDecl) == 92, "run scripts/gen-builtin-sheet.sh");
 constexpr uint8_t kBuiltInDecls[] = {

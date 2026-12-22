@@ -142,7 +142,7 @@ struct CssCompound {
 };
 
 struct CssRule {
-  uint16_t firstCompound;  // index into CssStylesheet::compounds
+  uint16_t firstCompound;  // index into CssStylesheet::refs
   uint8_t compoundCount;
   uint8_t hasImportant;
   uint32_t specificity;    // ids << 16 | classes/attrs/pseudo << 8 | tags
@@ -170,8 +170,13 @@ void unpackCssDecl(const uint8_t* packed, CssDecl* out);
 struct CssStylesheet {
   const CssRule* rules = nullptr;
   uint16_t ruleCount = 0;
+  // XOReader: each different compound once (32 B); the selectors are lists of
+  // refs (2 B) to them. Large sheets use the same few compounds again and
+  // again: 1,766 of them, 418 different ones, in the books of one publisher.
   const CssCompound* compounds = nullptr;
   uint16_t compoundCount = 0;
+  const uint16_t* refs = nullptr;
+  uint16_t refCount = 0;
   // XOReader: the packed declarations of all rules.
   const uint8_t* decls = nullptr;
   uint32_t declBytes = 0;
@@ -230,12 +235,16 @@ class CssStylesheetBuilder {
  public:
   // maxRules and maxCompounds size the arrays taken from `arena`.
   bool begin(Arena& arena, CssOrigin origin = CssOrigin::Book, uint16_t maxRules = 512,
-             uint16_t maxCompounds = 1024, uint32_t maxDeclBytes = 0);  // 0: 24 bytes per rule
+             uint16_t maxCompounds = 1024, uint32_t maxDeclBytes = 0,  // 0: 24 bytes per rule
+             uint16_t maxRefs = 0);                                    // 0: as many as compounds
   // XOReader: counts the rules and compound selectors that the sheets give,
   // without storing them; finish() then returns an empty sheet. A second
-  // builder can then allocate exactly ruleCount(), compoundCount() and
-  // declBytes().
-  void beginCount(CssOrigin origin = CssOrigin::Book);
+  // builder can then allocate exactly ruleCount(), refCount() and
+  // declBytes(). compoundCount() is the number of different compounds when
+  // there is memory for `seen` (one bit for each hash, so it can be a few
+  // percent too low), else it is refCount().
+  void beginCount(CssOrigin origin = CssOrigin::Book, uint8_t* seen = nullptr, uint32_t seenBytes = 0);
+  uint16_t refCount() const { return refCount_; }
   uint16_t ruleCount() const { return ruleCount_; }
   uint16_t compoundCount() const { return compoundCount_; }
   uint32_t declBytes() const { return declBytes_; }
@@ -259,6 +268,11 @@ class CssStylesheetBuilder {
   uint32_t maxDeclBytes_ = 0;
   CssCompound* compounds_ = nullptr;
   uint16_t compoundCount_ = 0;
+  uint16_t* refs_ = nullptr;
+  uint16_t refCount_ = 0;
+  uint16_t maxRefs_ = 0;
+  uint8_t* seen_ = nullptr;
+  uint32_t seenBits_ = 0;
   uint16_t skippedSheets_ = 0;
   uint16_t skippedSelectors_ = 0;
   uint32_t contentHash_ = 2166136261u;

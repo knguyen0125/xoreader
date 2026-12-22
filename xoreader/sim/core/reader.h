@@ -511,7 +511,7 @@ class Reader {
   void releaseSheet();          // until the next loadBook() that needs it
   bool sheetReleased_ = false;
   struct SheetCount {
-    uint32_t rules = 0, compounds = 0, declBytes = 0;
+    uint32_t rules = 0, compounds = 0, refs = 0, declBytes = 0;
     size_t bookBytes = 0, userBytes = 0;
   };
   SheetCount sheetCount_;

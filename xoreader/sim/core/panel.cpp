@@ -505,7 +505,7 @@ bool Reader::layoutPanel(PanelSource& source, const char* href, bool bookStyle, 
   CssStylesheet panelSheet;
   const std::string css = userStylesheetText(options) +
                           "[epub|type~=\"backlink\"],[role~=\"doc-backlink\"]{display:none !important}" + box.css;
-  if (!sheetBlock.allocate(24 * sizeof(CssRule) + 24 * 24 + 48 * sizeof(CssCompound) + 64)) {
+  if (!sheetBlock.allocate(24 * sizeof(CssRule) + 24 * 24 + 48 * (sizeof(CssCompound) + sizeof(uint16_t)) + 64)) {
     *error = "not enough memory for the panel";
     return false;
   }

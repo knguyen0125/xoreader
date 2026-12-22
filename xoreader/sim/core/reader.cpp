@@ -280,23 +280,29 @@ size_t Reader::countSheet() {
   }
   initLayoutArena();
   CssStylesheetBuilder counter;
-  counter.beginCount();
+  // 2 KB to know equal compounds; without it, their number is too high.
+  constexpr uint32_t kSeen = 2048;
+  std::unique_ptr<uint8_t[]> seen(new (std::nothrow) uint8_t[kSeen]);
+  counter.beginCount(CssOrigin::Book, seen.get(), seen ? kSeen : 0);
   addBookSheets(counter, true);
   constexpr uint16_t kUserRules = 16, kUserCompounds = 32;
   SheetCount& c = sheetCount_;
-  c.userBytes = kUserRules * sizeof(CssRule) + kUserCompounds * sizeof(CssCompound) +
+  c.userBytes = kUserRules * sizeof(CssRule) + kUserCompounds * (sizeof(CssCompound) + sizeof(uint16_t)) +
                 kUserRules * 24 + 96;  // CssStylesheetBuilder's default for the declarations
   c.rules = counter.ruleCount();
-  c.compounds = counter.compoundCount();
+  c.refs = counter.refCount();
+  // The count of different ones can be a little low (beginCount).
+  c.compounds = std::min<uint32_t>(c.refs, counter.compoundCount() + (seen ? counter.compoundCount() / 16 + 8u : 0u));
   c.declBytes = counter.declBytes();
-  c.bookBytes = c.rules * sizeof(CssRule) + c.compounds * sizeof(CssCompound) + c.declBytes + 96;
+  c.bookBytes = c.rules * sizeof(CssRule) + c.compounds * sizeof(CssCompound) + c.refs * sizeof(uint16_t) + c.declBytes + 96;
   if (c.bookBytes + c.userBytes > budget_.sheet) {  // cap: keep the first rules that fit
     const double scale =
         static_cast<double>(budget_.sheet > c.userBytes ? budget_.sheet - c.userBytes : 0) / c.bookBytes;
     c.rules = static_cast<uint32_t>(c.rules * scale);
     c.compounds = static_cast<uint32_t>(c.compounds * scale);
+    c.refs = static_cast<uint32_t>(c.refs * scale);
     c.declBytes = static_cast<uint32_t>(c.declBytes * scale);
-    c.bookBytes = c.rules * sizeof(CssRule) + c.compounds * sizeof(CssCompound) + c.declBytes + 96;
+    c.bookBytes = c.rules * sizeof(CssRule) + c.compounds * sizeof(CssCompound) + c.refs * sizeof(uint16_t) + c.declBytes + 96;
   }
   return c.bookBytes + c.userBytes;
 }
@@ -452,7 +458,7 @@ struct Reader::SheetFile {
   uint32_t cap;       // budget_.sheet: a smaller one drops rules
   uint32_t sizes;     // of the records
   uint32_t contentHash;
-  uint32_t rules, compounds, declBytes, userBytes, sheets;
+  uint32_t rules, compounds, refs, declBytes, userBytes, sheets;
   uint32_t sum;       // of the data after this header
 };
 
@@ -470,17 +476,19 @@ bool Reader::loadSheet() {
   const SheetFile want = sheetFile();
   SheetFile h;
   if (store_->readAt(kSheetFile, 0, &h, sizeof(h)) != static_cast<int32_t>(sizeof(h)) ||
-      memcmp(&h, &want, offsetof(SheetFile, contentHash)) != 0 || h.rules > 0xFFFF || h.compounds > 0xFFFF ||
+      memcmp(&h, &want, offsetof(SheetFile, contentHash)) != 0 || h.rules > 0xFFFF || h.compounds > 0xFFFF || h.refs > 0xFFFF ||
       h.declBytes > 0xFFFF || h.userBytes > 0xFFFF) {
     return false;
   }
-  const uint32_t ruleBytes = h.rules * sizeof(CssRule), compoundBytes = h.compounds * sizeof(CssCompound);
-  if (store_->fileSize(kSheetFile) != static_cast<int64_t>(sizeof(h) + ruleBytes + compoundBytes + h.declBytes)) return false;
-  const size_t need = ruleBytes + compoundBytes + h.declBytes + 96 + h.userBytes;
+  const uint32_t ruleBytes = h.rules * sizeof(CssRule), compoundBytes = h.compounds * sizeof(CssCompound),
+                 refBytes = h.refs * sizeof(uint16_t);
+  if (store_->fileSize(kSheetFile) != static_cast<int64_t>(sizeof(h) + ruleBytes + compoundBytes + refBytes + h.declBytes)) return false;
+  const size_t need = ruleBytes + compoundBytes + refBytes + h.declBytes + 96 + h.userBytes;
   if (!fits(need) || !sheetBuf_.allocate(need)) return false;
   sheetArena_.init(sheetBuf_.data(), sheetBuf_.size());
   auto* rules = sheetArena_.allocArray<CssRule>(h.rules + 1);
   auto* compounds = sheetArena_.allocArray<CssCompound>(h.compounds);
+  auto* refs = sheetArena_.allocArray<uint16_t>(h.refs + 1);
   auto* decls = static_cast<uint8_t*>(sheetArena_.alloc(h.declBytes + 1, 1));
   uint32_t at = sizeof(h), sum = 2166136261u;
   const auto get = [&](void* p, uint32_t n) {
@@ -489,7 +497,8 @@ bool Reader::loadSheet() {
     sum = fnv1a(p, n, sum);
     return true;
   };
-  if (!get(rules, ruleBytes) || (h.compounds > 0 && !get(compounds, compoundBytes)) || !get(decls, h.declBytes) || sum != h.sum) {
+  if (!get(rules, ruleBytes) || (h.compounds > 0 && !get(compounds, compoundBytes)) || !get(refs, refBytes) ||
+      !get(decls, h.declBytes) || sum != h.sum) {
     sheetBuf_.release();
     return false;
   }
@@ -498,6 +507,8 @@ bool Reader::loadSheet() {
   sheet_.ruleCount = static_cast<uint16_t>(h.rules);
   sheet_.compounds = compounds;
   sheet_.compoundCount = static_cast<uint16_t>(h.compounds);
+  sheet_.refs = refs;
+  sheet_.refCount = static_cast<uint16_t>(h.refs);
   sheet_.decls = decls;
   sheet_.declBytes = h.declBytes;
   sheet_.origin = CssOrigin::Book;
@@ -513,15 +524,19 @@ void Reader::saveSheet() {
   h.contentHash = sheet_.contentHash;
   h.rules = sheet_.ruleCount;
   h.compounds = sheet_.compoundCount;
+  h.refs = sheet_.refCount;
   h.declBytes = sheet_.declBytes;
   h.userBytes = static_cast<uint32_t>(sheetCount_.userBytes);
   h.sheets = cssSheets_;
-  const uint32_t ruleBytes = h.rules * sizeof(CssRule), compoundBytes = h.compounds * sizeof(CssCompound);
-  h.sum = fnv1a(sheet_.decls, h.declBytes, fnv1a(sheet_.compounds, compoundBytes, fnv1a(sheet_.rules, ruleBytes)));
+  const uint32_t ruleBytes = h.rules * sizeof(CssRule), compoundBytes = h.compounds * sizeof(CssCompound),
+                 refBytes = h.refs * sizeof(uint16_t);
+  h.sum = fnv1a(sheet_.decls, h.declBytes,
+                fnv1a(sheet_.refs, refBytes, fnv1a(sheet_.compounds, compoundBytes, fnv1a(sheet_.rules, ruleBytes))));
   if (!store_->beginWrite(kSheetFile)) return;
   bool ok = store_->write(&h, sizeof(h));
   ok = ok && (ruleBytes == 0 || store_->write(sheet_.rules, ruleBytes));
   ok = ok && (compoundBytes == 0 || store_->write(sheet_.compounds, compoundBytes));
+  ok = ok && (refBytes == 0 || store_->write(sheet_.refs, refBytes));
   ok = ok && (h.declBytes == 0 || store_->write(sheet_.decls, h.declBytes));
   if (!store_->endWrite() || !ok) store_->remove(kSheetFile);
 }
@@ -555,7 +570,8 @@ bool Reader::loadBook(std::string* error, bool withSheet) {
     const SheetCount& c = sheetCount_;
     CssStylesheetBuilder builder;
     builder.begin(sheetArena_, CssOrigin::Book, static_cast<uint16_t>(c.rules > 0 ? c.rules : 1),
-                  static_cast<uint16_t>(c.compounds > 0 ? c.compounds : 1), c.declBytes > 0 ? c.declBytes : 1);
+                  static_cast<uint16_t>(c.compounds > 0 ? c.compounds : 1), c.declBytes > 0 ? c.declBytes : 1,
+                  static_cast<uint16_t>(c.refs > 0 ? c.refs : 1));
     addBookSheets(builder, false);
     sheet_ = builder.finish();
     cssSkipped_ = builder.skippedSheets();

@@ -156,7 +156,7 @@ CHAPTERS["gif"] = ("", """
 CHAPTERS["floats"] = ("""
 .l { float: left; width: 8em; margin-right: 1em } .r { float: right; width: 40% } .c { clear: both }
 .side { float: right; width: 40%; border: 1px solid; padding: .3em } .side p { text-indent: 0; text-align: left }
-.dc { float: left; font-size: 3em } .auto { float: left }
+.dc { float: left; font-size: 3em } .fl::first-letter { float: left; font-size: 3em } .auto { float: left }
 """, """
 <p class="x">Expected: the image is at the left, with text beside it and then below it.</p>
 <p><img class="l" src="wide.png" alt=""/>""" + fill(3)[3:] + """
@@ -167,6 +167,8 @@ CHAPTERS["floats"] = ("""
 <p>The first paragraph beside the box.</p>""" + fill(3) + """
 <p class="x c">Expected: this starts below the box, and a drop cap follows.</p>
 <p><span class="dc">T</span>his paragraph has a drop cap that is a floating span, as many books make it.</p>
+<p class="x">Expected: a drop cap with its quote.</p>
+<p class="fl">“Where are you going?” asked the first one, and the text goes on beside the letter and below it.</p>
 <p class="x">Expected: a floating block without a width is an ordinary block.</p>
 <div class="auto"><p>Ordinary block.</p></div>
 <p>The next paragraph.</p>

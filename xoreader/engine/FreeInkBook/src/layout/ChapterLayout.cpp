@@ -949,7 +949,7 @@ class LayoutEngine : public XmlHandler {
     const uint16_t compounds = std::min<uint16_t>(counter.compoundCount(), 256);
     const uint32_t decls = std::min<uint32_t>(counter.declBytes(), 128 * 24);
     if (rules == 0) return;
-    const size_t need = rules * sizeof(CssRule) + compounds * sizeof(CssCompound) + decls + 96;
+    const size_t need = rules * sizeof(CssRule) + compounds * (sizeof(CssCompound) + sizeof(uint16_t)) + decls + 96;
     chapterSheet_ = CssStylesheet{};
     free(styleSheetHeap_);
     styleSheetHeap_ = malloc(need);
@@ -1421,6 +1421,7 @@ class LayoutEngine : public XmlHandler {
     // XOReader: drop cap (::first-letter with float: left).
     uint16_t dropCapPct = 0;   // its font size in % of the paragraph size; 0 = none
     uint32_t dropCapCp = 0;    // the letter, taken out of the paragraph text
+    uint32_t dropCapBefore = 0;  // the opening quote before it, as ::first-letter takes both
     int16_t dropCapW = 0;      // the indent of the lines beside it
     uint8_t dropCapLines = 0;  // how many lines sit beside it
     uint16_t dropCapPx = 0;
@@ -1899,7 +1900,7 @@ class LayoutEngine : public XmlHandler {
     // XOReader: a ::first-letter rule with float: left and a larger size
     // makes a drop cap.
     para_.dropCapPct = 0;
-    para_.dropCapCp = 0;
+    para_.dropCapCp = para_.dropCapBefore = 0;
     {
       const CssDecl fl = cssCascadePseudo(kPseudoFirstLetter);
       if (params_.dropCaps && fl.floatLeft == 1 && fl.sizePct > 100) para_.dropCapPct = fl.sizePct;
@@ -1939,7 +1940,7 @@ class LayoutEngine : public XmlHandler {
     para_.lineHeightPct = state.lineHeightPct;
     latchWhiteSpace(state);
     para_.dropCapPct = 0;
-    para_.dropCapCp = 0;
+    para_.dropCapCp = para_.dropCapBefore = 0;
     para_.spaceBeforePct = 0;
     para_.spaceAfterPct = 0;
     resetParagraphLinks();
@@ -2821,28 +2822,40 @@ class LayoutEngine : public XmlHandler {
     if (para_.dropCapPct != 0 && para_.dropCapCp == 0 && !continued_ && parLen_ > 0 && spanCount_ > 0 &&
         dropCapMetrics(sizePx, lineHeight)) {
       uint32_t at = 0;
-      const uint32_t cp = decodeUtf8(parText_, parLen_, at);
+      uint32_t cp = decodeUtf8(parText_, parLen_, at);
+      if (opensText(cp) && at < parLen_) {
+        uint32_t after = at;
+        const uint32_t letter = decodeUtf8(parText_, parLen_, after);
+        if (letter != '\n' && letter != ' ' && letter != 0xA0 && inlineFor(letter) == nullptr) {
+          para_.dropCapBefore = cp;
+          cp = letter;
+          at = after;
+        }
+      }
       if (cp != '\n' && at < parLen_) {
         para_.dropCapCp = cp;
+        dropCapPlace_ = placeOf(0);
+        const uint32_t used = placeOf(at) - dropCapPlace_;  // characters of the source
+        uint16_t steps = 1;
+        for (uint16_t k = 1; k < placeStepCount_; ++k) {
+          if (placeSteps_[k].at > at) placeSteps_[steps++] = {static_cast<uint16_t>(placeSteps_[k].at - at), placeSteps_[k].add};
+        }
+        placeStepCount_ = steps;
+        placeSteps_[0].add = static_cast<uint16_t>(used < 0xFFFF ? used : 0xFFFF);
         memmove(parText_, parText_ + at, parLen_ - at);
         memmove(levels_, levels_ + at, parLen_ - at);
         parLen_ -= at;
         for (uint16_t k = 1; k < spanCount_; ++k) {
           spans_[k].start = static_cast<uint16_t>(spans_[k].start > at ? spans_[k].start - at : 0);
         }
-        dropCapPlace_ = placeOf(0);
-        const uint32_t first = placeStepAt(at) ? 0 : 1;  // the text after the letter
-        for (uint16_t k = 1; k < placeStepCount_; ++k) placeSteps_[k].at = static_cast<uint16_t>(placeSteps_[k].at - at);
-        if (first != 0) {
-          placeSteps_[0].add = 1;
-        } else {
-          placeSteps_[0].add = placeSteps_[1].add;
-        }
+      } else {
+        para_.dropCapBefore = 0;
       }
     }
     // The letter's width plus a quarter em is the indent of the lines beside it.
     if (para_.dropCapCp != 0) {
-      para_.dropCapW = static_cast<int16_t>(params_.font->advance(para_.dropCapCp, para_.dropCapPx, para_.baseFlags) +
+      const int32_t before = para_.dropCapBefore != 0 ? params_.font->advance(para_.dropCapBefore, para_.dropCapPx, para_.baseFlags) : 0;
+      para_.dropCapW = static_cast<int16_t>(before + params_.font->advance(para_.dropCapCp, para_.dropCapPx, para_.baseFlags) +
                                             sizePx / 4);
     }
     placeFloats();
@@ -4503,6 +4516,11 @@ class LayoutEngine : public XmlHandler {
   // the second. A font without letters that large gives its largest ones; when
   // they do not reach the second line, the letter stands on the first line.
   // False: the font has nothing larger than the text.
+  static bool opensText(uint32_t cp) {  // an opening quote or bracket
+    return cp == '"' || cp == '\'' || cp == '(' || cp == '[' || cp == 0xAB || cp == 0xBF || cp == 0xA1 || cp == 0x2018 || cp == 0x201C ||
+           cp == 0x201A || cp == 0x201E || cp == 0x2039;
+  }
+
   bool dropCapMetrics(uint16_t sizePx, int16_t lineHeight) {
     const int32_t textCap = params_.fine != nullptr ? params_.fine->capHeight(sizePx, para_.baseFlags) : 0;
     if (textCap <= 0) {  // a font without this knowledge: the size of the book
@@ -4522,9 +4540,10 @@ class LayoutEngine : public XmlHandler {
   // XOReader: the drop cap's run, beside the first lines: its baseline on
   // the baseline of the last line beside it.
   void placeDropCap(int16_t lineHeight) {
-    char* text = static_cast<char*>(pageArena_.alloc(5, 1));
+    char* text = static_cast<char*>(pageArena_.alloc(9, 1));
     if (text == nullptr || runCount_ >= kMaxRunsPerPage) return;
-    const uint32_t len = encodeUtf8(para_.dropCapCp, text);
+    uint32_t len = para_.dropCapBefore != 0 ? encodeUtf8(para_.dropCapBefore, text) : 0;
+    len += encodeUtf8(para_.dropCapCp, text + len);
     text[len] = 0;  // no place steps
     runs_[runCount_++] = {text,
                           static_cast<uint16_t>(len),

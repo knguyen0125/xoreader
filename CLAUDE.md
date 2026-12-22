@@ -64,7 +64,7 @@ Build: `~/.platformio/penv/bin/pio run -e xoreader` in the repository folder. Pl
 |---|---|---|
 | Work block, 24 KB | page data (up to 6 KB; more gets a 12 KB block of its own while the page is drawn) + glyph store (14 KB of records and packed images, kept from page to page) | page index 8 KB + XML parser |
 | CrossPoint's 48,000 B frame buffer, lent | - (it shows the page) | layout engine 15.3 KB + its buffers 25.9 KB, and up to 6 KB for tables, images, `:has()` and `<style>` of the chapter; also book open, unzip and image decode |
-| Book data (`BookIndex`: hashes of the chapters, the CSS files and each 64th file; the lists are in `zip.bin` and `book.bin` in the cache folder), 0.5-4 KB, and stylesheet, up to 32 KB | - | yes, sized to the book |
+| Book data (`BookIndex`: hashes of the chapters, the CSS files and each 64th file; the lists are in `zip.bin` and `book.bin` in the cache folder), 0.5-4 KB, and stylesheet, up to 42 KB (a cap; most books less than 12 KB; equal parts of selectors are stored once, `CssStylesheet::refs`) | - | yes, sized to the book |
 | Font tables: kerning, records, for each style its kerning classes (1.5 KB), for each size and style the advances (1.4 KB, 12 at most, more than 4 only while 36 KB are free): 20-35 KB | - (the page file holds the kerning, the glyph store the records) | yes (`CpFamily::beginLayout`/`endLayout`) |
 
 | Measured on the X4 (2026-12-22, Book V, 467-page endnote chapter, empty cache) | Before the night | Now |
@@ -120,7 +120,7 @@ Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the no
 |---|---|
 | Font families | The engine reads any `.cpfont` family in `/fonts/<family>` or `/.fonts/<family>` (CrossPoint's registry, `SdCardFontSystem::selectReaderFamily`). Also the families of CrossPoint's Manage Fonts: capitals in place of small caps, headings in the nearest size. Without a selection, or when the family is not on the card: Noto Sans of the firmware. |
 | Sizes | A text size takes the nearest file that is at most 10 % too large (`CpFamily::pick`; test: `tests/fonts-engine/sizes.cpp`). The flag `0x0008` in a file's header says "support size" (notes, headings, drop caps): the X4 does not offer it as a text size (`readerFontPointSizes`). The font builder (`fonts/`) sets it. |
-| Drop caps | The book says only that there is one. The letter fills two lines: `FineMetrics::dropCapSize` finds the file whose capitals are nearest to line height + capitals of the text. Without a file that large, the largest letter stands on the first line (Human's decision, 2026-12-23). |
+| Drop caps | The book says only that there is one. An opening quote before the letter belongs to it. The letter fills two lines: `FineMetrics::dropCapSize` finds the file whose capitals are nearest to line height + capitals of the text. Without a file that large, the largest letter stands on the first line (Human's decision, 2026-12-23). |
 | Noto Sans | The default. `XoFlashFont.cpp` shows CrossPoint's font data in flash (12, 14, 16, 18 pt) to the engine as `.cpfont` files; the engine does not change for it. Images of letters are compressed in groups: up to 26 KB of heap while a page is drawn, freed after it (`releaseFlashImages`). It has no small caps and no old-style figures (capitals and normal figures show), and drop caps are only a little larger than the text (18 pt). Real ones cost about 110 KB of flash, large capitals 59 KB more; Human did not decide. |
 | Menus and titles in Chinese, Japanese and other scripts | `SdCardFontSystem::loadUiScripts` loads a family with these letters (the selected one, `XO-Bitter-CJK`, or another) in 8, 10 and 12 pt: 9.8 KB. `useUiScriptsFor` unloads it while a book is open whose titles do not need it. |
 | Settings | `EpubReaderActivity::layoutXo` turns `SETTINGS` into `XoReaderBook::Layout`; the engine takes them as `xo::Options`. Alignment and line height are a user stylesheet, the others are in `LayoutParams` (`setTextOptions`). New ones: `dropCaps`, `smallCaps`, `oldstyleFigures`, `ligatures` (all on), `smoothText` (off). CrossPoint's other fields keep their meaning; line spacing 7 and indent 6 are "Book's Style". |
@@ -196,7 +196,6 @@ New after the night of 2026-12-22:
 
 - **The lowest free memory during a layout** had a short dip of 11-20 KB below the known blocks (34-43 KB free). Not seen in the preparation runs (50.5 KB at the lowest). Measure again, then find the block or remove this item.
 - **CSS that is left:** a monospace font for code, counters, embedded fonts (90 of 632 books), language rules other than English for hyphenation, `float` of a block without a width (an ordinary block now).
-- **A stylesheet over 32 KB loses its last rules** (`budget.sheet`; about 10 of a library of 632 books). Not examined how these books look.
 - **Characters for the font builder** (count of 632 books): `XO-Bitter` has no U+21A9 (the back arrow of notes, 89 books; the CJK families have it), U+22EE (12) and mathematical signs. No family has U+2308-U+230B, U+2460-U+2465 and U+02DC.
 - **Two of the 632 books have a chapter whose file is missing.** That chapter cannot open.
 - **Measure Book E again** (103 chapters, 28 KB stylesheet block): 11.9 KB free at the lowest during a layout, before the index. About 35 KB are expected now.
@@ -210,7 +209,6 @@ New after the night of 2026-12-22:
 - **Test the first real KOReader sync** (Human).
 - **Clippings: new paragraphs are joined with a space**, not with a line break.
 - **Noto Sans: superscripts and notes are 12 pt at least**, the smallest size in the firmware.
-- **Drop caps after an opening quote:** only the first character becomes the drop cap, thus the quote. CSS takes the quote and the letter.
 - **The families of CrossPoint's Manage Fonts are tested on the Mac only** (Literata, Alegreya, NotoSansSC: 6 sizes from 8 to 18 pt, no small caps).
 - **`xoreader-fonts` on GitHub:** a release with the built fonts and a manifest, for Manage Fonts. Human wants it at the end of this work, after a separate approval.
 - **Side indents of quotes and lists** (2 em and 1.5 em): Human thinks that they are a little too large on the X4, and put this aside for now.

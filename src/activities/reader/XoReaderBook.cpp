@@ -437,7 +437,7 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
   // live only during an open, a layout or an image decode.
   budget.layout = 0;
   budget.render = 24 * 1024;
-  budget.sheet = 32 * 1024;  // a cap
+  budget.sheet = 42 * 1024;  // a cap; the largest of 632 books needs 41 KB, most less than 12
   budget.index = 8 * 1024;   // the page index of one chapter being laid out: 768 pages
   budget.glyph = 0;
   reader_->setBudget(budget);

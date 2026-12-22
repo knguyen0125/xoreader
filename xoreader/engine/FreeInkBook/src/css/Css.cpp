@@ -859,18 +859,28 @@ const CssElement& elementAt(const CssContext& ctx, uint8_t depth, int8_t sib) {
   return sib < 0 ? ctx.path[depth] : ctx.siblings[depth * CssContext::kSiblingHistory + sib];
 }
 
+// The compounds of one selector.
+struct Chain {
+  const CssCompound* table;
+  const uint16_t* refs;
+  const CssCompound& operator[](uint32_t i) const { return table[refs[i]]; }
+};
+// Marks the argument of :has(> ...), so that it is another compound than the
+// same one in :has(...): the pre-pass gives each its own bit.
+constexpr uint8_t kChildArgument = 0x80;
+
 // Matches compounds[ci..] with compounds[ci] at element (depth, sib).
-bool matchAfter(const CssCompound* comps, uint8_t count, uint8_t ci, const CssContext& ctx, uint8_t depth,
+bool matchAfter(const Chain& comps, uint8_t count, uint8_t ci, const CssContext& ctx, uint8_t depth,
                 int8_t sib);
 
-bool matchFrom(const CssCompound* comps, uint8_t count, uint8_t ci, const CssContext& ctx, uint8_t depth,
+bool matchFrom(const Chain& comps, uint8_t count, uint8_t ci, const CssContext& ctx, uint8_t depth,
                int8_t sib) {
   if (!compoundMatches(comps[ci], elementAt(ctx, depth, sib))) return false;
   return matchAfter(comps, count, ci, ctx, depth, sib);
 }
 
 // The rest of the selector after compounds[ci] matched element (depth, sib).
-bool matchAfter(const CssCompound* comps, uint8_t count, uint8_t ci, const CssContext& ctx, uint8_t depth,
+bool matchAfter(const Chain& comps, uint8_t count, uint8_t ci, const CssContext& ctx, uint8_t depth,
                 int8_t sib) {
   if (ci + 1 == count) return true;
   const uint8_t next = static_cast<uint8_t>(ci + 1);
@@ -927,10 +937,10 @@ uint8_t cssCollectHasArgs(const CssStylesheet* const* sheets, uint8_t sheetCount
     for (uint16_t r = 0; r < sheet->ruleCount; ++r) {
       const CssRule& rule = sheet->rules[r];
       for (uint8_t i = 0; i + 1 < rule.compoundCount; ++i) {
-        const CssCompound& c = sheet->compounds[rule.firstCompound + i];
+        const CssCompound& c = sheet->compounds[sheet->refs[rule.firstCompound + i]];
         if (c.combinator != CssCombinator::HasDesc && c.combinator != CssCombinator::HasChild) continue;
         if (n < cap) {
-          out[n] = &sheet->compounds[rule.firstCompound + i + 1];
+          out[n] = &sheet->compounds[sheet->refs[rule.firstCompound + i + 1]];
           child[n] = c.combinator == CssCombinator::HasChild;
           ++n;
         }
@@ -1056,13 +1066,16 @@ void unpackCssDecl(const uint8_t* packed, CssDecl* out) {
 }
 
 bool CssStylesheetBuilder::begin(Arena& arena, CssOrigin origin, uint16_t maxRules, uint16_t maxCompounds,
-                                 uint32_t maxDeclBytes) {
+                                 uint32_t maxDeclBytes, uint16_t maxRefs) {
   arena_ = &arena;
   origin_ = origin;
   maxRules_ = maxRules;
   maxCompounds_ = maxCompounds;
   rules_ = arena.allocArray<CssRule>(maxRules);
   compounds_ = arena.allocArray<CssCompound>(maxCompounds);
+  maxRefs_ = maxRefs != 0 ? maxRefs : maxCompounds;
+  refs_ = arena.allocArray<uint16_t>(maxRefs_);
+  refCount_ = 0;
   maxDeclBytes_ = maxDeclBytes != 0 ? maxDeclBytes : maxRules * 24u;
   if (maxDeclBytes_ > 0xFFFF) maxDeclBytes_ = 0xFFFF;  // 16-bit positions
   decls_ = static_cast<uint8_t*>(arena.alloc(maxDeclBytes_, 1));
@@ -1073,10 +1086,16 @@ bool CssStylesheetBuilder::begin(Arena& arena, CssOrigin origin, uint16_t maxRul
   skippedSelectors_ = 0;
   contentHash_ = 2166136261u;
   countOnly_ = false;
-  return rules_ != nullptr && compounds_ != nullptr && decls_ != nullptr;
+  return rules_ != nullptr && compounds_ != nullptr && refs_ != nullptr && decls_ != nullptr;
 }
 
-void CssStylesheetBuilder::beginCount(CssOrigin origin) {
+void CssStylesheetBuilder::beginCount(CssOrigin origin, uint8_t* seen, uint32_t seenBytes) {
+  seen_ = seen;
+  seenBits_ = seen != nullptr ? seenBytes * 8 : 0;
+  if (seen != nullptr) memset(seen, 0, seenBytes);
+  refs_ = nullptr;
+  refCount_ = 0;
+  maxRefs_ = 65535;
   arena_ = nullptr;
   origin_ = origin;
   maxRules_ = 65535;
@@ -1222,12 +1241,31 @@ void CssStylesheetBuilder::addText(const char* css, uint32_t len) {
         pending = CssCombinator::None;
         ++count;
       }
-      if (!ok || count == 0 || pending != CssCombinator::None || compoundCount_ + count > maxCompounds_) {
+      if (!ok || count == 0 || pending != CssCombinator::None || refCount_ + count > maxRefs_) {
         ++skippedSelectors_;
         continue;
       }
+      // Right to left: the subject first.
+      CssCompound chain[8];
+      for (uint8_t i = 0; i < count; ++i) {
+        CssCompound& c = chain[i];
+        c = parsed[count - 1 - i];
+        c.combinator = i + 1 < count ? leftOf[count - 1 - i] : CssCombinator::None;
+        if (i > 0 && chain[i - 1].combinator == CssCombinator::HasChild) c.firstChild |= kChildArgument;
+      }
       if (countOnly_) {
-        compoundCount_ = static_cast<uint16_t>(compoundCount_ + count);
+        refCount_ = static_cast<uint16_t>(refCount_ + count);
+        for (uint8_t i = 0; i < count; ++i) {
+          if (seenBits_ > 0) {
+            uint32_t h = 2166136261u;
+            const auto* bytes = reinterpret_cast<const uint8_t*>(&chain[i]);
+            for (size_t k = 0; k < sizeof(CssCompound); ++k) h = (h ^ bytes[k]) * 16777619u;
+            h = (h ^ h >> 15) % seenBits_;
+            if ((seen_[h >> 3] >> (h & 7) & 1) != 0) continue;
+            seen_[h >> 3] = static_cast<uint8_t>(seen_[h >> 3] | 1u << (h & 7));
+          }
+          ++compoundCount_;
+        }
         if (!declStored) declBytes_ += packedLen + packedImportantLen;
         declStored = true;
         ++ruleCount_;
@@ -1246,12 +1284,20 @@ void CssStylesheetBuilder::addText(const char* css, uint32_t len) {
         declBytes_ += packedImportantLen;
         declStored = true;
       }
-      // Store right to left: compounds[0] is the subject.
-      const uint16_t first = compoundCount_;
+      const uint16_t first = refCount_;
       for (uint8_t i = 0; i < count; ++i) {
-        CssCompound c = parsed[count - 1 - i];
-        c.combinator = i + 1 < count ? leftOf[count - 1 - i] : CssCombinator::None;
-        compounds_[compoundCount_++] = c;
+        uint16_t at = 0;
+        while (at < compoundCount_ && memcmp(&compounds_[at], &chain[i], sizeof(CssCompound)) != 0) ++at;
+        if (at == compoundCount_) {
+          if (compoundCount_ >= maxCompounds_) break;
+          compounds_[compoundCount_++] = chain[i];
+        }
+        refs_[refCount_++] = at;
+      }
+      if (refCount_ != first + count) {
+        refCount_ = first;
+        ++skippedSelectors_;
+        continue;
       }
       CssRule& rule = rules_[ruleCount_];
       rule.firstCompound = first;
@@ -1261,7 +1307,7 @@ void CssStylesheetBuilder::addText(const char* css, uint32_t len) {
       rule.importantAt = importantAt;
       rule.specificity = specificity;
       rule.order = ruleCount_;
-      const CssCompound& last = compounds_[first];
+      const CssCompound& last = chain[0];
       const uint32_t hash = last.classes[0] != 0 ? last.classes[0] : last.id != 0 ? last.id : last.tag;
       rule.key = hash != 0 ? cssKey(hash) : 0;
       rule.pseudo = last.firstChild & kPseudoMask;
@@ -1308,6 +1354,8 @@ CssStylesheet CssStylesheetBuilder::finish() {
   sheet.ruleCount = ruleCount_;
   sheet.compounds = compounds_;
   sheet.compoundCount = compoundCount_;
+  sheet.refs = refs_;
+  sheet.refCount = refCount_;
   sheet.decls = decls_;
   sheet.declBytes = declBytes_;
   sheet.origin = origin_;
@@ -1354,7 +1402,7 @@ CssDecl cascadeFor(const CssStylesheet* const* sheets, uint8_t sheetCount, const
       if ((keys[rule.key >> 5] >> (rule.key & 31) & 1) == 0) continue;
       // XOReader: the rules of a pseudo-element apply only to its cascade.
       if (rule.pseudo != pseudo) continue;
-      const CssCompound* comps = sheet->compounds + rule.firstCompound;
+      const Chain comps{sheet->compounds, sheet->refs + rule.firstCompound};
       if (!matchFrom(comps, rule.compoundCount, 0, ctx, subject, -1)) continue;
       const uint32_t order = static_cast<uint32_t>(s) << 16 | rule.order;
       if (count < kMaxMatches) matches[count++] = {origin, rule.specificity, order, sheet->decls + rule.declAt};
@@ -1398,7 +1446,7 @@ uint8_t cssGeneratedText(const CssStylesheet* const* sheets, uint8_t sheetCount)
     const CssStylesheet* sheet = sheets[s];
     if (sheet == nullptr || sheet->decls == nullptr) continue;
     for (uint16_t r = 0; r < sheet->ruleCount; ++r) {
-      const uint8_t pseudo = sheet->compounds[sheet->rules[r].firstCompound].firstChild & (kPseudoBefore | kPseudoAfter);
+      const uint8_t pseudo = sheet->rules[r].pseudo & (kPseudoBefore | kPseudoAfter);
       if (pseudo == 0 || (found & pseudo) != 0) continue;
       for (int important = 0; important <= (sheet->rules[r].hasImportant ? 1 : 0); ++important) {
         CssDecl decl;
@@ -1448,6 +1496,8 @@ const CssStylesheet* compiledBuiltInSheet() {
     s.ruleCount = static_cast<uint16_t>(sizeof(kBuiltInRules) / sizeof(kBuiltInRules[0]));
     s.compounds = kBuiltInCompounds;
     s.compoundCount = static_cast<uint16_t>(sizeof(kBuiltInCompounds) / sizeof(kBuiltInCompounds[0]));
+    s.refs = kBuiltInRefs;
+    s.refCount = static_cast<uint16_t>(sizeof(kBuiltInRefs) / sizeof(kBuiltInRefs[0]));
     s.decls = kBuiltInDecls;
     s.declBytes = sizeof(kBuiltInDecls);
     s.origin = CssOrigin::BuiltIn;

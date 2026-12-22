@@ -170,7 +170,7 @@ int main(int argc, char** argv) {
     xo::ArenaBudget b = reader.budget();
     b.layout = 0;
     b.render = 28 * 1024;  // X4: 24 KB
-    b.sheet = 32 * 1024;
+    b.sheet = 42 * 1024;
     b.index = 8 * 1024;
     reader.setBudget(b);
     // The lent block stays set: image decodes use it too (CrossPoint lends
