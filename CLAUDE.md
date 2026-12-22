@@ -4,7 +4,7 @@ This file tells a new agent (or person) what XOReader is, what is done, how to b
 
 **Rule: keep this file current.** When a change adds a feature, a measurement, a pitfall or an open task, update the matching section in the same commit. Update the "Last updated" line.
 
-Last updated: 2026-12-22 (one repository; a page turn pauses the background layout).
+Last updated: 2026-12-22 (the pause of the background layout is tested on the X4).
 
 ## 1. What XOReader is
 
@@ -98,7 +98,7 @@ Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the no
 |---|---|
 | While a page shows | After 0.7 s without a press, `EpubReaderActivity::prepareXo` (render task) completes the current chapter, then lays out the next 4, with their images (`XoReaderBook::kChaptersAhead`). It uses the lent frame buffer: the panel keeps its picture. Then the page is drawn into the buffer again, without a refresh. |
 | A press | The main loop sets `xoStop` at the first contact of a button; a blocking `RenderLock` (menu, sleep) also stops the work (`RenderLock::contended()`). The engine asks between pages and at every read of an unzip, scan or decode (`Reader::setInterrupt`, `guardReads_`). |
-| Pause (**not tested on the X4 yet**) | A stopped layout goes on later from the same place: `Reader::pauseBuild` writes the end of a partial page file and keeps it open, and puts the layout's memory (48 KB and 24 KB blocks) into `/.crosspoint/xo/swap.bin`. Its pages can be drawn meanwhile. About 55 KB (book data, font tables) stay in use until the chapter is complete. A note, a panel, an image decode, another chapter or another screen ends the pause (`dropPaused`, `XoReaderBook::freeForOthers`); the pages so far stay. Limit agreed with Human: 0.2 s more for a page turn. Measure it with the `[PREP] pause:` log line. |
+| Pause | A stopped layout goes on later from the same place: `Reader::pauseBuild` writes the end of a partial page file and keeps it open, and puts the layout's memory (48 KB and 24 KB blocks) into `/.crosspoint/xo/swap.bin`. Its pages can be drawn meanwhile. About 55 KB (book data, font tables) stay in use until the chapter is complete. A note, a panel, an image decode, another chapter or another screen ends the pause (`dropPaused`, `XoReaderBook::freeForOthers`); the pages so far stay. Limit agreed with Human: 0.2 s more for a page turn. Measured: about 0.08 s (table below, `[PREP] pause:` log line). |
 | Opening a chapter that is not ready | Up to 1.3 s without a box. After 0.8 s the layout stops as soon as the page to show exists; the rest is laid out while the reader reads. Longer: the "Indexing" box. The total page count is an estimate until the chapter is complete. |
 | Prepare Book / Prepare Books | Reader menu (open book), home screen (recent books, newest first): `XoPrepareActivity`, with progress and Cancel. |
 | Files | `ready.bin` in the book's cache folder: which chapters are prepared. |
@@ -111,6 +111,19 @@ Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the no
 | Jump to the 467-page note chapter of Book V | first page after 1.4 s of layout, no box (was 21 s behind a box); the rest in 21 s while the page shows |
 | Background work stops after a press | 0-62 ms, 129 ms at most |
 | Prepare Book, Book N (65 chapters, 11 of them laid out before) | 97 s |
+
+| Pause, measured on the X4 (2026-12-22, Book V, empty cache, commit `3136e4e6`) | Result |
+|---|---|
+| Cost of a pause | load 29-32 ms + save 46-54 ms: median 78 ms, 83 ms at most (22 pauses) |
+| From a press to the end of the background work | 50-60 ms, 88 ms at most |
+| Page draw while paused | 53-150 ms |
+| 28 fast page turns in the 467-page chapter | 222 pages laid out meanwhile; the count never went back, no box |
+| 26 page turns as fast as the refresh allows | the reader reaches the last page made after 5-8 turns; that turn takes about 0.55 s more, no box |
+| Free memory | paused 55.7-65.1 KB, after the preparation 113 KB, lowest 37.7 KB (a note layout) |
+| Page counts with and without pauses | equal (chapter file 18: 467, chapter file 20: 380) |
+| Menu, note, home screen, previous chapter during background work | the pause ends, memory comes back (108 KB free in the menu) |
+| Reset during a layout that went on after a pause | the book opens at its page after 1.0 s of layout; the chapter in work starts again, complete chapters stay |
+| Page turn back into a chapter that is not ready (16 pages) | needs all pages of the chapter: 1.5 s of layout, so the box shows for a short time |
 
 A restored tag of the state before this work: `v0.1.0-night-100kb` in both repositories; its firmware is `out/x4-backup/xoreader-v0.1.0-night-100kb.bin`.
 
@@ -127,7 +140,7 @@ Drive the X4 from the Mac: `scripts/x4-drive.py` flashes, records and sends line
 
 ### Device state now
 
-The X4 runs the firmware of commit `efc34f32` (before the pause). To go back to CrossPoint 2.1.0, flash `out/x4-backup/crosspoint-2.1.0-x3-x4.bin`; to the state after the night of 2026-12-22, `out/x4-backup/xoreader-v0.1.0-night-100kb.bin`.
+The X4 runs the firmware of commit `3136e4e6` (with the pause; copy: `out/x4-backup/xoreader-pause.bin`). To go back to the state before the pause, flash `out/x4-backup/xoreader-prepare-ahead.bin` (commit `efc34f32`); to CrossPoint 2.1.0, `out/x4-backup/crosspoint-2.1.0-x3-x4.bin`; to the state after the night of 2026-12-22, `out/x4-backup/xoreader-v0.1.0-night-100kb.bin`.
 
 ### To-do (in priority order)
 
@@ -135,7 +148,9 @@ New after the night of 2026-12-22:
 
 - **The lowest free memory during a layout** had a short dip of 11-20 KB below the known blocks (34-43 KB free). Not seen in the preparation runs (50.5 KB at the lowest). Measure again, then find the block or remove this item.
 - **Battery use of the background work** is not measured.
-- **Test the pause on the X4** (see above): time for each page turn, fast page turns with an empty cache, free memory. Before it, Human saw the box in the middle of Book N's chapter 6: each press started the layout again.
+- **Not tested on the X4 yet:** a complete run of "Prepare Books" (cancelled in the second book), and "Go to %", which now goes to the page and not only to the chapter start.
+- **"Links and Footnotes" was missing in the menu once** (2026-12-22): Confirm was pressed while the "Indexing" box showed. Likely the menu was built before the links of the page were read. Not examined further.
+- **Old test output:** `~/Projects/crosspoint-plugin/out` holds 48 GB. Delete it only if Human says so.
 - **"Book data" costs 200-350 ms before each new chapter** (OPF, TOC, ZIP list and stylesheet are read again). Idea: keep the parsed stylesheet in a cache file.
 - **Test Up and Down in the word selection by hand.** The serial test keys have only Next and Previous.
 - **The menu shows "Create Clipping", which does nothing with the engine yet.**
@@ -250,7 +265,7 @@ These numbers come from the "spike", with another memory set-up. Section 2 has t
 33. **An empty object file breaks the link, not the build.** A stopped PlatformIO build left 0-byte `.o` files in `.pio` and in `.cache`; the next link reported missing symbols of unrelated code. Delete the 0-byte files in both folders and build again.
 34. **Never write `fonts.bin` or `glyphs.bin` from empty caches.** The writer replaces the file. Check first that the caches are in use (`layoutCachesInUse`).
 35. **Fonts:** `.cpfont` files come from `scripts/build-cpfonts.sh` (needs the crosspoint-reader font pipeline). Ligatures and figure blocks come from `scripts/figure_blocks.py`. The fonts use autohinting and `--darken-aa`, so about 84 % of ink pixels are black.
-36. **Never send blind keys to the X4.** Keys sent during a restart got lost, the next ones opened File Transfer and "Join Network", and the X4 tried a saved Wi-Fi network. `x4-drive.py` now asks for the open screen before each key and drops the rest on another screen. Menus remember their last row: take a screenshot before Confirm.
+36. **Never send blind keys to the X4.** Keys sent during a restart got lost, the next ones opened File Transfer and "Join Network", and the X4 tried a saved Wi-Fi network. `x4-drive.py` now asks for the open screen before each key and drops the rest on another screen. Menus remember their last row: take a screenshot before Confirm (`NEXT`, `CONFIRM` without one set a bookmark on 2026-12-22). A screenshot during background work or a page draw is incomplete or cut at the right edge: wait for `[PREP] end`.
 37. **Free the layout's font tables before an image decode.** The decoder takes about 40 KB of heap next to the lent frame buffer. With the tables still loaded, "Prepare Book" left only 17.8 KB free.
 
 ## 7. Working agreements with the user
