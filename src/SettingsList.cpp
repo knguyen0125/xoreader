@@ -123,12 +123,27 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
   emit(SettingInfo::Toggle(StrId::STR_EXTRA_SPACING, &CrossPointSettings::extraParagraphSpacing,
                            "extraParagraphSpacing", StrId::STR_CAT_READER)
            .withTextSettings());
-  emit(SettingInfo::Value(StrId::STR_PARAGRAPH_INDENTATION, &CrossPointSettings::paragraphIndentSpaces, {0, 5, 1},
-                          "paragraphIndentSpaces", StrId::STR_CAT_READER)
+  emit(SettingInfo::Value(StrId::STR_PARAGRAPH_INDENTATION, &CrossPointSettings::paragraphIndentSpaces,
+                          {0, PARAGRAPH_INDENT_MAX, 1}, "paragraphIndentSpaces", StrId::STR_CAT_READER)
            .withTextSettings());
+#if XO_ENGINE
+  emit(SettingInfo::Toggle(StrId::STR_DROP_CAPS, &CrossPointSettings::dropCaps, "dropCaps", StrId::STR_CAT_READER)
+           .withTextSettings());
+  emit(SettingInfo::Toggle(StrId::STR_SMALL_CAPS, &CrossPointSettings::smallCaps, "smallCaps", StrId::STR_CAT_READER)
+           .withTextSettings());
+  emit(SettingInfo::Toggle(StrId::STR_OLDSTYLE_NUMBERS, &CrossPointSettings::oldstyleFigures, "oldstyleFigures",
+                           StrId::STR_CAT_READER)
+           .withTextSettings());
+  emit(SettingInfo::Toggle(StrId::STR_TEXT_AA, &CrossPointSettings::smoothText, "smoothText", StrId::STR_CAT_READER)
+           .withTextSettings());
+  emit(SettingInfo::Toggle(StrId::STR_LIGATURES, &CrossPointSettings::ligatures, "ligatures", StrId::STR_CAT_READER)
+           .withTextSettings());
+#endif
+#if !XO_ENGINE
   emit(SettingInfo::Toggle(StrId::STR_TEXT_AA, &CrossPointSettings::textAntiAliasing, "textAntiAliasing",
                            StrId::STR_CAT_READER)
            .withTextSettings());
+#endif
   emit(SettingInfo::Enum(StrId::STR_IMAGES, &CrossPointSettings::imageRendering,
                          {StrId::STR_IMAGES_DISPLAY, StrId::STR_IMAGES_PLACEHOLDER, StrId::STR_IMAGES_SUPPRESS,
                           StrId::STR_IMAGES_DISPLAY_BW},

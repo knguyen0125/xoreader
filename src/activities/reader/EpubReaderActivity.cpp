@@ -3,8 +3,6 @@
 #include "XoPrepareActivity.h"
 #include "XoReaderBook.h"
 #endif
-#include "EpubReaderActivity.h"
-
 #include <BlePageTurner.h>
 #include <Epub/Page.h>
 #include <Epub/blocks/TextBlock.h>
@@ -39,6 +37,7 @@
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
 #include "DictionaryWordSelectActivity.h"
+#include "EpubReaderActivity.h"
 #include "EpubReaderBookmarksActivity.h"
 #include "EpubReaderChapterSelectionActivity.h"
 #include "EpubReaderClippingListActivity.h"
@@ -400,8 +399,8 @@ void EpubReaderActivity::openReaderMenu() {
 
   startActivityForResult(std::make_unique<EpubReaderMenuActivity>(
                              renderer, mappedInput, epub->getTitle(), position.displayPage(), position.totalPages,
-                             bookProgressPercent, SETTINGS.orientation, pageHasFootnotes(),
-                             !cachedBookmarks.empty(), CLIPPINGS.hasClippings(), selectedMenuAction),
+                             bookProgressPercent, SETTINGS.orientation, pageHasFootnotes(), !cachedBookmarks.empty(),
+                             CLIPPINGS.hasClippings(), selectedMenuAction),
                          [this](const ActivityResult& result) {
                            const auto& menu = std::get<MenuResult>(result.data);
 
@@ -1390,21 +1389,19 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
       break;
     }
     case EpubReaderMenuActivity::MenuAction::TEXT_SETTINGS: {
-      startActivityForResult(std::make_unique<TextSettingsActivity>(renderer, mappedInput, &sdFontSystem.registry(),
-                                                                    TextSettingsActivity::Tab::Family),
-                             [this](const ActivityResult&) {
-                               {
-                                 RenderLock lock;
-                                 if (section) {
-                                   rememberCurrentContentOffset();
-                                   cachedSpineIndex = currentSpineIndex;
-                                   cachedChapterTotalPageCount = section->pageCount;
-                                   nextPageNumber = section->currentPage;
-                                 }
-                                 section.reset();
-                               }
-                               openReaderMenu();
-                             });
+      startActivityForResult(makeTextSettings(renderer, mappedInput), [this](const ActivityResult&) {
+        {
+          RenderLock lock;
+          if (section) {
+            rememberCurrentContentOffset();
+            cachedSpineIndex = currentSpineIndex;
+            cachedChapterTotalPageCount = section->pageCount;
+            nextPageNumber = section->currentPage;
+          }
+          section.reset();
+        }
+        openReaderMenu();
+      });
       break;
     }
     case EpubReaderMenuActivity::MenuAction::BLUETOOTH:
@@ -2285,6 +2282,10 @@ bool EpubReaderActivity::saveProgress(int spineIndex, int currentPage, int pageC
 }
 
 void EpubReaderActivity::rememberCurrentContentOffset() {
+#if XO_ENGINE
+  cachedVisibleTextOffset = currentPageVisibleOffset;
+  return;
+#endif
   cachedVisibleTextOffset.reset();
   if (section && section->currentPage >= 0 && section->currentPage < section->pageCount) {
     cachedVisibleTextOffset = section->getVisibleTextOffsetForPage(static_cast<uint16_t>(section->currentPage));
@@ -3204,15 +3205,13 @@ void EpubReaderActivity::handleOverlayInput() {
           RenderLock lock;  // the picker paints the framebuffer next
           settleOverlayRefresh();
         }
-        startActivityForResult(std::make_unique<TextSettingsActivity>(renderer, mappedInput, &sdFontSystem.registry(),
-                                                                      TextSettingsActivity::Tab::Family),
-                               [this](const ActivityResult&) {
-                                 applyReaderTextSettings();
-                                 overlay = Overlay::Text;  // back to the Text panel
-                                 panelIndex = 0;
-                                 if (toolbarUi) toolbarUi->begin();  // the picker drew its own FUI screen
-                                 requestUpdate();                    // re-render page + Text panel
-                               });
+        startActivityForResult(makeTextSettings(renderer, mappedInput), [this](const ActivityResult&) {
+          applyReaderTextSettings();
+          overlay = Overlay::Text;  // back to the Text panel
+          panelIndex = 0;
+          if (toolbarUi) toolbarUi->begin();  // the picker drew its own FUI screen
+          requestUpdate();                    // re-render page + Text panel
+        });
       } else if (panelIndex == 4) {
         // Focus Reading is a genuine on/off: a tap toggles and applies live.
         SETTINGS.focusReadingEnabled = SETTINGS.focusReadingEnabled ? 0 : 1;
@@ -3786,8 +3785,9 @@ CrossPointPosition EpubReaderActivity::getCurrentPosition() const {
 }
 
 #if XO_ENGINE
-XoReaderBook* EpubReaderActivity::openBookXo(const std::string& path, GfxRenderer& renderer, const int marginTop,
-                                             const int marginRight, const int marginBottom, const int marginLeft) {
+// The text settings and the page margins as the engine takes them.
+XoReaderBook::Layout EpubReaderActivity::layoutXo(const int marginTop, const int marginRight, const int marginBottom,
+                                                  const int marginLeft) {
   XoReaderBook::Layout layout;
   layout.sizePt = SETTINGS.fontPointSize > 0 ? SETTINGS.fontPointSize : 14;
   layout.marginTop = static_cast<int16_t>(marginTop);
@@ -3795,13 +3795,44 @@ XoReaderBook* EpubReaderActivity::openBookXo(const std::string& path, GfxRendere
   layout.marginBottom = static_cast<int16_t>(marginBottom);
   layout.marginLeft = static_cast<int16_t>(marginLeft);
   layout.hyphenate = SETTINGS.hyphenationEnabled != 0;
-  switch (SETTINGS.paragraphAlignment) {
-    case CrossPointSettings::JUSTIFIED: layout.align = "justify"; break;
-    case CrossPointSettings::LEFT_ALIGN: layout.align = "left"; break;
-    default: layout.align = "book"; break;
+  if (const auto* family = sdFontSystem.registry().findFamily(SETTINGS.sdFontFamilyName)) {
+    layout.fontDir = std::string(family->root) + "/" + family->name;
   }
-  // Line height: the book's CSS (POC; the reader setting comes later).
-  layout.lineHeight = "book";
+  switch (SETTINGS.paragraphAlignment) {
+    case CrossPointSettings::JUSTIFIED:
+      layout.align = "justify";
+      break;
+    case CrossPointSettings::LEFT_ALIGN:
+      layout.align = "left";
+      break;
+    default:
+      layout.align = "book";
+      break;
+  }
+  if (SETTINGS.lineSpacing != CrossPointSettings::LINE_SPACING_BOOK) {
+    char number[8];
+    snprintf(number, sizeof(number), "%.2f", static_cast<double>(SETTINGS.getReaderLineCompression()));
+    layout.lineHeight = number;
+  }
+  // A space is about a quarter em wide.
+  if (SETTINGS.paragraphIndentSpaces != CrossPointSettings::PARAGRAPH_INDENT_BOOK) {
+    layout.indentPct = static_cast<int16_t>(SETTINGS.paragraphIndentSpaces * 25);
+  }
+  layout.paragraphGapPct = SETTINGS.extraParagraphSpacing != 0 ? 50 : 0;
+  layout.wordSpacingPct = SETTINGS.wordSpacing;
+  layout.letterSpacingQ = static_cast<int8_t>(SETTINGS.getCharacterSpacing() * 4);
+  layout.bookStyle = SETTINGS.embeddedStyle != 0;
+  layout.focusReading = SETTINGS.focusReadingEnabled != 0;
+  layout.dropCaps = SETTINGS.dropCaps != 0;
+  layout.smallCaps = SETTINGS.smallCaps != 0;
+  layout.oldstyleFigures = SETTINGS.oldstyleFigures != 0;
+  layout.ligatures = SETTINGS.ligatures != 0;
+  return layout;
+}
+
+XoReaderBook* EpubReaderActivity::openBookXo(const std::string& path, GfxRenderer& renderer, const int marginTop,
+                                             const int marginRight, const int marginBottom, const int marginLeft) {
+  const XoReaderBook::Layout layout = layoutXo(marginTop, marginRight, marginBottom, marginLeft);
   return XoReaderBook::get(path, layout, renderer);
 }
 
@@ -3810,7 +3841,14 @@ void EpubReaderActivity::renderBookXo(const int marginTop, const int marginRight
   XoReaderBook* book = openBookXo(epub->getPath(), renderer, marginTop, marginRight, marginBottom, marginLeft);
   if (book == nullptr) {
     renderer.clearScreen();
-    GUI.drawPopup(renderer, tr(STR_INDEX_FAILED));
+    if (sdFontSystem.registry().findFamily(SETTINGS.sdFontFamilyName) == nullptr) {
+      const int width = renderer.getScreenWidth(), height = renderer.getScreenHeight();
+      UITheme::drawCenteredWrappedText(renderer, Rect{40, height / 3, width - 80, height / 3}, UI_12_FONT_ID,
+                                       tr(STR_NO_READER_FONT), 6, true);
+      renderer.displayBuffer();
+    } else {
+      GUI.drawPopup(renderer, tr(STR_INDEX_FAILED));
+    }
     automaticPageTurnActive = false;
     return;
   }
@@ -3834,7 +3872,18 @@ void EpubReaderActivity::renderBookXo(const int marginTop, const int marginRight
   xoDrawnSpine = currentSpineIndex;
   xoDrawnPage = section->currentPage;
   redrawPageXo(*book, true);
-  ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
+  currentPageVisibleOffset.reset();
+  if (xoKeptText.has_value() && xoDrawnSpine == xoKeptSpine && xoDrawnPage == xoKeptPage) {
+    currentPageVisibleOffset = xoKeptText;
+  } else {
+    xoKeptText.reset();
+    if (book->drawnTextAt() != XoReaderBook::kNoChar) currentPageVisibleOffset = book->drawnTextAt();
+  }
+  if (SETTINGS.smoothText != 0) {
+    showSmoothPageXo(*book);
+  } else {
+    ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
+  }
   lastRenderCompleteMs = millis();
   markPageRendered();
 
@@ -3845,6 +3894,24 @@ void EpubReaderActivity::renderBookXo(const int marginTop, const int marginRight
       lastSavedPage = section->currentPage;
       lastSavedPageCount = total;
     }
+  }
+}
+
+// The page in gray levels: the black and white frame, then the gray edges in a
+// second, short refresh. A press that came meanwhile goes first.
+void EpubReaderActivity::showSmoothPageXo(XoReaderBook& book) {
+  if (pagesUntilFullRefresh <= 1) {
+    renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+    renderer.preconditionGrayscale();
+    pagesUntilFullRefresh = SETTINGS.getRefreshFrequency();
+  } else {
+    renderer.displayGrayscaleBase(HalDisplay::FAST_REFRESH);
+    pagesUntilFullRefresh--;
+  }
+  if (pendingManualTurn != 0 || buttonContactClosed() ||
+      !book.drawPageGrays(renderer, static_cast<size_t>(xoDrawnSpine), static_cast<uint32_t>(xoDrawnPage),
+                          [this] { renderStatusBar(); })) {
+    renderer.cleanupGrayscaleWithFrameBuffer();
   }
 }
 
@@ -3866,6 +3933,11 @@ bool EpubReaderActivity::openChapterXo(XoReaderBook& book) {
       want.all = pendingPercentJump;
       want.page = nextPageNumber < 0 ? 0 : static_cast<uint32_t>(nextPageNumber);
       want.id = pendingAnchor;
+      // The same place in the text, also after a change of the settings.
+      if (!want.all && want.id.empty() && currentSpineIndex == cachedSpineIndex &&
+          cachedVisibleTextOffset.has_value()) {
+        want.textAt = *cachedVisibleTextOffset;
+      }
     }
     const uint32_t loans = renderer.frameBufferLoanCount();
     if (!book.openChapter(renderer, spine, want, kXoBoxAfterMs)) {
@@ -3891,6 +3963,13 @@ bool EpubReaderActivity::openChapterXo(XoReaderBook& book) {
         const int32_t page = book.pageForAnchor(spine, want.id);
         if (page >= 0) section->currentPage = static_cast<int>(page);
         LOG_INF("XO", "anchor %s: page %d", want.id.c_str(), static_cast<int>(page));
+      } else if (want.textAt != XoReaderBook::kNoChar) {
+        const int32_t page = book.pageForText(spine, want);
+        if (page >= 0) section->currentPage = static_cast<int>(page);
+        xoKeptText = want.textAt;
+        xoKeptSpine = currentSpineIndex;
+        xoKeptPage = section->currentPage;
+        LOG_INF("XO", "text position %u: page %d", static_cast<unsigned>(want.textAt), section->currentPage);
       } else if (!pendingPageJump.has_value() && pendingPercentJump) {
         section->currentPage = static_cast<int>(pendingSpineProgress * static_cast<float>(section->pageCount));
       }
@@ -3898,6 +3977,7 @@ bool EpubReaderActivity::openChapterXo(XoReaderBook& book) {
       pendingPercentJump = false;
       pendingOffsetJump.reset();
       pendingAnchor.clear();
+      cachedVisibleTextOffset.reset();
       return true;
     }
     if (section->currentPage < static_cast<int>(section->pageCount)) return true;
@@ -3912,7 +3992,8 @@ bool EpubReaderActivity::openChapterXo(XoReaderBook& book) {
 
 void EpubReaderActivity::redrawPageXo(XoReaderBook& book, const bool statusBar) {
   renderer.clearScreen();
-  if (!book.drawPage(renderer, static_cast<size_t>(xoDrawnSpine), static_cast<uint32_t>(xoDrawnPage))) {
+  if (!book.drawPage(renderer, static_cast<size_t>(xoDrawnSpine), static_cast<uint32_t>(xoDrawnPage),
+                     SETTINGS.smoothText != 0)) {
     LOG_ERR("ERS", "XOReader could not draw ch %d p %d", xoDrawnSpine, xoDrawnPage);
   }
   if (statusBar) renderStatusBar();

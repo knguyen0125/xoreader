@@ -1101,6 +1101,15 @@ void loop() {
         // CMD:SCREEN: the name of the open screen, so that a test script
         // sends its keys only where they belong.
         logSerial.printf("SCREEN_IS %s\n", activityManager.screenName().c_str());
+      } else if (cmd.startsWith("MV ")) {
+        // CMD:MV from|to: renames a file or a folder; makes the folder of `to`.
+        const int bar = cmd.indexOf('|');
+        const String from = cmd.substring(3, bar), to = cmd.substring(bar + 1);
+        const String dir = to.substring(0, to.lastIndexOf('/'));
+        const bool ok = bar > 3 && Storage.exists(from.c_str()) && !Storage.exists(to.c_str()) &&
+                        (dir.length() == 0 || Storage.ensureDirectoryExists(dir.c_str())) &&
+                        Storage.rename(from.c_str(), to.c_str());
+        logSerial.printf("MV_%s %s\n", ok ? "OK" : "FAILED", to.c_str());
       } else if (cmd.startsWith("LS ")) {
         // CMD:LS path: the names and sizes in a folder.
         const String path = cmd.substring(3);

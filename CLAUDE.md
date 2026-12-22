@@ -4,7 +4,7 @@ This file tells a new agent (or person) what XOReader is, what is done, how to b
 
 **Rule: keep this file current.** When a change adds a feature, a measurement, a pitfall or an open task, update the matching section in the same commit. Update the "Last updated" line.
 
-Last updated: 2026-12-22 (Prepare Books in Settings and in the hold menus; OPDS only in File Transfer).
+Last updated: 2026-12-22 (fonts from /fonts, font build in xoreader/fonts, Text Settings with the engine).
 
 ## 1. What XOReader is
 
@@ -31,6 +31,7 @@ Paths below are relative to `xoreader/`, but `src/...`, `lib/...` and `platformi
 | Reader core (book open, layout cache, page drawing) | `sim/core/reader.{h,cpp}` |
 | Host tools: `xo-render`, `xo-sim`, `se-probe` | `sim/` |
 | Firmware part | `src/activities/reader/Xo*.{h,cpp}`, `EpubReaderActivity.cpp` (`renderBookXo`, `prepareXo`), `env:xoreader` in `platformio.ini` |
+| Font build (scripts only; it downloads the sources) | `fonts/` (`fonts/README.md`) |
 | Decisions (ADRs) | `decisions/` |
 | Report of the night of 2026-12-22 (memory, speed, endnotes, dictionary), for people | (private page) |
 | Test books | `tests/se-probe/` (28 CSS checks), `tests/se-features/` (feature book with a checklist) |
@@ -43,12 +44,12 @@ Paths below are relative to `xoreader/`, but `src/...`, `lib/...` and `platformi
 | Area | State |
 |---|---|
 | CSS | Selectors and cascade origins, `:not()`, `:has()` (chapter pre-pass), `[attr^= $= *=]`, `::first-letter` drop caps, `letter-spacing`, `line-height` (book CSS followed; the reader's `--line-height` overrides), % `text-indent`, negative margins, `visibility`. Settings are a user-origin stylesheet. `text-transform`, `sup`/`sub` at 0.75 em, centered blocks, insets, % top margins, lists, tables (borders, whole rows, repeated `thead`), `!important` stored apart. The built-in sheet is in flash (`BuiltInSheet.inc`). |
-| Text | Anti-aliasing is a reader option, **off by default** (`Options.antialias`; host `--aa`; the firmware sets it to off). Off: black and white, ink at ≥ 50 % coverage (`FrameFormat::X4Sharp`). On: aa4, 4 gray levels. Size in pt (default 14). Glyph positions in 1/16 px. Hyphenation off by default. |
-| Fonts | `.cpfont` read on demand through small caches. Real small caps, old-style and fraction figures, ff/ffi/ffl ligatures (U+EB00 blocks and U+FB00–FB04 from `scripts/figure_blocks.py`). |
+| Text | Anti-aliasing is a reader option, **off by default** (`Options.antialias`; host `--aa`; on the X4 in Text Settings). Off: black and white, ink at ≥ 50 % coverage (`FrameFormat::X4Sharp`). On: aa4, 4 gray levels. Size in pt (default 14). Glyph positions in 1/16 px. Hyphenation off by default. |
+| Fonts | `.cpfont` read on demand through small caches. Real small caps, old-style and fraction figures, ff/ffi/ffl ligatures (U+EB00 blocks and U+FB00–FB04 from `fonts/figures.py`). |
 
 ### Product POC: CrossPoint with the XOReader engine
 
-Build: `~/.platformio/penv/bin/pio run -e xoreader` in the repository folder. PlatformIO links the engine from `xoreader/`. `src/activities/reader/XoReaderBook.{h,cpp}` opens the book with the engine; `EpubReaderActivity::renderBookXo` lays out and draws pages. On the X4 it reads the feature book: page turns, chapter changes, CrossPoint's status bar and menu. Endnotes and word lookup work in a panel over the page (below). Not done yet: clippings, KOReader sync, AA, landscape, reader margin and line-height settings.
+Build: `~/.platformio/penv/bin/pio run -e xoreader` in the repository folder. PlatformIO links the engine from `xoreader/`. `src/activities/reader/XoReaderBook.{h,cpp}` opens the book with the engine; `EpubReaderActivity::renderBookXo` lays out and draws pages. On the X4 it reads the feature book: page turns, chapter changes, CrossPoint's status bar and menu. Endnotes and word lookup work in a panel over the page (below). Not done yet: clippings, KOReader sync, landscape.
 
 **Memory design (lean mode, `Options::leanMemory`).** What each phase holds:
 
@@ -91,6 +92,18 @@ Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the no
 | Words | `openPageWords` gives each word's box and plain text. CrossPoint's `Dictionary` (StarDict) looks the word up; `cleanMarkup` makes the definition well-formed. A word cut at a line end is joined. |
 | Dictionary files | `/dictionaries/<name>/` on the SD card, selected in Settings -> Reader. The user's card has none yet. `scripts/x4-test-dictionary.py` sends a small test one (`/dictionaries/xo-test`). |
 | Host test | `xo-panel --notes / --anchors / --show / --text` (`sim/headless/xo_panel.cpp`), run by `test.sh`. |
+
+**Fonts and Text Settings (2026-12-22).**
+
+| Topic | How it works |
+|---|---|
+| Font families | The engine reads any `.cpfont` family in `/fonts/<family>` or `/.fonts/<family>` (CrossPoint's registry, `SdCardFontSystem::selectReaderFamily`). Also the families of CrossPoint's Manage Fonts: capitals in place of small caps, headings in the nearest size. Without a valid selection: `XO-Bitter-CJK`, `XO-Bitter`, or the first family. CrossPoint's own renderer never loads the reader font (memory). |
+| Settings | `EpubReaderActivity::layoutXo` turns `SETTINGS` into `XoReaderBook::Layout`; the engine takes them as `xo::Options`. Alignment and line height are a user stylesheet, the others are in `LayoutParams` (`setTextOptions`). New ones: `dropCaps`, `smallCaps`, `oldstyleFigures`, `ligatures` (all on), `smoothText` (off). CrossPoint's other fields keep their meaning; line spacing 7 and indent 6 are "Book's Style". |
+| Indent and extra spacing | For a `<p>` outside lists and tables. A paragraph for which the book sets indent 0 (after a heading, in verse) keeps it. Extra spacing: at least half a line after each paragraph; a larger margin of the book wins. |
+| Screen | `XoTextSettingsActivity` (tabs Font, Size, Layout, Style). Its sample is laid out by the engine as a panel over an open book: the reader's, else `/xo/book.epub`, else the newest recent book. A change takes 0.2 s (0.4-0.6 s after a new font or size) + the refresh. |
+| Position | The reading position is a character of the chapter's text (`progress.bin`, offset), so a change of the settings opens the same text (`Reader::pageForChar`, `buildToChar`). It stays until a page turn (`xoKeptText`). |
+| Old page files | When the settings change, the background work deletes the pages of the old ones, after it prepared the next chapters (`Reader::removeOldPages`, about 70 ms for each chapter; `gens.bin` lists the settings that have pages). Every prepared book must be prepared again. |
+| Anti-aliasing | Style tab, off by default. The page shows after the normal refresh; the gray edges come 0.43 s later (planes 0.21, refresh 0.145, restore 0.07 s). A press before them skips them. |
 
 **Reading without a wait (2026-12-22).** Chapters are laid out before the reader needs them.
 
@@ -136,11 +149,11 @@ A restored tag of the state before this work: `v0.1.0-night-100kb` in both repos
 
 Testing on the X4: start each run with reader menu -> Delete Book Cache (it deletes CrossPoint's and the engine's cache), so results are not from warm caches. The sleep timer is off on the user's X4 (Settings -> Display).
 
-Drive the X4 from the Mac: `scripts/x4-drive.py` flashes, records and sends lines from a command file (`CMD:KEY NEXT|PREV|CONFIRM|BACK|HOME`, `CMD:SCREENSHOT`, `SLEEP s`); screenshots are saved as PNG. Easier: `scripts/x4-session.sh NAME [firmware.bin]` (flash and record to `out/x4-backup/NAME.log`), then `scripts/x4-keys.sh CONFIRM:4 "NEXT*5:0.8" SHOT`. Start each command line with `@SCREEN` (`@Home`, `@EpubReader`, `@EpubReaderMenu`...): see pitfall 36. `scripts/x4-times.py LOG` lists page turns and background work. `HOLD` is a long press of Confirm. More test commands: `CMD:SCREEN`, `CMD:LS path`, `CMD:DICT folder`. On CrossPoint's home screen, BACK is "Resume"; in the reader, CONFIRM opens the menu.
+Drive the X4 from the Mac: `scripts/x4-drive.py` flashes, records and sends lines from a command file (`CMD:KEY NEXT|PREV|CONFIRM|BACK|HOME`, `CMD:SCREENSHOT`, `SLEEP s`); screenshots are saved as PNG. `CMD:MV from|to` renames a file on the card. Easier: `scripts/x4-session.sh NAME [firmware.bin]` (flash and record to `out/x4-backup/NAME.log`), then `scripts/x4-keys.sh CONFIRM:4 "NEXT*5:0.8" SHOT`. Start each command line with `@SCREEN` (`@Home`, `@EpubReader`, `@EpubReaderMenu`...): see pitfall 36. `scripts/x4-times.py LOG` lists page turns and background work. `HOLD` is a long press of Confirm. More test commands: `CMD:SCREEN`, `CMD:LS path`, `CMD:DICT folder`. On CrossPoint's home screen, BACK is "Resume"; in the reader, CONFIRM opens the menu.
 
 ### Device state now
 
-The X4 runs the firmware of commit `3136e4e6` (with the pause; copy: `out/x4-backup/xoreader-pause.bin`). To go back to the state before the pause, flash `out/x4-backup/xoreader-prepare-ahead.bin` (commit `efc34f32`); to CrossPoint 2.1.0, `out/x4-backup/crosspoint-2.1.0-x3-x4.bin`; to the state after the night of 2026-12-22, `out/x4-backup/xoreader-v0.1.0-night-100kb.bin`.
+The X4 runs the firmware with Text Settings of 2026-12-22 (copy: `out/x4-backup/xoreader-text-settings.bin`). It reads its fonts from `/fonts/XO-Bitter-CJK`. Older firmware needs them in `/xo/fonts` with their old names (`ND_Bitter_M_SC_CJK_14.cpfont`...): move them back first (`CMD:MV`). Older versions: `out/x4-backup/xoreader-pause.bin` (commit `3136e4e6`), `xoreader-prepare-ahead.bin` (`efc34f32`), `xoreader-v0.1.0-night-100kb.bin`; CrossPoint 2.1.0: `crosspoint-2.1.0-x3-x4.bin`.
 
 ### To-do (in priority order)
 
@@ -154,7 +167,10 @@ New after the night of 2026-12-22:
 - **"Book data" costs 200-350 ms before each new chapter** (OPF, TOC, ZIP list and stylesheet are read again). Idea: keep the parsed stylesheet in a cache file.
 - **Test Up and Down in the word selection by hand.** The serial test keys have only Next and Previous.
 - **The menu shows "Create Clipping", which does nothing with the engine yet.**
-- **CrossPoint's text settings do nothing yet with the engine, except** font size, screen margin, hyphenation and alignment (Justify, Left, Book's Style). Human wants to integrate or change them (asked on 2026-12-22, not started). The engine's user stylesheet (`userStylesheetText`: line height, indentation, paragraph spacing) is the place, not the built-in CSS: a value set by the reader wins over the book, "book" follows it. Embedded style off, word spacing, focus reading, font family and publisher fonts need new engine code.
+- **Drop caps with a large line spacing** end below the top of the first line: the largest font file is 27 pt. Idea: one more size with capitals only.
+- **A font family of CrossPoint's Manage Fonts is tested on the Mac only** (`ND_Bitter_M`, 6 sizes, no small caps).
+- **`xoreader-fonts` on GitHub:** a release with the built fonts and a manifest, for Manage Fonts. Human wants it at the end of this work, after a separate approval.
+- **Side indents of quotes and lists** (2 em and 1.5 em): Human thinks that they are a little too large on the X4, and put this aside for now.
 - **Font file format:** records and images of common letters next to each other would cut the remaining reads of cold pages.
 
 Older items:
@@ -166,14 +182,14 @@ Older items:
 4. **A press kept during the gray pass (AA on) turns to a page that is not prepared** (+70–350 ms of drawing).
 5. **Cold-boot drawing is slow.** After a restart the glyph cache is empty: the first pages draw in 100–600 ms instead of under 100 ms. The cover decode on a cold title page took 4.2 s.
 6. **Layout speed.** Cold chapter layout is 0.3–3 s (an advance table is one idea).
-7. **AA setting in a menu or settings file.** It is a firmware constant now (the user's choice "Firmware for now").
+7. (Done: anti-aliasing is in Text Settings.)
 8. (Done or dropped with the POC report.)
 9. **ADR 0001 (accepted): hybrid glyph path with a new `.xofont` format and its own converter.** Production quality, with a local `test.sh`. KOReader-like search is not in scope. The X4 limits it waited for are now known (section 5).
 10. **Later:** reading position saved over restarts, a book block for very long books (the 642-chapter book needs 140 KB), refresh-frequency setting (the user chose a full refresh every 10th page), a reader UI (the spike has none).
 
 ## 3. Build and test (host)
 
-**Run `xoreader/test.sh` before every commit that touches `xoreader/`.** It builds the host tools, checks that the engine uses no CrossPoint header, checks `BuiltInSheet.inc`, runs the CSS probe, and compares 1,205 rendered pages (the feature book with and without AA, plus 10 corpus books at `--work 64`) and the page counts with `tests/golden`. About 30 s. After an intended change: look at the new pages in `out/test/changed/` (the old feature book pages are in `tests/golden/feature/`), then run `./test.sh --update` and commit the new references with the change. The corpus books are listed in `tests/golden/corpus.txt` (not in git; `$CORPUS`, default `~/books`).
+**Run `xoreader/test.sh` before every commit that touches `xoreader/`.** It builds the host tools, checks that the engine uses no CrossPoint header, checks `BuiltInSheet.inc`, runs the CSS probe, and compares 1,385 rendered pages (the feature book with and without AA and with three sets of text settings, plus 10 corpus books at `--work 64`) and the page counts with `tests/golden`. About 30 s. After an intended change: look at the new pages in `out/test/changed/` (the old feature book pages are in `tests/golden/feature/`), then run `./test.sh --update` and commit the new references with the change. The corpus books are listed in `tests/golden/corpus.txt` (not in git; `$CORPUS`, default `~/books`).
 
 
 ```sh
@@ -199,7 +215,7 @@ Warning: Flash only the app at 0x10000. Do not erase or write other regions. The
 | Port | `/dev/cu.usbmodem*` (was `/dev/cu.usbmodem1`) |
 | Full flash backup (verified) | `out/x4-backup/witch-reader-full-2026-12-20.bin` |
 | CrossPoint 2.1.0 app (baseline) | `out/x4-backup/crosspoint-2.1.0-x3-x4.bin` |
-| SD card | `/xo/book.epub`, `/xo/fonts/*.cpfont`, `/xo/cache/`. Stage with `scripts/stage-x4-sd.sh`. |
+| SD card | `/fonts/XO-Bitter-CJK/*.cpfont`, `/xo/book.epub` (sample book), `/.crosspoint/xo/` (caches). Stage with `scripts/stage-x4-sd.sh`. |
 
 Flash and read the log:
 
@@ -264,9 +280,11 @@ These numbers come from the "spike", with another memory set-up. Section 2 has t
 32. **Cache files are written under a temporary name and renamed when complete.** On FAT, a file that a power loss cuts off while it is rewritten in place can stay broken for good (CrossPoint issue #2275).
 33. **An empty object file breaks the link, not the build.** A stopped PlatformIO build left 0-byte `.o` files in `.pio` and in `.cache`; the next link reported missing symbols of unrelated code. Delete the 0-byte files in both folders and build again.
 34. **Never write `fonts.bin` or `glyphs.bin` from empty caches.** The writer replaces the file. Check first that the caches are in use (`layoutCachesInUse`).
-35. **Fonts:** `.cpfont` files come from `scripts/build-cpfonts.sh` (needs the crosspoint-reader font pipeline). Ligatures and figure blocks come from `scripts/figure_blocks.py`. The fonts use autohinting and `--darken-aa`, so about 84 % of ink pixels are black.
+35. **Fonts:** `.cpfont` files come from `fonts/build.sh`. Ligatures and figure blocks come from `fonts/figures.py`. The output must stay byte for byte the same for the same sources: the golden pages use it. The fonts use autohinting and `--darken-aa`, so about 84 % of ink pixels are black.
 36. **Never send blind keys to the X4.** Keys sent during a restart got lost, the next ones opened File Transfer and "Join Network", and the X4 tried a saved Wi-Fi network. `x4-drive.py` now asks for the open screen before each key and drops the rest on another screen. Menus remember their last row: take a screenshot before Confirm (`NEXT`, `CONFIRM` without one set a bookmark on 2026-12-22). A screenshot during background work or a page draw is incomplete or cut at the right edge: wait for `[PREP] end`.
 37. **Free the layout's font tables before an image decode.** The decoder takes about 40 KB of heap next to the lent frame buffer. With the tables still loaded, "Prepare Book" left only 17.8 KB free.
+38. **The page index of a layout has 8 KB, and large text needs more.** A chapter with more than 640 pages failed at its end, after the complete layout, and showed "20/0". The writer now moves full index parts into the page file (`PageCacheWriter::spillOldestChunk`). Test layout changes with a large size and line height too, not only at 14 pt.
+39. **A screenshot shows only the black and white frame.** The gray levels of anti-aliasing are not in it: ask Human how a page looks.
 
 ## 7. Working agreements with the user
 

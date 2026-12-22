@@ -17,7 +17,6 @@
 #include "ReaderLineSpacing.h"
 #include "SettingsList.h"
 #include "fontIds.h"
-#include "util/ParagraphIndentMigration.h"
 #include "util/PluginLocations.h"
 
 namespace {
@@ -214,7 +213,7 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
   const bool hasSavedWidth = indentSpaces.is<int>();
   const int savedWidth = hasSavedWidth ? indentSpaces.as<int>() : 0;
   paragraphIndentSpaces = migrateParagraphIndentSpaces(hasSavedWidth, savedWidth, extraParagraphSpacing != 0);
-  if (!hasSavedWidth || savedWidth < 0 || savedWidth > 5) needsResave = true;
+  if (!hasSavedWidth || savedWidth < 0 || savedWidth > PARAGRAPH_INDENT_MAX) needsResave = true;
 
   // Older files stored one combined touch mode under "touchReaderControls":
   // 0=off, 1=tap, 2=swipe, 3=inverted tap. Split it into the master toggle

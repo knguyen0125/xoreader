@@ -136,6 +136,28 @@ void snapFontPointSizeTo(const uint8_t availablePointSize) {
   SETTINGS.saveToFile();
 }
 
+#if XO_ENGINE
+// XOReader reads the font files itself (XoReaderBook). Here: only a selection
+// that exists. Without one: XOReader's own family, or the first family.
+void selectReaderFamily(const SdCardFontRegistry& registry) {
+  const SdCardFontFamilyInfo* family = registry.findFamily(SETTINGS.sdFontFamilyName);
+  for (const char* name : {"XO-Bitter-CJK", "XO-Bitter"}) {
+    if (family == nullptr) family = registry.findFamily(name);
+  }
+  for (const auto& f : registry.getFamilies()) {
+    if (family == nullptr && !f.vector) family = &f;
+  }
+  if (family == nullptr) return;
+  if (family->name != SETTINGS.sdFontFamilyName && family->name.size() < sizeof(SETTINGS.sdFontFamilyName)) {
+    LOG_DBG("SDFS", "Reader font: %s", family->name.c_str());
+    strcpy(SETTINGS.sdFontFamilyName, family->name.c_str());
+    SETTINGS.saveToFile();
+  }
+  const auto* size = family->findNearestSize(SETTINGS.fontPointSize);
+  if (size != nullptr) snapFontPointSizeTo(size->pointSize);
+}
+#endif
+
 // Built-in UI fonts and their physical point sizes (at 150 DPI, matching the
 // SD-font converter). Each is paired with a same-size SD fallback so UI text
 // in scripts the built-ins lack (CJK, Greek, Cyrillic, ...) matches the
@@ -196,6 +218,9 @@ void SdCardFontSystem::begin(GfxRenderer& renderer, const EpdFontFamily& small, 
   };
   SETTINGS.sdFontResolverCtx = this;
 
+#if XO_ENGINE
+  selectReaderFamily(registry_);
+#else
   // If user has a saved SD font selection, load it
   if (SETTINGS.sdFontFamilyName[0] != '\0') {
     const auto* family = registry_.findFamily(SETTINGS.sdFontFamilyName);
@@ -219,6 +244,7 @@ void SdCardFontSystem::begin(GfxRenderer& renderer, const EpdFontFamily& small, 
       handleMissingFamily();
     }
   }
+#endif
 
   // The optional UI faces must fit alongside the saved reader font.
   applyUiFont(renderer, SETTINGS.uiFontFamilyName);
@@ -311,6 +337,12 @@ void SdCardFontSystem::ensureLoaded(GfxRenderer& renderer, [[maybe_unused]] cons
 }
 
 void SdCardFontSystem::ensureReaderFontLoaded(GfxRenderer& renderer, const bool registryWasDirty) {
+#if XO_ENGINE
+  (void)renderer;
+  (void)registryWasDirty;
+  selectReaderFamily(registry_);
+  return;
+#endif
   const char* wantedFamily = SETTINGS.sdFontFamilyName;
 #if CROSSPOINT_VECTOR_FONTS
   // Vector (.ttf/.otf) family selected: route through the FreeInkFont path and

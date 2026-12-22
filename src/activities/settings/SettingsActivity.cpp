@@ -486,12 +486,10 @@ void SettingsActivity::toggleSelectedSetting() {
                                });
         break;
       case SettingAction::TextSettings:
-        startActivityForResult(std::make_unique<TextSettingsActivity>(renderer, mappedInput, &sdFontSystem.registry(),
-                                                                      TextSettingsActivity::Tab::Family),
-                               [this](const ActivityResult&) {
-                                 // TextSettingsActivity saves on each change; no save needed here.
-                                 rebuildSettings();
-                               });
+        startActivityForResult(makeTextSettings(renderer, mappedInput), [this](const ActivityResult&) {
+          // TextSettingsActivity saves on each change; no save needed here.
+          rebuildSettings();
+        });
         break;
       case SettingAction::Language:
         // Row labels are translated once in rebuildRowItems() and don't

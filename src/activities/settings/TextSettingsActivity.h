@@ -7,10 +7,14 @@
 #include <string>
 #include <vector>
 
+#include "SdCardFontSystem.h"
 #include "TextSettingsPreview.h"
 #include "activities/UiTabListActivity.h"
 #include "components/OptionPopup.h"
 #include "components/themes/BaseTheme.h"
+#if XO_ENGINE
+#include "XoTextSettingsActivity.h"
+#endif
 
 // Reader text settings with a shared live preview pane: tab bar
 // (Font | Size | Layout | Style) is position 0 of the Up/Down nav ring, same
@@ -116,3 +120,13 @@ class TextSettingsActivity final : public UiTabListActivity {
   int afterHeader = 0;
   int previewHeight = 0;
 };
+
+// The text settings screen of this build.
+inline std::unique_ptr<Activity> makeTextSettings(GfxRenderer& renderer, MappedInputManager& mappedInput) {
+#if XO_ENGINE
+  return std::make_unique<XoTextSettingsActivity>(renderer, mappedInput);
+#else
+  return std::make_unique<TextSettingsActivity>(renderer, mappedInput, &sdFontSystem.registry(),
+                                                TextSettingsActivity::Tab::Family);
+#endif
+}

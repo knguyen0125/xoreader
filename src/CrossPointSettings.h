@@ -11,6 +11,7 @@
 #include <cstdint>
 
 #include "util/HomeButtonInput.h"
+#include "util/ParagraphIndentMigration.h"
 #include "util/PowerButtonInput.h"
 
 class CrossPointSettings : public PersistableStore<CrossPointSettings> {
@@ -132,6 +133,9 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     LINE_SPACING_145 = 4,
     LINE_SPACING_160 = 5,
     LINE_SPACING_175 = 6,
+#if XO_ENGINE
+    LINE_SPACING_BOOK = 7,  // XOReader: the book's CSS
+#endif
     LINE_COMPRESSION_COUNT
   };
   enum PARAGRAPH_ALIGNMENT {
@@ -293,6 +297,17 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // Text rendering settings
   uint8_t extraParagraphSpacing = 1;
   uint8_t paragraphIndentSpaces = 2;
+#if XO_ENGINE
+  static constexpr uint8_t PARAGRAPH_INDENT_BOOK = PARAGRAPH_INDENT_MAX;  // XOReader: the book's CSS
+  // XOReader: typography that a book or its font asks for.
+  uint8_t dropCaps = 1;
+  uint8_t smallCaps = 1;
+  uint8_t oldstyleFigures = 1;
+  uint8_t ligatures = 1;
+  // Gray edges for the engine's text: smoother, but a slower page turn. Not
+  // textAntiAliasing: that one is on by default.
+  uint8_t smoothText = 0;
+#endif
   static constexpr uint8_t WORD_SPACING_MIN = 50;
   static constexpr uint8_t WORD_SPACING_MAX = 200;
   static constexpr uint8_t WORD_SPACING_STEP = 25;

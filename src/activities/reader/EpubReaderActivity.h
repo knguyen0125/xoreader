@@ -22,7 +22,7 @@
 #include "components/OptionPopup.h"
 
 #if XO_ENGINE
-class XoReaderBook;
+#include "XoReaderBook.h"
 #endif
 
 class EpubReaderActivity final : public ReaderActivity {
@@ -246,15 +246,18 @@ class EpubReaderActivity final : public ReaderActivity {
 #if XO_ENGINE
   // XOReader POC: lays out and draws the current page with the XOReader
   // engine instead of Section/Page (renderBook's tail).
+  static XoReaderBook::Layout layoutXo(int marginTop, int marginRight, int marginBottom, int marginLeft);
   static XoReaderBook* openBookXo(const std::string& path, GfxRenderer& renderer, int marginTop, int marginRight,
                                   int marginBottom, int marginLeft);
   friend class XoPrepareActivity;  // the same margins and settings, thus the same page files
+  friend class XoTextSettingsActivity;
   void renderBookXo(int marginTop, int marginRight, int marginBottom, int marginLeft);
   // Lays out what the page to show needs, behind the "Indexing" box only when
   // it takes longer than kXoBoxAfterMs. False: the end of the book.
   bool openChapterXo(XoReaderBook& book);
   // The page on the screen, drawn into the frame buffer again (no refresh).
   void redrawPageXo(XoReaderBook& book, bool statusBar);
+  void showSmoothPageXo(XoReaderBook& book);
   // While the reader reads: completes this chapter and prepares the next ones
   // (render task). prepareTickXo() asks for it in the main loop, and
   // noteInputXo() stops it at the first contact of a button.
@@ -269,6 +272,11 @@ class EpubReaderActivity final : public ReaderActivity {
   std::atomic<bool> xoPreparing{false};
   std::atomic<bool> xoStop{false};
   std::atomic<unsigned long> xoStoppedMs{0};
+  // The text position that a page was opened with. It stays the reading
+  // position until a page turn, so larger text and back is the same page.
+  std::optional<uint32_t> xoKeptText;
+  int xoKeptSpine = -1;
+  int xoKeptPage = -1;
   uint32_t xoDrawnSerial = 0;  // the book of the page on the screen (0: none)
   int xoDrawnSpine = 0;
   int xoDrawnPage = 0;
