@@ -8,7 +8,7 @@
 
 XOReader is built on the FreeInk SDK. It needs a book engine that applies a book's CSS correctly (aim "Correct") and normalizes bad CSS (aim "Delightful"). Must XOReader extend the SDK's engine, FreeInkBook, or write a new engine?
 
-The baseline of 2026-12-20 ([baseline/README.md](../baseline/README.md)) measured FreeInkBook `3b5b9b6` as it is:
+The baseline of 2026-12-20 (`baseline/README.md`, now only in the git history (tag `before-one-repo` of crosspoint-plugin)) measured FreeInkBook `3b5b9b6` as it is:
 
 | Area | Result |
 |---|---|
@@ -84,7 +84,7 @@ Chosen option: **1, extend FreeInkBook**, because the baseline shows that its pi
 
 ## Links
 
-* [Baseline: FreeInk SDK as it is](../baseline/README.md)
+* Baseline: FreeInk SDK as it is (`baseline/README.md`, in the git history)
 * [ADR 0001: Render text with a hybrid glyph path](0001-render-text-with-a-hybrid-glyph-path.md)
 * [ADR 0002: Use pre-rendered bitmap fonts](0002-use-pre-rendered-bitmap-fonts.md)
 * FreeInk SDK `libs/book/FreeInkBook/src/css/Css.cpp`, `src/layout/ChapterLayout.cpp`

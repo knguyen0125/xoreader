@@ -1,0 +1,3 @@
+# XOReader's own style: CrossPoint's formatter leaves this folder alone.
+DisableFormat: true
+SortIncludes: Never

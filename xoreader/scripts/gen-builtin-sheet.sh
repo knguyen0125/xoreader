@@ -7,7 +7,7 @@ BOOK="$ROOT/engine/FreeInkBook"
 TMP="$(mktemp -d)"
 [ -f "$ROOT/build/xo/obj/miniz_impl.o" ] || "$ROOT/scripts/build.sh" >/dev/null
 c++ -std=c++17 -DXO_NO_COMPILED_SHEET -I"$BOOK/include" -I"$BOOK/third_party/miniz" \
-  -I"$ROOT/freeink-sdk/libs/font/FreeInkFont/include" "$BOOK/tools/gen_builtin_sheet.cpp" \
+  -I"$ROOT/../freeink-sdk/libs/font/FreeInkFont/include" "$BOOK/tools/gen_builtin_sheet.cpp" \
   "$BOOK/src/css/Css.cpp" "$BOOK/src/epub/ZipCatalog.cpp" "$ROOT/build/xo/obj/miniz_impl.o" -o "$TMP/gen"
 "$TMP/gen" > "$TMP/BuiltInSheet.inc"
 if [ "$1" = "--check" ]; then

@@ -88,8 +88,6 @@ int main(int argc, char** argv) {
     else if (arg == "--hyphenate") options.hyphenate = true;
     else if (arg == "--aa") options.antialias = true;
     else if (arg == "--no-repeat-thead") options.repeatTableHeader = false;
-    else if (arg == "--left") options.justify = false;
-    else if (arg == "--fonts" && a + 1 < argc) options.fontDir = argv[++a];
     else if (arg == "--cpfont" && a + 1 < argc) options.cpfontDir = argv[++a];
     else if (arg == "--align" && a + 1 < argc) options.align = argv[++a];
     else if (arg == "--indent" && a + 1 < argc) options.indent = argv[++a];

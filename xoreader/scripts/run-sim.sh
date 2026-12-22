@@ -4,7 +4,6 @@
 #   scripts/run-sim.sh [--scale N] [--size PT] book.epub
 set -e
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-VARIANT="${VARIANT:-xo}"
-[ -x "$ROOT/build/$VARIANT/bin/xo-sim" ] || VARIANT="$VARIANT" "$ROOT/scripts/build.sh"
+[ -x "$ROOT/build/xo/bin/xo-sim" ] || "$ROOT/scripts/build.sh"
 cd "$ROOT"
-exec "$ROOT/build/$VARIANT/bin/xo-sim" "$@"
+exec "$ROOT/build/xo/bin/xo-sim" "$@"

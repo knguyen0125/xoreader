@@ -28,9 +28,23 @@ FEATURE="$ROOT/build/se-features/test-author_xoreader-feature-test.epub"
 fail=0
 
 echo "== build"
+mkdir -p "$ROOT/out"
 scripts/build.sh >/dev/null
-VARIANT=baseline scripts/build.sh >/dev/null
-echo "   xo and baseline variants built"
+echo "   built"
+
+# XOReader must be able to leave CrossPoint: the engine and the reader core
+# include no header of the firmware (src/ and lib/ of this repository).
+echo "== border to CrossPoint"
+git -C "$ROOT/.." ls-files src lib | grep '\.h$' | sed 's|.*/||' | sort -u >"$ROOT/out/firmware-headers.txt"
+find engine sim -name '*.h' | sed 's|.*/||' | sort -u >"$ROOT/out/own-headers.txt"
+used="$(grep -rhoE '^ *# *include *[<"][^>"]+' engine/FreeInkBook/include engine/FreeInkBook/src engine/font sim | sed -E 's|.*[<"]||; s|.*/||' | sort -u |
+  comm -12 - "$ROOT/out/firmware-headers.txt" | comm -23 - "$ROOT/out/own-headers.txt")"
+if [ -n "$used" ]; then
+  echo "   headers of the firmware in the engine: $used"
+  fail=1
+else
+  echo "   no header of the firmware"
+fi
 
 # The memory checker finds writes outside a block, which a normal host run
 # survives and the X4 does not.

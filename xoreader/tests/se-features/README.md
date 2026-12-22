@@ -9,7 +9,7 @@ An SE-style EPUB with one test for each Standard Ebooks (SE) pattern, plus cases
 ## Build and view
 
 ```sh
-tests/se-features/build.sh                     # lint, build, render with the xo and baseline builds at 14 pt
+tests/se-features/build.sh                     # lint, build, render at 14 pt
 SIZE=7 tests/se-features/build.sh              # another body size, in pt
 scripts/run-sim.sh build/se-features/test-author_xoreader-feature-test.epub
 ```
@@ -17,8 +17,7 @@ scripts/run-sim.sh build/se-features/test-author_xoreader-feature-test.epub
 | Output | Path |
 |---|---|
 | EPUB | `build/se-features/test-author_xoreader-feature-test.epub` |
-| Pages, XOReader engine | `out/se-features/xo/test-author_xoreader-feature-test/` |
-| Pages, baseline (SDK engine) | `out/se-features/baseline/test-author_xoreader-feature-test/` |
+| Pages, XOReader engine | `out/se-features/test-author_xoreader-feature-test/` |
 
 Notes:
 

@@ -90,7 +90,6 @@ int32_t HostCacheStorage::readBackAt(uint32_t offset, void* dst, uint32_t len) {
   return n;
 }
 
-#if XO_ENGINE
 bool HostCacheStorage::rewindWrite(uint32_t size) {
   return writeFile_ != nullptr && fflush(writeFile_) == 0 && ftruncate(fileno(writeFile_), size) == 0 &&
          fseeko(writeFile_, static_cast<off_t>(size), SEEK_SET) == 0;
@@ -108,6 +107,5 @@ bool HostCacheStorage::swapIn(uint32_t offset, void* dst, uint32_t len) {
   memcpy(dst, swap_.data() + offset, len);
   return true;
 }
-#endif
 
 }  // namespace xo

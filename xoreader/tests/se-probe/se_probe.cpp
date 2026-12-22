@@ -157,7 +157,6 @@ int main(int argc, char** argv) {
     if (arg == "--dump") dump = true;
     else if (arg == "--strict") strict = true;
     else if (arg == "--out" && a + 1 < argc) outDir = argv[++a];
-    else if (arg == "--fonts" && a + 1 < argc) options.fontDir = argv[++a];
     else if (arg == "--cpfont" && a + 1 < argc) options.cpfontDir = argv[++a];
     else if (arg == "--no-hyphenate") options.hyphenate = false;
     else if (arg == "--hyphenate") options.hyphenate = true;

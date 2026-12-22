@@ -1,27 +1,21 @@
 #!/bin/sh
 # Builds the XOReader simulator on the host: the book engine, FreeInkFont from
-# the freeink-sdk submodule, the simulator core, xo-render, xo-sim (needs
-# SDL2) and the SE probe. Same compiler style as the FreeInk host tests.
+# the repository's freeink-sdk submodule, the simulator core, xo-render, xo-sim
+# (needs SDL2) and the SE probe. Same compiler style as the FreeInk host tests.
 #
-#   scripts/build.sh                    # VARIANT=xo: XOReader's engine (engine/FreeInkBook)
-#   VARIANT=baseline scripts/build.sh   # the SDK's FreeInkBook, unchanged
+#   scripts/build.sh
 #   PROFILE=standard scripts/build.sh   # default PROFILE=small, the X4 profile
+#   BUILD_NAME=asan scripts/build.sh    # another output folder
 #
-# Output: build/<variant>/bin
+# Output: build/<name>/bin (default name: xo)
 set -e
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-SDK="$ROOT/freeink-sdk/libs"
-FONT="$SDK/font/FreeInkFont"
-VARIANT="${VARIANT:-xo}"
-case "$VARIANT" in
-  xo) BOOK="$ROOT/engine/FreeInkBook"; VARIANT_FLAG="-DXO_ENGINE=1"; VARIANT_SRCS="$ROOT/engine/font/CpFont.cpp" ;;
-  baseline) BOOK="$SDK/book/FreeInkBook"; VARIANT_FLAG=""; VARIANT_SRCS="" ;;
-  *) echo "VARIANT must be xo or baseline" >&2; exit 1 ;;
-esac
-BUILD="$ROOT/build/${BUILD_NAME:-$VARIANT}"
+FONT="$ROOT/../freeink-sdk/libs/font/FreeInkFont"
+BOOK="$ROOT/engine/FreeInkBook"
+BUILD="$ROOT/build/${BUILD_NAME:-xo}"
 mkdir -p "$BUILD/obj" "$BUILD/bin"
 
-if [ ! -f "$BOOK/src/FreeInkBook.cpp" ]; then
+if [ ! -f "$FONT/src/TtfFont.cpp" ]; then
   echo "freeink-sdk is missing: run git submodule update --init" >&2
   exit 1
 fi
@@ -50,8 +44,8 @@ SDK_SRCS="$BOOK/src/FreeInkBook.cpp $BOOK/src/BookCatalog.cpp $BOOK/src/epub/Zip
   $BOOK/src/epub/PackageParsers.cpp $BOOK/src/epub/ImageProbe.cpp $BOOK/src/text/EntityFilter.cpp \
   $BOOK/src/text/Hyphenator.cpp $BOOK/src/css/Css.cpp $BOOK/src/layout/ChapterLayout.cpp \
   $BOOK/src/cache/PageCache.cpp $BOOK/src/render/ImageRenderer.cpp $FONT/src/TtfFont.cpp $BOOK/src/render/PageRenderer.cpp"
-CORE_SRCS="$ROOT/sim/core/host_storage.cpp $ROOT/sim/core/png.cpp $ROOT/sim/core/reader.cpp $ROOT/sim/core/panel.cpp $VARIANT_SRCS"
-CXX_FLAGS="$OPT -std=c++17 -Wall -Wextra $PROFILE_FLAG $VARIANT_FLAG ${XO_EXTRA_FLAGS:-} $INCLUDES"
+CORE_SRCS="$ROOT/sim/core/host_storage.cpp $ROOT/sim/core/png.cpp $ROOT/sim/core/reader.cpp $ROOT/sim/core/panel.cpp $ROOT/engine/font/CpFont.cpp"
+CXX_FLAGS="$OPT -std=c++17 -Wall -Wextra $PROFILE_FLAG ${XO_EXTRA_FLAGS:-} $INCLUDES"
 
 OBJS=""
 rm -f "$BUILD/failed"
@@ -66,7 +60,7 @@ C_OBJS="$BUILD/obj/miniz_impl.o $BUILD/obj/expat_xmlparse.o $BUILD/obj/expat_xml
   $BUILD/obj/unibreak_impl.o $BUILD/obj/pngle_impl.o $BUILD/obj/tjpgd_impl.o"
 
 c++ $CXX_FLAGS -Werror "$ROOT/sim/headless/xo_render.cpp" $OBJS $C_OBJS -o "$BUILD/bin/xo-render"
-echo "built $BUILD/bin/xo-render (variant $VARIANT, profile ${PROFILE:-small})"
+echo "built $BUILD/bin/xo-render (profile ${PROFILE:-small})"
 c++ $CXX_FLAGS -Werror "$ROOT/sim/headless/xo_panel.cpp" $OBJS $C_OBJS -o "$BUILD/bin/xo-panel"
 
 if [ -f "$ROOT/tests/se-probe/se_probe.cpp" ]; then

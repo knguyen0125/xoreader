@@ -3,7 +3,6 @@
 // definition. See Reader::openNote and Reader::openPanelText in reader.h.
 #include "reader.h"
 
-#if XO_ENGINE
 
 #include <algorithm>
 #include <cctype>
@@ -924,4 +923,3 @@ std::string Reader::openPageWordText(const PageWord& word) const {
 
 }  // namespace xo
 
-#endif  // XO_ENGINE

@@ -22,9 +22,7 @@
 #include <string>
 #include <vector>
 
-#if XO_ENGINE
 #include "CpFont.h"
-#endif
 #if !defined(ARDUINO)
 #include "host_storage.h"
 #endif
@@ -35,8 +33,7 @@ using freeink::book::BookStatus;
 using freeink::book::Page;
 
 struct Options {
-  std::string fontDir = "assets/fonts/Bitter";            // baseline engine: TTF files
-  std::string cpfontDir = "out/fonts/ND_Bitter_M_SC";     // XOReader engine: .cpfont family (ADR 0002)
+  std::string cpfontDir = "out/fonts/ND_Bitter_M_SC";     // .cpfont family (ADR 0002)
   std::string cacheDir = "out/cache";
   int16_t pageWidth = 480;   // X4 portrait
   int16_t pageHeight = 800;
@@ -45,7 +42,6 @@ struct Options {
   bool hyphenate = false;    // built-in en-US patterns; --hyphenate turns them on
   bool antialias = false;    // XOReader: 4 gray levels (--aa); off: black and white, ink at >= 50 % coverage
   bool repeatTableHeader = true;  // XOReader: repeat <thead> rows on continued pages
-  bool justify = true;       // baseline engine only (LayoutParams::defaultAlign)
   // XOReader engine: reader settings become a user-origin stylesheet.
   // A value ending in "!" is forced (!important) over the book's CSS.
   std::string align = "justify";  // book | justify | left, optional "!"
@@ -72,7 +68,7 @@ struct Options {
   int16_t marginLeft = -1;
 };
 
-// The user stylesheet text for `options` (empty for the baseline engine).
+// The user stylesheet text for `options`.
 std::string userStylesheetText(const Options& options);
 
 // One chapter (spine item). Small: a long book has hundreds.
@@ -186,10 +182,8 @@ class Reader {
     layoutScratch_ = mem;
     layoutScratchSize_ = mem != nullptr ? size : 0;
   }
-#if XO_ENGINE
   // Use a font family that the caller loaded (the device reads it from SD).
   void useFonts(CpFamily* family) { externalFonts_ = family; }
-#endif
   // Renders a page into any frame target (the X4 passes use its plane formats).
   BookStatus renderPageTo(size_t chapterIndex, uint32_t pageIndex, const freeink::book::FrameTarget& target);
   // Several passes over one page (the X4's 4-level page): open the page
@@ -204,12 +198,9 @@ class Reader {
   bool openPageHasImages() const;
   void endPage();
   // XOReader: the open page's glyph store use, and whether its draw list is complete.
-#if XO_ENGINE
   size_t pageStoreUsed() const { return family_ != nullptr ? family_->pageStoreUsed() : 0; }
   size_t pageStoreCap() const { return family_ != nullptr ? family_->pageStoreCap() : 0; }
   bool drawListComplete() const { return drawList_.complete; }
-#endif
-#if XO_ENGINE
   // --- The panel: a small text laid out alone, drawn over a page. ---------
   // An endnote needs only its own bytes: no layout of the note file, however
   // long it is. Positions of the notes are found once per file and kept in
@@ -278,12 +269,9 @@ class Reader {
   // known tags stay (mismatched ones are closed), other tags and all
   // attributes go, plain text keeps its line breaks.
   static std::string cleanMarkup(const std::string& text, bool html);
-#endif
-#if XO_ENGINE
   // Keeps the glyphs of the last pages for the next start (lean set-up).
   // layoutChapter does this too, before it uses their memory.
   void savePageGlyphs();
-#endif
   size_t layoutArenaHighWater() const { return layoutArena_.highWater(); }
   size_t sheetArenaHighWater() const { return sheetArena_.highWater(); }
   size_t sheetBytes() const { return sheetInBook_ > 0 ? 0 : sheetBuf_.size(); }  // 0: inside the book block
@@ -304,7 +292,6 @@ class Reader {
   // Looks for the chapter's cache file, without a layout: `pages` and
   // `partial` are then as in the file (0 pages, not laidOut: there is none).
   const ChapterInfo& findChapter(size_t index);
-#if XO_ENGINE
   // As buildChapter: stops `morePages` pages after the page with the element
   // `id` (the whole chapter when it has no such element).
   const ChapterInfo& buildToAnchor(size_t index, const char* id, uint32_t morePages);
@@ -340,7 +327,6 @@ class Reader {
     const ChapterInfo& c = chapters_[index];
     return c.laidOut && c.imagesReady && (!c.partial || c.status != BookStatus::Ok);  // a failed one: no second try
   }
-#endif
   // True when layoutChapter(index) needs no layout: done, or a cache file exists.
   bool chapterReady(size_t index) {
     const ChapterInfo& c = chapters_[index];
@@ -361,9 +347,7 @@ class Reader {
   const ArenaBudget& budget() const { return budget_; }
   const Options& options() const { return options_; }
   const std::string& fontDescription() const { return fontDescription_; }
-#if XO_ENGINE
   const CpFamily* cpfont() const { return family_; }
-#endif
   // Width of UTF-8 text at a size and style, with kerning, in pixels.
   int measure(const std::string& text, uint16_t sizePx, uint8_t styleFlags);
   const freeink::book::LayoutParams& params() const { return params_; }
@@ -382,7 +366,6 @@ class Reader {
   std::string cacheName(size_t index, bool second) const;
   LayoutStats stats_;
 
-#if XO_ENGINE
   // XOReader: compressed chapters and images are extracted to the cache once
   // (as CrossPoint does for chapters); ZipEntryReader then reads the copy,
   // with no 43 KB inflate state.
@@ -489,7 +472,6 @@ class Reader {
   void saveLayoutFonts();
   void endLayoutFonts();  // saves them, then frees the font tables of a layout
   static freeink::book::BookSource* redirectEntry(const freeink::book::ZipEntry& entry, void* user);
-#endif
   bool openPage(size_t chapterIndex, uint32_t pageIndex, Page* page, size_t* mark);
   BookStatus openChapterFile(freeink::book::PageCacheReader& pages, size_t index);
 
@@ -502,7 +484,6 @@ class Reader {
   Page openPage_{};
   size_t openMark_ = 0;
   bool (*allocCheck_)(size_t) = nullptr;
-#if XO_ENGINE
   struct SheetCount {
     uint32_t rules = 0, compounds = 0, declBytes = 0;
     size_t bookBytes = 0, userBytes = 0;
@@ -510,12 +491,9 @@ class Reader {
   SheetCount sheetCount_;
   void addBookSheets(freeink::book::CssStylesheetBuilder& b, bool count);
   size_t countSheet();
-#endif
   bool fits(size_t bytes) const { return allocCheck_ == nullptr || allocCheck_(bytes); }
   uint8_t* layoutScratch_ = nullptr;
-#if XO_ENGINE
   size_t xmlPoolSize_ = 0;
-#endif
   // Page index read from the file per lookup (no tables in the index block).
   bool lazyIndex() const { return layoutScratch_ != nullptr || options_.leanMemory; }
   // Layout buffers in the work block: 26.5 KB on the X4 (4-byte pointers),
@@ -528,16 +506,12 @@ class Reader {
   size_t workFront() const;
   void initRenderArena(bool whole);
   bool pageOpen_ = false;
-#if XO_ENGINE
   freeink::book::DrawList drawList_{};  // the open page's text, recorded in its first pass
-#endif
-#if XO_ENGINE
   // Images: each one decoded once into a 2-bit level file in the page cache.
   static void imageLevelsName(const freeink::book::PageImage& image, char* out, size_t cap);
   bool imageLevelsReady(const freeink::book::PageImage& image);
   bool ensureImageLevels(const freeink::book::PageImage& image);
   void drawImageLevels(const freeink::book::PageImage& image, const freeink::book::FrameTarget& target);
-#endif  // layoutBuf_: layout and render
   freeink::book::Arena bookArena_, layoutArena_, renderArena_, sheetArena_, indexArena_;
 
 #if !defined(ARDUINO)
@@ -556,19 +530,10 @@ class Reader {
   freeink::book::LayoutParams params_;
   uint32_t generation_ = 0;
 
-  struct Face {
-    std::vector<uint8_t> data;
-    std::vector<uint8_t> arenaBuf;
-    freeink::font::Arena arena;
-    freeink::font::TtfFont font;
-  };
-  std::vector<std::unique_ptr<Face>> faces_;
   freeink::font::FontChain fonts_;
-#if XO_ENGINE
   std::unique_ptr<CpFamily> cpfont_;
   CpFamily* externalFonts_ = nullptr;
   CpFamily* family_ = nullptr;  // the family in use
-#endif
   std::string fontDescription_;
   uint32_t fontPrint_ = 0;
 

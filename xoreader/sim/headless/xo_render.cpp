@@ -9,14 +9,12 @@
 //     --hyphenate      turn hyphenation on (default off); --no-hyphenate turns it off
 //     --aa             4 gray levels (default off: black and white, as the X4 default)
 //     --no-repeat-thead  XOReader: do not repeat table header rows on continued pages
-//     --left           left-aligned body text (baseline engine)
 //     --align A        XOReader: book | justify | left; add "!" to force
 //     --indent E       XOReader: book | size in em; add "!" to force
 //     --para-space E   XOReader: book | size in em; add "!" to force
 //     --line-height N  XOReader: book (default: the book's CSS) | a number; overrides the book
 //     --interrupt N    XOReader: prepare each chapter in pieces first (N: random seed); the pages must not change
 //     --cpfont DIR     XOReader: .cpfont family (default out/fonts/ND_Bitter_M_SC)
-//     --fonts DIR      baseline: TTF folder (default assets/fonts/Bitter)
 //   Pages are rendered in the X4's 4 gray levels (aa4).
 
 #include <sys/stat.h>
@@ -108,8 +106,6 @@ int main(int argc, char** argv) {
     else if (arg == "--crosspoint") crosspoint = true;
     else if (arg == "--interrupt" && a + 1 < argc) interruptSeed = static_cast<unsigned>(atoi(argv[++a]));
     else if (arg == "--keep-glyphs" && a + 1 < argc) options.keptGlyphStore = static_cast<size_t>(atoi(argv[++a])) * 1024;
-    else if (arg == "--left") options.justify = false;
-    else if (arg == "--fonts" && a + 1 < argc) options.fontDir = argv[++a];
     else if (arg == "--cpfont" && a + 1 < argc) options.cpfontDir = argv[++a];
     else if (arg == "--align" && a + 1 < argc) options.align = argv[++a];
     else if (arg == "--indent" && a + 1 < argc) options.indent = argv[++a];
@@ -174,7 +170,6 @@ int main(int argc, char** argv) {
       reader.buildChapter(c, 2, [] { return true; });
       reader.buildChapter(c, 0, [&asks] { return ++asks > 2; });
     }
-#if XO_ENGINE
     if (interruptSeed != 0) {
       if (c == 0) srand(interruptSeed);
       if (rand() % 3 == 0) reader.buildChapter(c, 3, [] { return true; });
@@ -219,7 +214,6 @@ int main(int argc, char** argv) {
         if (!reader.renderPage(c, e.first, &image) || image.gray != e.second) ++earlyDiff;
       }
     }
-#endif
     // The href first: in the lean set-up the book data is released after a layout.
     const std::string href = reader.chapter(c).href;
     const xo::ChapterInfo& info = reader.layoutChapter(c);
@@ -246,7 +240,6 @@ int main(int argc, char** argv) {
     for (uint32_t p = 0; p < limit; ++p) {
       xo::Image image;
       if (!reader.renderPage(c, p, &image)) continue;
-#if XO_ENGINE
       if (crosspoint && !options.antialias) {
         // The frame the firmware shows (FrameFormat::X4Sharp, 1 bit, drawn
         // from the packed glyph store) must equal the page.
@@ -299,7 +292,6 @@ int main(int argc, char** argv) {
         ++planePages;
         planeDiff += diff;
       }
-#endif
       char file[64];
       snprintf(file, sizeof(file), "/ch%03zu_p%03u.png", c, p);
       if (xo::writeGrayPng(bookDir + file, image.gray.data(), image.width, image.height)) ++written;
@@ -313,7 +305,7 @@ int main(int argc, char** argv) {
   if (f == nullptr) return 1;
   fprintf(f,
           "{\n  \"book\": \"%s\",\n  \"title\": \"%s\",\n  \"author\": \"%s\",\n  \"language\": \"%s\",\n"
-          "  \"font\": \"%s\",\n  \"options\": {\"pageWidth\": %d, \"pageHeight\": %d, \"sizePt\": %u, \"sizePx\": %u, \"hyphenate\": %s, \"justify\": %s},\n"
+          "  \"font\": \"%s\",\n  \"options\": {\"pageWidth\": %d, \"pageHeight\": %d, \"sizePt\": %u, \"sizePx\": %u, \"hyphenate\": %s},\n"
           "  \"css\": {\"sheets\": %u, \"rules\": %u, \"skippedSheets\": %u, \"userCss\": \"%s\"},\n"
           "  \"arenas\": {\"bookHighWater\": %zu, \"bookBudget\": %zu, \"layoutPeak\": %zu, \"layoutBudget\": %zu,"
           " \"renderHighWater\": %zu, \"renderBudget\": %zu},\n"
@@ -322,14 +314,13 @@ int main(int argc, char** argv) {
           "  \"chapters\": [%s\n  ]\n}\n",
           jsonEscape(baseName(bookPath)).c_str(), jsonEscape(md.title).c_str(), jsonEscape(md.author).c_str(),
           jsonEscape(md.language).c_str(), jsonEscape(reader.fontDescription()).c_str(), opt.pageWidth, opt.pageHeight, opt.sizePt, opt.sizePx(), opt.hyphenate ? "true" : "false",
-          opt.justify ? "true" : "false", reader.cssSheets(), reader.cssRules(), reader.cssSkipped(), jsonEscape(reader.userCss()).c_str(),
+          reader.cssSheets(), reader.cssRules(), reader.cssSkipped(), jsonEscape(reader.userCss()).c_str(),
           reader.bookArenaHighWater(), budget.book, layoutPeak, budget.layout, reader.renderArenaHighWater(),
           budget.render, reader.chapterCount(), okChapters, failedChapters, totalPages, totalMs, written,
           chaptersJson.c_str());
   fclose(f);
   printf("%s: %zu chapters (%u ok, %u failed), %u pages, layout %.0f ms, %u PNG -> %s\n", baseName(bookPath).c_str(),
          reader.chapterCount(), okChapters, failedChapters, totalPages, totalMs, written, bookDir.c_str());
-#if XO_ENGINE
   if (interruptSeed != 0) printf("  interrupts: %u, %u of them pauses; early pages: %u differ\n", interrupts, pauses, earlyDiff);
   if (crosspoint) {
     printf("  crosspoint: layout peak %zu B (lent), layout buffers %zu B, XML pool %zu B, XML heap %zu B, 1-bit frames: %llu pixels differ\n", layoutPeak,
@@ -340,7 +331,6 @@ int main(int argc, char** argv) {
   // X4 estimate: what the device needs while it reads this book (the
   // display buffer and the system are not included).
   size_t x4Total = 0;
-#if XO_ENGINE
   {
     const size_t work = layoutPeak > reader.renderArenaHighWater() ? layoutPeak : reader.renderArenaHighWater();
     const size_t fontBytes = reader.cpfont() != nullptr ? reader.cpfont()->memoryBytes() : 0;
@@ -350,7 +340,6 @@ int main(int argc, char** argv) {
            reader.bookArenaHighWater(), reader.sheetBytes(), reader.indexArenaHighWater(), fontBytes,
            freeink::book::XmlSax::heapPeak());
   }
-#endif
   if (checkPlanes) {
     printf("  X4 planes: %u pages, %llu pixels differ from aa4\n", planePages, static_cast<unsigned long long>(planeDiff));
   }
@@ -360,17 +349,9 @@ int main(int argc, char** argv) {
            cf->memoryBytes(), s.glyphHits, s.glyphMisses, s.kernHits, s.kernMisses, s.bitmapHits, s.bitmapMisses,
            s.reads, s.byKind[0], s.byKind[1], s.byKind[2], s.byKind[3], s.byKind[4], s.styleLoads);
   }
-#endif
-#if XO_ENGINE
   if (x4LimitKb > 0 && x4Total > static_cast<size_t>(x4LimitKb) * 1024) {
     printf("  FAIL: X4 estimate %zu B is over the limit of %d KB\n", x4Total, x4LimitKb);
     return 3;
   }
-#else
-  (void)x4LimitKb;
-  (void)checkPlanes;
-  (void)planePages;
-  (void)planeDiff;
-#endif
   return failedChapters == 0 ? 0 : 1;
 }

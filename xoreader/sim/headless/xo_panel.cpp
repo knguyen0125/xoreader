@@ -24,7 +24,6 @@
 
 #include "../core/png.h"
 
-#if XO_ENGINE
 
 using namespace freeink::book;
 
@@ -258,6 +257,3 @@ int main(int argc, char** argv) {
   return 2;
 }
 
-#else
-int main() { return 0; }
-#endif

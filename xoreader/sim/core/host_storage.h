@@ -35,19 +35,15 @@ class HostCacheStorage : public freeink::book::CacheStorage {
   bool write(const void* data, uint32_t len) override;
   bool endWrite() override;
   int32_t readBackAt(uint32_t offset, void* dst, uint32_t len) override;
-#if XO_ENGINE
   bool rewindWrite(uint32_t size) override;
   bool swapOut(uint32_t offset, const void* data, uint32_t len) override;
   bool swapIn(uint32_t offset, void* dst, uint32_t len) override;
-#endif
 
  private:
   std::string path(const char* name) const { return dir_ + "/" + name; }
   std::string dir_;
   FILE* writeFile_ = nullptr;
-#if XO_ENGINE
   std::string swap_;
-#endif
 };
 
 }  // namespace xo
