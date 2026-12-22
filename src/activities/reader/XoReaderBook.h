@@ -1,7 +1,7 @@
 #pragma once
 
 // XOReader proof of concept: CrossPoint's EPUB reader lays out and draws
-// pages with the XOReader engine (../crosspoint-plugin) instead of Section
+// pages with the XOReader engine (the folder xoreader/) instead of Section
 // and Page. Built only in env:xoreader (XO_ENGINE).
 
 #if XO_ENGINE

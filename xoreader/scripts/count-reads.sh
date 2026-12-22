@@ -3,7 +3,7 @@
 # with the X4's cache sizes.
 #   scripts/count-reads.sh BOOK.epub...
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-FLAGS="$(grep -o -- '-DXO_\(SMALL_FONT_CACHE\|GLYPH_SLOTS\|KERN_SLOTS\|MAX_STYLES\)=[0-9]*' "${XO_FIRMWARE:-$HOME/Projects/xoreader-firmware}/platformio.ini" | sort -u | tr '\n' ' ')"
+FLAGS="$(grep -o -- '-DXO_\(SMALL_FONT_CACHE\|GLYPH_SLOTS\|KERN_SLOTS\|MAX_STYLES\)=[0-9]*' "$(dirname "$0")/../../platformio.ini" | sort -u | tr '\n' ' ')"
 BUILD_NAME=xo-x4 XO_EXTRA_FLAGS="$FLAGS" "$ROOT/scripts/build.sh" >/dev/null || exit 1
 T="$(mktemp -d)"
 n=0
