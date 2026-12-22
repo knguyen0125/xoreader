@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" epub:prefix="z3998: http://www.daisy.org/z3998/2012/vocab/structure/, se: https://standardebooks.org/vocab/1.0" xml:lang="en-US">
+	<head>
+		<title>Chapter 4: Verse</title>
+		<link href="../css/core.css" rel="stylesheet" type="text/css"/>
+		<link href="../css/local.css" rel="stylesheet" type="text/css"/>
+	</head>
+	<body epub:type="bodymatter z3998:fiction">
+		<section data-parent="part-1" id="chapter-4" epub:type="chapter">
+			<header>
+				<hgroup>
+					<h3>
+						<span epub:type="se:label">Chapter</span>
+						<span epub:type="z3998:ordinal">4</span>
+					</h3>
+					<p epub:type="title">Verse</p>
+				</hgroup>
+				<blockquote epub:type="epigraph">
+					<p>Expected: this epigraph in the header is italic and centered, with the citation in small caps below it.</p>
+					<cite>—Anonymous</cite>
+				</blockquote>
+			</header>
+			<p>Expected: “Chapter 4” and “Verse” are centered small caps. This paragraph after the header has no indent and three em of space above it.</p>
+			<p class="xo-expect">Expected: a poem, centered as a block; each line starts on its own line; wrapped lines hang by one em; “i1” lines indent one em more, “i2” two em more; one blank line between stanzas; upright, regular weight.</p>
+			<blockquote epub:type="z3998:poem">
+				<p>
+					<span>The first line of the first stanza,</span>
+					<br/>
+					<span class="i1">an indented second line (i1),</span>
+					<br/>
+					<span>a third line that runs long enough to wrap onto a second line, which hangs,</span>
+					<br/>
+					<span class="i2">and a fourth line indented twice (i2).</span>
+				</p>
+				<p>
+					<span>The second stanza starts here,</span>
+					<br/>
+					<span class="i1">after one blank line.</span>
+				</p>
+			</blockquote>
+			<p class="continued">Expected: this prose after the poem has no indent (class “continued”).</p>
+			<p class="xo-expect">Expected: a song inside prose: the same layout as the poem.</p>
+			<blockquote epub:type="z3998:song">
+				<p>
+					<span>Sing a song of sixpence,</span>
+					<br/>
+					<span class="i1">A pocket full of rye.</span>
+				</p>
+			</blockquote>
+			<p>Expected: an indented paragraph after the song.</p>
+		</section>
+	</body>
+</html>

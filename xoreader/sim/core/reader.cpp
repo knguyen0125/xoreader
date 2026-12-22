@@ -1,0 +1,1613 @@
+#include "reader.h"
+
+#if XO_ENGINE
+#include "epub/XmlSax.h"
+#endif
+
+#include <render/ImageRenderer.h>
+#include <render/PageRenderer.h>
+#include <text/hyph_en_us.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+
+namespace xo {
+
+using namespace freeink::book;
+using freeink::font::StyleBold;
+using freeink::font::StyleItalic;
+using freeink::font::StyleNone;
+
+namespace {
+
+#if !XO_ENGINE
+bool readFile(const std::string& path, std::vector<uint8_t>* out) {
+  FILE* f = fopen(path.c_str(), "rb");
+  if (f == nullptr) return false;
+  fseek(f, 0, SEEK_END);
+  const long size = ftell(f);
+  fseek(f, 0, SEEK_SET);
+  out->resize(static_cast<size_t>(size));
+  const bool ok = fread(out->data(), 1, out->size(), f) == out->size();
+  fclose(f);
+  return ok;
+}
+#endif
+
+uint32_t fnv1a(const void* data, size_t len, uint32_t h = 2166136261u) {
+  const auto* p = static_cast<const uint8_t*>(data);
+  for (size_t i = 0; i < len; ++i) h = (h ^ p[i]) * 16777619u;
+  return h;
+}
+
+// The X4 anti-aliasing levels: 2-bit coverage with CrossPoint's --darken-aa
+// thresholds on 4-bit coverage (3, 6, 10), drawn as white, light gray, dark
+// gray and black.
+constexpr uint8_t kLevelGray[4] = {255, 196, 124, 17};
+uint8_t level4(uint8_t gray) {
+  const uint8_t cov4 = static_cast<uint8_t>((255 - gray) >> 4);
+  return cov4 >= 10 ? 3 : cov4 >= 6 ? 2 : cov4 >= 3 ? 1 : 0;
+}
+
+}  // namespace
+
+std::string userStylesheetText(const Options& o) {
+#if XO_ENGINE
+  std::string css;
+  const auto forced = [](const std::string& v) { return !v.empty() && v.back() == '!'; };
+  const auto bare = [&](const std::string& v) { return forced(v) ? v.substr(0, v.size() - 1) : v; };
+  const auto imp = [&](const std::string& v) { return forced(v) ? " !important" : ""; };
+  const std::string align = bare(o.align);
+  if (align == "justify" || align == "left") {
+    css += forced(o.align) ? "body, p, li" : "body";
+    css += " { text-align: " + align + imp(o.align) + "; }\n";
+  }
+  if (bare(o.indent) != "book") css += "p { text-indent: " + bare(o.indent) + "em" + imp(o.indent) + "; }\n";
+  if (bare(o.paraSpace) != "book") {
+    css += "p { margin-bottom: " + bare(o.paraSpace) + "em" + imp(o.paraSpace) + "; }\n";
+  }
+  // Line height: the book's CSS by default; a reader value overrides it
+  // (user !important beats the book's rules, as in CSS).
+  if (bare(o.lineHeight) != "book") {
+    css += "body, p, li, dd, blockquote, div { line-height: " + bare(o.lineHeight) + " !important; }\n";
+  }
+  return css;
+#else
+  (void)o;
+  return std::string();
+#endif
+}
+
+#if XO_ENGINE
+
+void Reader::extractName(const ZipEntry& entry, char* out, size_t cap) const {
+  // Keyed by the entry and the book file, not by the settings: a copy stays
+  // valid when the reader changes the font size.
+  uint32_t h = 2166136261u;
+  const uint32_t parts[5] = {entry.nameHash, entry.localHeaderOffset, entry.compressedSize, entry.uncompressedSize,
+                             static_cast<uint32_t>(src_->size())};
+  for (uint32_t v : parts) h = (h ^ v) * 16777619u;
+  snprintf(out, cap, "x_%08x.bin", static_cast<unsigned>(h));
+}
+
+bool Reader::isExtracted(const ZipEntry& entry) {
+  for (const Extracted& e : extracted_) {
+    if (e.offset == entry.localHeaderOffset) return e.ok;
+  }
+  char name[48];
+  extractName(entry, name, sizeof(name));
+  const bool ok = store_->fileSize(name) == static_cast<int64_t>(entry.uncompressedSize);
+  extracted_.push_back({entry.localHeaderOffset, ok});
+  return ok;
+}
+
+BookSource* Reader::redirectEntry(const ZipEntry& entry, void* user) {
+  Reader* self = static_cast<Reader*>(user);
+  if (self->extracting_ || self->store_ == nullptr || !self->isExtracted(entry)) return nullptr;
+  char name[48];
+  self->extractName(entry, name, sizeof(name));
+  for (CacheFileSource& s : self->extractSources_) {
+    if (s.name == name) return &s;
+  }
+  CacheFileSource& s = self->extractSources_[self->nextSource_];
+  self->nextSource_ = static_cast<uint8_t>((self->nextSource_ + 1) % 8);
+  s.store = self->store_;
+  s.ahead = &self->ahead_;
+  s.reader = self;
+  if (self->ahead_.owner == &s) self->ahead_.owner = nullptr;
+  s.name = name;
+  s.bytes = entry.uncompressedSize;
+  return &s;
+}
+
+// Inflates `entry` into its cache file, with the work block as scratch.
+// The work block must be free (no layout or open page).
+bool Reader::extractEntry(const ZipEntry& entry, ChapterScan* scan) {
+  ahead_.owner = nullptr;
+  char name[48];
+  extractName(entry, name, sizeof(name));
+  initLayoutArena();
+  extracting_ = true;
+  freeink::book::ZipEntryReader in;
+  bool ok = in.open(*src_, entry, layoutArena_) == BookStatus::Ok && store_->beginWrite(name);
+  if (ok) {
+    constexpr uint32_t kChunk = 4096;
+    uint8_t* buf = static_cast<uint8_t*>(layoutArena_.alloc(kChunk, 16));
+    ok = buf != nullptr;
+    uint32_t total = 0;
+    while (ok) {
+      const int32_t n = in.read(buf, kChunk);
+      if (n < 0) ok = false;
+      if (n <= 0) break;
+      ok = store_->write(buf, static_cast<uint32_t>(n));
+      if (scan != nullptr) scan->feed(reinterpret_cast<const char*>(buf), static_cast<uint32_t>(n));
+      total += static_cast<uint32_t>(n);
+    }
+    ok = store_->endWrite() && ok && total == entry.uncompressedSize;
+  }
+  extracting_ = false;
+  layoutArena_.reset();
+  if (!ok) store_->remove(name);
+  for (Extracted& e : extracted_) {
+    if (e.offset == entry.localHeaderOffset) e.ok = ok;
+  }
+  if (std::none_of(extracted_.begin(), extracted_.end(),
+                   [&](const Extracted& e) { return e.offset == entry.localHeaderOffset; })) {
+    extracted_.push_back({entry.localHeaderOffset, ok});
+  }
+  return ok;
+}
+
+// Extracts the chapter, then each compressed image it refers to, so that
+// layout (and later drawing) reads them with no inflate state.
+void Reader::extractChapterFiles(ChapterInfo& info, const ZipEntry& entry) {
+  constexpr uint8_t kDeflate = 8;
+  // What the chapter contains: found while it is unzipped, else in one pass.
+  ChapterScan scan;
+  params_.chapterFlags = info.scanFlags;  // from an earlier, stopped layout
+  if (entry.method == kDeflate && !isExtracted(entry) && extractEntry(entry, &scan)) {
+    params_.chapterFlags = ChapterScan::kKnown | scan.flags;
+  }
+  initLayoutArena();
+  if (params_.chapterFlags == 0) {
+    params_.chapterFlags = ChapterLayout::scanChapter(*src_, entry, layoutArena_);
+    layoutArena_.reset();
+  }
+  if (!interrupted_) info.scanFlags = params_.chapterFlags;
+  if ((params_.chapterFlags & ChapterScan::kImages) == 0) return;
+  std::vector<uint32_t> hashes;
+  ChapterLayout::collectImages(
+      *src_, entry, info.href, layoutArena_,
+      [](uint32_t hash, void* user) { static_cast<std::vector<uint32_t>*>(user)->push_back(hash); }, &hashes);
+  layoutArena_.reset();
+  for (uint32_t h : hashes) {
+    const ZipEntry* image = book_.zip().findByHash(h);
+    if (image != nullptr && image->method == kDeflate && !isExtracted(*image)) extractEntry(*image);
+  }
+}
+#else
+Reader::Reader() = default;
+Reader::~Reader() = default;
+#endif
+
+#if !defined(ARDUINO)
+bool Reader::open(const std::string& epubPath, const Options& options, std::string* error) {
+  if (!hostSource_.open(epubPath)) {
+    *error = "cannot open " + epubPath;
+    return false;
+  }
+  // One cache folder for each book file.
+  const uint32_t bookId = fnv1a(epubPath.data(), epubPath.size()) ^ static_cast<uint32_t>(hostSource_.size());
+  char folder[32];
+  snprintf(folder, sizeof(folder), "/book_%08x", bookId);
+  if (!hostCache_.init(options.cacheDir + folder)) {
+    *error = "cannot create cache folder " + options.cacheDir + folder;
+    return false;
+  }
+  return openWith(hostSource_, hostCache_, options, error);
+}
+#endif
+
+size_t Reader::workFront() const {
+  const size_t keep = options_.keptGlyphStore;
+  // In the lean set-up the front holds the page data only (at most about
+  // 5 KB; a larger page takes the whole block, see beginPage).
+  const size_t front = options_.leanMemory ? 6 * 1024 : 12 * 1024;
+  return keep > 0 && keep + front <= layoutBuf_.size() ? layoutBuf_.size() - keep : layoutBuf_.size();
+}
+
+void Reader::initRenderArena(bool whole) {
+  // `whole`: the kept glyphs are written over (layout buffers, images).
+#if XO_ENGINE
+  if (whole && family_ != nullptr) family_->dropPageGlyphs();
+#endif
+  renderArena_.init(layoutBuf_.data(), whole ? layoutBuf_.size() : workFront());
+}
+
+void Reader::initLayoutArena() {
+  if (layoutScratch_ != nullptr) {
+    layoutArena_.init(layoutScratch_, layoutScratchSize_);
+  } else {
+    layoutArena_.init(layoutBuf_.data(), layoutBuf_.size());
+  }
+}
+
+namespace {
+// The SDK's reader (baseline build) has no lazy mode.
+BookStatus openCacheReader(PageCacheReader& r, CacheStorage& store, const char* name, uint32_t generation,
+                           Arena& arena, bool lazy) {
+#if XO_ENGINE
+  return r.open(store, name, generation, arena, lazy);
+#else
+  (void)lazy;
+  return r.open(store, name, generation, arena);
+#endif
+}
+}  // namespace
+
+bool Reader::reserveWorkBlock() {
+  const size_t want = budget_.layout > budget_.render ? budget_.layout : budget_.render;
+  if (layoutBuf_.size() == want) return true;
+  std::vector<uint8_t>().swap(layoutBuf_);
+  if (!fits(want)) return false;
+  layoutBuf_.reserve(want);  // throws, or aborts without exceptions, when it does not fit
+  layoutBuf_.assign(want, 0);
+  return layoutBuf_.size() == want;
+}
+
+#if XO_ENGINE
+void Reader::addBookSheets(CssStylesheetBuilder& b, bool count) {
+  for (size_t m = 0; m < book_.manifestCount(); ++m) {
+    const ManifestItem* item = book_.manifestItem(m);
+    if (strcmp(item->mediaType, "text/css") != 0) continue;
+    const ZipEntry* entry = book_.zip().find(item->href);
+    if (entry == nullptr) continue;
+    b.addSheet(*src_, *entry, layoutArena_);
+    layoutArena_.reset();
+    if (!count) ++cssSheets_;
+  }
+}
+
+// Counts the book's stylesheet (sheetCount_) and returns the bytes its
+// block needs, with room for the user stylesheet.
+size_t Reader::countSheet() {
+  // Extract compressed CSS files first: parsing one through the inflater
+  // needs the 43 KB inflate state on top of the parse scratch.
+  for (size_t m = 0; m < book_.manifestCount(); ++m) {
+    const ManifestItem* item = book_.manifestItem(m);
+    if (strcmp(item->mediaType, "text/css") != 0) continue;
+    const ZipEntry* entry = book_.zip().find(item->href);
+    if (entry != nullptr && entry->method == 8 && !isExtracted(*entry)) extractEntry(*entry);
+  }
+  initLayoutArena();
+  CssStylesheetBuilder counter;
+  counter.beginCount();
+  addBookSheets(counter, true);
+  constexpr uint16_t kUserRules = 16, kUserCompounds = 32;
+  SheetCount& c = sheetCount_;
+  c.userBytes = kUserRules * sizeof(CssRule) + kUserCompounds * sizeof(CssCompound) +
+                kUserRules * 24 + 96;  // CssStylesheetBuilder's default for the declarations
+  c.rules = counter.ruleCount();
+  c.compounds = counter.compoundCount();
+  c.declBytes = counter.declBytes();
+  c.bookBytes = c.rules * sizeof(CssRule) + c.compounds * sizeof(CssCompound) + c.declBytes + 96;
+  if (c.bookBytes + c.userBytes > budget_.sheet) {  // cap: keep the first rules that fit
+    const double scale =
+        static_cast<double>(budget_.sheet > c.userBytes ? budget_.sheet - c.userBytes : 0) / c.bookBytes;
+    c.rules = static_cast<uint32_t>(c.rules * scale);
+    c.compounds = static_cast<uint32_t>(c.compounds * scale);
+    c.declBytes = static_cast<uint32_t>(c.declBytes * scale);
+    c.bookBytes = c.rules * sizeof(CssRule) + c.compounds * sizeof(CssCompound) + c.declBytes + 96;
+  }
+  return c.bookBytes + c.userBytes;
+}
+#endif
+
+bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& options, std::string* error) {
+  options_ = options;
+#if XO_ENGINE
+  guarded_.reader = this;
+  guarded_.source = &source;
+  src_ = &guarded_;
+#else
+  src_ = &source;
+#endif
+  store_ = &cache;
+#if XO_ENGINE
+  extracted_.clear();
+  freeink::book::ZipEntryReader::setRedirect(&Reader::redirectEntry, this);
+#endif
+  // Layout and render never run at the same time (a chapter is laid out
+  // completely before its pages are read), so they share one block. It is
+  // the largest block, so it is allocated first: on the X4 the heap has one
+  // large free piece, and a smaller block taken from it first can leave too
+  // little contiguous memory.
+  if (!reserveWorkBlock()) {
+    *error = "the work block does not fit";
+    return false;
+  }
+  if (!options_.leanMemory && !indexBuf_.allocate(budget_.index)) {
+    *error = "cannot allocate the index block";
+    return false;
+  }
+  indexArena_.init(indexBuf_.data(), indexBuf_.size());
+  bookSize_ = budget_.book;
+  sheetNeed_ = 0;
+  bookLoaded_ = false;
+  if (!loadBook(error)) return false;
+  initRenderArena(false);
+
+  if (!loadFonts(error)) return false;
+  if (options_.hyphenate) hyphenator_.init(k_hyph_en_us, k_hyph_en_us_size);
+
+  params_.pageWidth = options_.pageWidth;
+  params_.pageHeight = options_.pageHeight;
+  params_.baseSizePx = options_.sizePx();
+  if (options_.marginTop >= 0) params_.marginTop = options_.marginTop;
+  if (options_.marginRight >= 0) params_.marginRight = options_.marginRight;
+  if (options_.marginBottom >= 0) params_.marginBottom = options_.marginBottom;
+  if (options_.marginLeft >= 0) params_.marginLeft = options_.marginLeft;
+  params_.font = &fonts_;
+  params_.stylesheet = &sheet_;
+#if XO_ENGINE
+  params_.repeatTableHeader = options_.repeatTableHeader;
+#endif
+#if XO_ENGINE
+  // The built-in root alignment is left, as in browsers; the reader's
+  // alignment comes from the user stylesheet.
+  params_.defaultAlign = TextAlign::Left;
+  params_.fine = family_->fine();
+#else
+  params_.defaultAlign = options_.justify ? TextAlign::Justify : TextAlign::Left;
+#endif
+  language_ = book_.metadata().language[0] != '\0' ? book_.metadata().language : "en";
+  params_.language = language_.c_str();
+  if (hyphenator_.ready()) params_.hyphenator = &hyphenator_;
+
+  uint32_t fontPrint = fontPrint_;
+  for (const auto& face : faces_) fontPrint = fnv1a(face->data.data(), 4096, fontPrint ^ face->data.size());
+  generation_ = layoutGenerationHash(params_, fontPrint);
+
+  // One allocation at the final size: growing the list copies it into a
+  // block 1.5-2 times larger.
+  std::vector<ChapterInfo>().swap(chapters_);
+  if (!fits(book_.spineCount() * sizeof(ChapterInfo))) {
+    *error = "not enough memory for the chapter list (" + std::to_string(book_.spineCount()) + " chapters)";
+    return false;
+  }
+  chapters_.resize(book_.spineCount());
+  for (size_t s = 0; s < chapters_.size(); ++s) chapters_[s].href = book_.spineItem(s)->href;
+#if XO_ENGINE
+  loadReadyFile();
+#endif
+  return true;
+}
+
+std::string Reader::cacheName(size_t index, bool second) const {
+  char name[64];
+  pageCacheName(static_cast<uint16_t>(index), generation_, name, sizeof(name));
+  std::string s = name;
+  if (second) s += 'b';
+  return s;
+}
+
+#if XO_ENGINE
+namespace {
+constexpr const char* kLayoutFontsFile = "fonts.bin";
+constexpr const char* kPageGlyphsFile = "glyphs.bin";
+// A new file costs about as much as this number of font reads.
+constexpr uint32_t kSaveAfterReads = 48;
+constexpr uint32_t kSaveAfterGlyphs = 24;
+}  // namespace
+
+void Reader::loadLayoutFonts() {
+  family_->beginLayout();
+  if (store_->exists(kLayoutFontsFile)) {
+    family_->loadLayoutCaches([this](uint32_t at, void* dst, uint32_t len) {
+      return store_->readAt(kLayoutFontsFile, at, dst, len) == static_cast<int32_t>(len);
+    });
+  }
+}
+
+void Reader::saveLayoutFonts() {
+  if (build_ != nullptr) return;  // the page file is open for writing
+  if (family_->newLayoutReads() < kSaveAfterReads || !store_->beginWrite(kLayoutFontsFile)) return;
+  const bool ok = family_->saveLayoutCaches([this](const void* p, uint32_t len) { return store_->write(p, len); });
+  if (!store_->endWrite() || !ok) store_->remove(kLayoutFontsFile);
+}
+
+void Reader::savePageGlyphs() {
+  if (!options_.leanMemory || family_ == nullptr || pageOpen_ || build_ != nullptr || family_->newPageGlyphs() < kSaveAfterGlyphs ||
+      !store_->beginWrite(kPageGlyphsFile)) {
+    return;
+  }
+  const bool ok = family_->savePageGlyphs([this](const void* p, uint32_t len) { return store_->write(p, len); });
+  if (!store_->endWrite() || !ok) store_->remove(kPageGlyphsFile);
+}
+#endif
+
+void Reader::endLean() {
+  releaseBook();
+#if XO_ENGINE
+  endLayoutFonts();
+#endif
+}
+
+#if XO_ENGINE
+void Reader::endLayoutFonts() {
+  ahead_ = ReadAhead{};
+  leanFonts_ = false;
+  // After an interrupt the reader waits for a page: do not write the file.
+  if (family_ != nullptr && family_->layoutCachesInUse() && !interrupted_) saveLayoutFonts();
+  if (family_ != nullptr) family_->endLayout();
+}
+#endif
+
+void Reader::releaseBook() {
+  if (!bookLoaded_) return;
+  bookLoaded_ = false;
+  for (ChapterInfo& c : chapters_) c.href = "";
+  book_ = Book{};
+  sheet_ = CssStylesheet{};
+  userSheet_ = CssStylesheet{};
+  bookBuf_.release();
+  sheetBuf_.release();
+  indexBuf_.release();
+#if XO_ENGINE
+  std::vector<Extracted>().swap(extracted_);
+#endif
+}
+
+bool Reader::loadBook(std::string* error) {
+  if (bookLoaded_) return true;
+  initLayoutArena();
+  // The book block (container, OPF, TOC). With an unknown size and layout
+  // scratch: read the book into a block that is large enough (most books
+  // need 4-15 KB), then give the rest back. The next loads know the size.
+  const bool measure = bookSize_ == 0 && layoutScratch_ != nullptr;
+  size_t size = bookSize_ != 0 ? bookSize_ : 32 * 1024;
+  BookStatus status = BookStatus::OutOfMemory;
+  for (;; size *= 2) {
+    if (!fits(size) || !bookBuf_.allocate(size)) break;
+    bookArena_.init(bookBuf_.data(), bookBuf_.size());
+    status = book_.open(*src_, bookArena_, layoutArena_);
+    layoutArena_.reset();
+    if (status != BookStatus::OutOfMemory || !measure || size >= 256 * 1024) break;
+    bookBuf_.release();
+  }
+  if (status == BookStatus::Ok && measure) {
+    const size_t used = bookArena_.mark();
+    bookSize_ = used + 64;
+    const bool same = bookBuf_.shrink(bookSize_);
+    bookArena_.init(bookBuf_.data(), bookBuf_.size());  // the arena must end where the block ends now
+    if (same) {
+      bookArena_.alloc(used, 1);
+    } else {  // moved: read again at the new address
+      status = book_.open(*src_, bookArena_, layoutArena_);
+      layoutArena_.reset();
+    }
+  }
+  if (status != BookStatus::Ok) {
+    bookBuf_.release();
+    book_ = Book{};
+    *error = std::string("book open: ") + bookStatusName(status);
+    return false;
+  }
+
+#if XO_ENGINE
+  // Book stylesheet from every CSS item in the manifest, in two passes: the
+  // first counts the rules and compound selectors (countSheet, only once
+  // per book), the second stores them in a block of exactly that size
+  // (capped by budget_.sheet).
+  cssSheets_ = 0;
+  if (sheetNeed_ == 0) sheetNeed_ = countSheet();
+  // The sheet goes into the free part of the book block when it fits (one
+  // block less to place in a fragmented heap); else into its own block.
+  void* inBook = bookArena_.alloc(sheetNeed_, alignof(max_align_t));
+  if (inBook != nullptr) {
+    sheetBuf_.release();
+    sheetInBook_ = sheetNeed_;
+    sheetArena_.init(inBook, sheetNeed_);
+  } else {
+    sheetInBook_ = 0;
+    if (!fits(sheetNeed_) || !sheetBuf_.allocate(sheetNeed_)) {
+      bookBuf_.release();
+      book_ = Book{};
+      *error = "not enough memory for the stylesheet block (" + std::to_string(sheetNeed_) + " B)";
+      return false;
+    }
+    sheetArena_.init(sheetBuf_.data(), sheetBuf_.size());
+  }
+  const SheetCount& c = sheetCount_;
+  CssStylesheetBuilder builder;
+  builder.begin(sheetArena_, CssOrigin::Book, static_cast<uint16_t>(c.rules > 0 ? c.rules : 1),
+                static_cast<uint16_t>(c.compounds > 0 ? c.compounds : 1), c.declBytes > 0 ? c.declBytes : 1);
+  addBookSheets(builder, false);
+  sheet_ = builder.finish();
+  cssSkipped_ = builder.skippedSheets();
+  userCss_ = userStylesheetText(options_);
+  if (!userCss_.empty()) {
+    CssStylesheetBuilder userBuilder;
+    constexpr uint16_t kUserRules = 16, kUserCompounds = 32;  // as in countSheet
+    if (userBuilder.begin(sheetArena_, CssOrigin::User, kUserRules, kUserCompounds)) {
+      userBuilder.addText(userCss_.data(), static_cast<uint32_t>(userCss_.size()));
+      userSheet_ = userBuilder.finish();
+      params_.userStylesheet = &userSheet_;
+    }
+  }
+#else
+  // Baseline engine: one pass into a fixed block.
+  sheetBuf_.allocate(budget_.sheet);
+  sheetArena_.init(sheetBuf_.data(), sheetBuf_.size());
+  CssStylesheetBuilder builder;
+  builder.begin(sheetArena_);
+  for (size_t m = 0; m < book_.manifestCount(); ++m) {
+    const ManifestItem* item = book_.manifestItem(m);
+    if (strcmp(item->mediaType, "text/css") != 0) continue;
+    const ZipEntry* entry = book_.zip().find(item->href);
+    if (entry == nullptr) continue;
+    builder.addSheet(*src_, *entry, layoutArena_);
+    layoutArena_.reset();
+    ++cssSheets_;
+  }
+  sheet_ = builder.finish();
+  cssSkipped_ = builder.skippedSheets();
+#endif
+  for (size_t s = 0; s < chapters_.size() && s < book_.spineCount(); ++s) chapters_[s].href = book_.spineItem(s)->href;
+  bookLoaded_ = true;
+  return true;
+}
+
+int Reader::measure(const std::string& text, uint16_t sizePx, uint8_t styleFlags) {
+  const uint8_t style = styleFlags & (StyleBold | StyleItalic);
+  int width = 0;
+  uint32_t prev = 0;
+  for (size_t i = 0; i < text.size();) {
+    const auto* u = reinterpret_cast<const unsigned char*>(text.data() + i);
+    uint32_t cp = u[0];
+    size_t n = 1;
+    if (u[0] >= 0xF0 && i + 3 < text.size()) {
+      cp = (u[0] & 0x07u) << 18 | (u[1] & 0x3Fu) << 12 | (u[2] & 0x3Fu) << 6 | (u[3] & 0x3Fu);
+      n = 4;
+    } else if (u[0] >= 0xE0 && i + 2 < text.size()) {
+      cp = (u[0] & 0x0Fu) << 12 | (u[1] & 0x3Fu) << 6 | (u[2] & 0x3Fu);
+      n = 3;
+    } else if (u[0] >= 0xC0 && i + 1 < text.size()) {
+      cp = (u[0] & 0x1Fu) << 6 | (u[1] & 0x3Fu);
+      n = 2;
+    }
+#if XO_ENGINE
+    if (prev != 0) width += params_.fine->kerning16(prev, cp, sizePx, style);
+    width += params_.fine->advance16(cp, sizePx, style);
+#else
+    if (prev != 0) width += fonts_.kerning(prev, cp, sizePx, style) * 16;
+    width += fonts_.advance(cp, sizePx, style) * 16;
+#endif
+    prev = cp;
+    i += n;
+  }
+  return (width + 8) >> 4;  // 1/16 px
+}
+
+bool Reader::loadFonts(std::string* error) {
+#if XO_ENGINE
+  {
+    if (family_ == nullptr) {
+      if (externalFonts_ != nullptr) {
+        family_ = externalFonts_;
+      } else {
+#if !defined(ARDUINO)
+        cpfont_ = std::make_unique<CpFamily>();
+        if (!cpfont_->loadDir(options_.cpfontDir, error)) return false;
+        family_ = cpfont_.get();
+#else
+        *error = "no font family";
+        return false;
+#endif
+      }
+      fonts_.add(family_->face(0), StyleNone);
+      fonts_.add(family_->face(1), StyleBold);
+      fonts_.add(family_->face(2), StyleItalic);
+      fonts_.add(family_->face(3), static_cast<uint8_t>(StyleBold | StyleItalic));
+    }
+    if (!family_->hasSizePx(options_.sizePx())) {
+      fprintf(stderr, "warning: no .cpfont file for %u pt (%u px); using the nearest size (%s)\n",
+              options_.sizePt, options_.sizePx(), family_->describe().c_str());
+    }
+    fontDescription_ = "cpfont " + options_.cpfontDir + ": " + family_->describe();
+    fontPrint_ = family_->fingerprint();
+    return true;
+  }
+#else
+  fontDescription_ = "ttf " + options_.fontDir;
+  const struct {
+    const char* file;
+    uint8_t style;
+  } files[] = {
+      {"Bitter-Medium.ttf", StyleNone},
+      {"Bitter-Bold.ttf", StyleBold},
+      {"Bitter-MediumItalic.ttf", StyleItalic},
+      {"Bitter-BoldItalic.ttf", static_cast<uint8_t>(StyleBold | StyleItalic)},
+  };
+  for (const auto& f : files) {
+    auto face = std::make_unique<Face>();
+    const std::string path = options_.fontDir + "/" + f.file;
+    if (!readFile(path, &face->data)) {
+      *error = "cannot read font " + path;
+      return false;
+    }
+    face->arenaBuf.assign(budget_.glyph, 0);
+    face->arena.init(face->arenaBuf.data(), face->arenaBuf.size());
+    face->font.setEmSizing(true);  // sizePx is the em, as CSS font-size
+    if (!face->font.init(face->data.data(), static_cast<uint32_t>(face->data.size()), face->arena)) {
+      *error = "cannot parse font " + path;
+      return false;
+    }
+    fonts_.add(&face->font, f.style);
+    faces_.push_back(std::move(face));
+  }
+  return true;
+#endif
+}
+
+const ChapterInfo& Reader::findChapter(size_t index) {
+  ChapterInfo& info = chapters_[index];
+  if (info.buildChecked) return info;
+  info.buildChecked = true;
+  // A cache file from an earlier run (complete, or a partial build) is
+  // reused, as on a device. Either of the two names may hold it.
+  if (options_.leanMemory) indexArena_.init(indexSmall_, sizeof(indexSmall_));
+  for (const bool second : {false, true}) {
+    const std::string name = cacheName(index, second);
+    PageCacheReader existing;
+    indexArena_.reset();
+    if (store_->exists(name.c_str()) &&
+        openCacheReader(existing, *store_, name.c_str(), generation_, indexArena_, lazyIndex()) == BookStatus::Ok &&
+        existing.pageCount() >= (info.laidOut ? info.pages : 0)) {
+      info.secondFile = second;
+      info.pages = existing.pageCount();
+      info.partial = existing.isPartial();
+      info.totalPages = info.pages;
+      if (info.partial && existing.buildBytesConsumed() > 0) {
+        const uint64_t all = static_cast<uint64_t>(info.pages) * existing.buildBytesTotal() / existing.buildBytesConsumed();
+        if (all > info.pages) info.totalPages = static_cast<uint32_t>(all);
+      }
+      info.laidOut = true;
+      if (!info.partial) break;
+    }
+  }
+#if XO_ENGINE
+  if (info.laidOut && !info.partial && readyBit(index)) info.imagesReady = true;
+#endif
+  return info;
+}
+
+#if XO_ENGINE
+const ChapterInfo& Reader::buildToAnchor(size_t index, const char* id, uint32_t morePages) {
+  wantAnchor_ = ZipCatalog::hashPath(id);
+  wantMorePages_ = morePages;
+  const ChapterInfo& info = buildChapter(index, UINT32_MAX, [] { return true; });
+  wantAnchor_ = 0;
+  return info;
+}
+
+Reader::Prepared Reader::prepareChapter(size_t index, const std::function<bool()>& stop) {
+  ChapterInfo& info = chapters_[index];
+  if (prepared(index)) return Prepared::Done;
+  interrupt_ = stop;
+  Prepared result = Prepared::Done;
+  buildChapter(index, UINT32_MAX, {});
+  if (interrupted_) {
+    result = Prepared::Stopped;
+  } else if (info.status != BookStatus::Ok) {
+    // No second try here. Without pages (memory was low, for example) the
+    // reader tries again when it opens the chapter.
+    if (info.pages == 0) {
+      info.laidOut = false;
+      info.status = BookStatus::Ok;
+    } else {
+      info.imagesReady = true;
+    }
+    result = Prepared::Failed;
+  } else if (!info.imagesReady) {
+    result = prepareImages(index);
+  }
+  interrupt_ = nullptr;
+  if (result == Prepared::Done && !readyBit(index) && index / 8 < readyBits_.size()) {
+    readyBits_[index / 8] |= static_cast<uint8_t>(1u << (index % 8));
+    readyChanged_ = true;
+  }
+  return result;
+}
+
+namespace {
+constexpr const char* kReadyFile = "ready.bin";  // the generation hash, then the bits
+}
+
+void Reader::loadReadyFile() {
+  readyChanged_ = false;
+  readyBits_.assign((chapters_.size() + 7) / 8, 0);
+  uint32_t generation = 0;
+  if (store_->fileSize(kReadyFile) != static_cast<int64_t>(sizeof(generation) + readyBits_.size()) ||
+      store_->readAt(kReadyFile, 0, &generation, sizeof(generation)) != static_cast<int32_t>(sizeof(generation)) ||
+      generation != generation_) {
+    return;
+  }
+  const auto n = static_cast<uint32_t>(readyBits_.size());
+  if (store_->readAt(kReadyFile, sizeof(generation), readyBits_.data(), n) != static_cast<int32_t>(n)) {
+    readyBits_.assign(n, 0);
+  }
+}
+
+void Reader::saveReadyFile() {
+  if (!readyChanged_ || build_ != nullptr || !store_->beginWrite(kReadyFile)) return;
+  const bool ok = store_->write(&generation_, sizeof(generation_)) &&
+                  store_->write(readyBits_.data(), static_cast<uint32_t>(readyBits_.size()));
+  if (!store_->endWrite() || !ok) store_->remove(kReadyFile);
+  readyChanged_ = false;
+}
+
+Reader::Prepared Reader::prepareImages(size_t index) {
+  ChapterInfo& info = chapters_[index];
+  Prepared result = Prepared::Done;
+  for (uint32_t p = 0; p < info.pages && result == Prepared::Done; ++p) {
+    if (pollInterrupt()) {
+      result = Prepared::Stopped;
+      break;
+    }
+    initRenderArena(true);  // a page's data can need the whole block
+    Page page{};
+    size_t mark = 0;
+    if (!openPage(index, p, &page, &mark)) continue;
+    for (uint16_t i = 0; i < page.imageCount; ++i) {
+      const PageImage& image = page.images[i];
+      if (image.href == nullptr || strncmp(image.href, "#xo:", 4) == 0 || imageLevelsReady(image)) continue;
+      dropBuild();  // of another chapter: one file is written at a time
+      std::string error;
+      if (!loadBook(&error)) {
+        result = Prepared::Failed;
+        break;
+      }
+      // The decoder needs the memory of the layout's font tables (about
+      // 30 KB); the next chapter loads them again from fonts.bin.
+      if (leanFonts_) endLayoutFonts();
+      guardReads_ = true;
+      ensureImageLevels(image);
+      guardReads_ = false;
+      if (interrupted_) {
+        result = Prepared::Stopped;
+        break;
+      }
+    }
+  }
+  if (result != Prepared::Stopped) info.imagesReady = true;
+  initRenderArena(false);
+  if (options_.leanMemory && !preparing_ && build_ == nullptr) releaseBook();
+  return result;
+}
+
+void Reader::endPrepare() {
+  if (!preparing_) return;
+  preparing_ = false;
+  if (options_.leanMemory && build_ == nullptr) endLean();
+  if (!interrupted_) saveReadyFile();  // else the next time: the reader waits for a page
+}
+#endif
+
+const ChapterInfo& Reader::layoutChapter(size_t index) { return buildChapter(index, UINT32_MAX, {}); }
+
+#if XO_ENGINE
+// Everything of one chapter's layout that must outlive a pause.
+struct Reader::Build {
+  size_t index = 0;
+  std::string target;     // the page file's name
+  bool second = false;
+  bool hasImages = false;
+  bool paused = false;    // its memory is in the swap file
+  bool shown = false;     // ChapterInfo::pages are its pages (in the open page file)
+  PageCacheWriter writer;
+  ChapterLayoutSession session;
+  MemBlock ownBuffers;
+  Arena ownArena;
+  Arena indexArena;       // the writer's page index, in the work block
+  size_t beforeBuffers = 0;
+  size_t workUsed = 0;
+  // Paused:
+  Arena layoutArena;
+  uint8_t* scratch = nullptr;
+  size_t scratchSize = 0;
+  uint32_t scratchUsed = 0;
+  // The page file being written, for a page reader.
+  struct Pages : public CacheStorage {
+    CacheStorage* store = nullptr;
+    uint32_t size = 0;
+    bool exists(const char*) override { return true; }
+    bool remove(const char*) override { return false; }
+    int64_t fileSize(const char*) override { return size; }
+    int32_t readAt(const char*, uint32_t offset, void* dst, uint32_t len) override {
+      return store->readBackAt(offset, dst, len);
+    }
+    bool beginWrite(const char*) override { return false; }
+    bool write(const void*, uint32_t) override { return false; }
+    bool endWrite() override { return false; }
+  } pages;
+};
+
+Reader::Reader() = default;
+Reader::~Reader() {
+  dropBuild();
+  freeink::book::ZipEntryReader::setRedirect(nullptr, nullptr);
+}
+
+const ChapterInfo& Reader::buildChapter(size_t index, uint32_t untilPages, const std::function<bool()>& stop) {
+  ChapterInfo& info = chapters_[index];
+  stats_ = LayoutStats{};
+  interrupted_ = false;
+  buildingPages_ = 0;
+  // Lean set-up: the book data goes when this call ends, on every path, but
+  // not while more chapters follow or this one is paused.
+  struct Release {
+    Reader* reader;
+    ~Release() {
+      if (reader->options_.leanMemory && !reader->preparing_ && reader->build_ == nullptr) reader->endLean();
+    }
+  } release{this};
+  if (info.laidOut && !info.partial) return info;
+  if (!info.buildChecked) {
+    findChapter(index);
+    if (info.laidOut && (!info.partial || info.pages >= untilPages)) return info;
+  }
+  if (info.laidOut && info.partial && info.pages >= untilPages && stop && stop()) return info;
+  if (build_ != nullptr && build_->index != index) dropBuild();
+  if (build_ != nullptr) resumeBuild();
+  if (build_ == nullptr && !startBuild(index)) return info;
+  runBuild(untilPages, stop);
+  return info;
+}
+
+bool Reader::startBuild(size_t index) {
+  ChapterInfo& info = chapters_[index];
+  const auto fail = [&info](BookStatus status) {
+    info.status = status;
+    info.laidOut = true;
+    return false;
+  };
+  const auto tl = std::chrono::steady_clock::now();
+  std::string loadError;
+  if (!loadBook(&loadError)) return fail(BookStatus::OutOfMemory);
+  if (pollInterrupt()) return false;
+  if (options_.leanMemory && !leanFonts_) {
+    savePageGlyphs();
+    loadLayoutFonts();
+    leanFonts_ = true;
+    ahead_.data.reset(new (std::nothrow) uint8_t[ReadAhead::kSize]);  // without it: direct reads
+    if (pollInterrupt()) return false;
+  }
+  stats_.loadMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tl).count();
+  const ZipEntry* entry = book_.zip().find(info.href);
+  if (entry == nullptr) {
+    info.partial = false;
+    return fail(BookStatus::NotFound);
+  }
+  const auto tx = std::chrono::steady_clock::now();
+  guardReads_ = true;
+  extractChapterFiles(info, *entry);
+  guardReads_ = false;
+  if (interrupted_) return false;
+  stats_.extractMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tx).count();
+
+  build_.reset(new (std::nothrow) Build());
+  if (build_ == nullptr) return fail(BookStatus::OutOfMemory);
+  Build& b = *build_;
+  b.index = index;
+  b.hasImages = (params_.chapterFlags & ChapterScan::kImages) != 0;
+  // Build into the name that does not hold the current pages, so they stay
+  // readable until the new file is better.
+  b.second = info.laidOut && !info.secondFile;
+  b.target = cacheName(index, b.second);
+  indexArena_.reset();
+  initLayoutArena();  // also resets the high-water mark
+  if (layoutScratch_ != nullptr) initRenderArena(true);  // also resets its high-water mark
+  if (options_.leanMemory) {
+    // The writer's page index: in the idle work block, else its own block.
+    void* mem = renderArena_.alloc(budget_.index, alignof(max_align_t));
+    if (mem == nullptr && fits(budget_.index) && indexBuf_.allocate(budget_.index)) mem = indexBuf_.data();
+    b.indexArena.init(mem, mem != nullptr ? budget_.index : 0);
+  }
+  // The writer's page index: 1.5 KB of anchors + 1 KB per 128 pages (an
+  // 8 KB block holds 768 pages). Not in the layout scratch: the layout
+  // releases its scratch to marks, which would free index chunks.
+  if (!b.writer.begin(*store_, b.target.c_str(), generation_, options_.leanMemory ? b.indexArena : indexArena_)) {
+    build_.reset();
+    return fail(BookStatus::IoError);
+  }
+  b.writer.setMetrics(params_.fine);
+  // With layout scratch (CrossPoint's lent frame buffer) there are two set-ups:
+  // - lean: the layout engine's fixed buffers (26.5 KB on the X4) are in the
+  //   scratch too; the work block holds the page index and the XML parser.
+  //   A chapter that needs more scratch gets a block of its own for them.
+  // - else: the buffers are in the idle work block, then the XML parser.
+  xmlPoolSize_ = 0;
+  const size_t reserve = options_.leanMemory ? renderArena_.mark() : kLayoutBufferReserve;
+  if (layoutScratch_ != nullptr && layoutBuf_.size() > reserve + 4096) {
+    const size_t n = layoutBuf_.size() - reserve - 16;
+    void* pool = renderArena_.alloc(n, alignof(max_align_t));
+    if (pool != nullptr) {
+      xmlPoolSize_ = n;
+      freeink::book::XmlSax::setPool(pool, xmlPoolSize_);
+      freeink::book::XmlSax::resetHeapPeak();
+    }
+  }
+  b.beforeBuffers = renderArena_.mark();
+  guardReads_ = true;  // the search for images reads the whole chapter
+  BookStatus status = b.session.begin(*src_, &book_.zip(), *src_, *entry, info.href, params_, layoutArena_, b.writer,
+                                      nullptr, nullptr,
+                                      layoutScratch_ != nullptr && !options_.leanMemory ? &renderArena_ : nullptr);
+  if (status == BookStatus::OutOfMemory && options_.leanMemory && fits(kLayoutBufferReserve) &&
+      b.ownBuffers.allocate(kLayoutBufferReserve)) {
+    b.session.abort();
+    initLayoutArena();
+    b.ownArena.init(b.ownBuffers.data(), b.ownBuffers.size());
+    status = b.session.begin(*src_, &book_.zip(), *src_, *entry, info.href, params_, layoutArena_, b.writer, nullptr,
+                             nullptr, &b.ownArena);
+  }
+  guardReads_ = false;
+  if (interrupted_ && status == BookStatus::Ok) status = BookStatus::IoError;
+  b.workUsed = renderArena_.mark();
+  if (status != BookStatus::Ok) {
+    finishBuild(status, false);
+    return false;
+  }
+  return true;
+}
+
+void Reader::runBuild(uint32_t untilPages, const std::function<bool()>& stop) {
+  Build& b = *build_;
+  const auto t0 = std::chrono::steady_clock::now();
+  BookStatus status = BookStatus::Ok;
+  bool stopped = false;
+  while (status == BookStatus::Ok && !b.session.done()) {
+    status = b.session.step(1);
+    if (status != BookStatus::Ok || b.session.done()) break;
+    if (b.session.pagesEmitted() >= untilPages && stop && stop()) {
+      stopped = true;
+      break;
+    }
+    buildingPages_ = b.session.pagesEmitted();
+    uint32_t at = 0;
+    if (wantAnchor_ != 0 && b.writer.charForAnchor(wantAnchor_, &at)) {
+      wantAnchor_ = 0;
+      untilPages = b.session.pagesEmitted() + wantMorePages_;
+    }
+    if (pollInterrupt()) {
+      stopped = true;
+      break;
+    }
+  }
+  stats_.layoutMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  stats_.layoutHighWater = layoutArena_.highWater();
+  if (!(stopped && pauseBuild())) finishBuild(status, stopped);
+}
+
+void Reader::estimatePages(ChapterInfo& info) const {
+  const ChapterLayoutSession& s = build_->session;
+  const uint64_t all = s.bytesConsumed() > 0 ? info.pages * s.bytesTotal() / s.bytesConsumed() : info.pages;
+  info.totalPages = all > info.pages ? static_cast<uint32_t>(all) : info.pages;
+}
+
+// The layout ends: done, stopped without a pause, or failed. Its memory is in place.
+void Reader::finishBuild(BookStatus status, bool stopped) {
+  Build& b = *build_;
+  ChapterInfo& info = chapters_[b.index];
+  const uint32_t built = b.session.pagesEmitted();
+  // While paused, info.pages can be the pages of this same build.
+  const uint32_t before = info.laidOut && !b.shown ? info.pages : 0;
+  bool saved = false;
+  if (status == BookStatus::Ok && b.session.done()) {
+    b.writer.setTotalChars(b.session.totalChars());
+    saved = b.writer.finish();
+    if (saved) {
+      info.partial = false;
+      if (!b.hasImages) info.imagesReady = true;
+    }
+  } else if (status == BookStatus::Ok && stopped && built > before) {
+    b.writer.setTotalChars(0);
+    saved = b.writer.suspend(static_cast<uint32_t>(b.session.bytesConsumed()),
+                             static_cast<uint32_t>(b.session.bytesTotal()));
+    if (saved) info.partial = true;
+  } else {
+    store_->endWrite();  // not better than the pages we have: drop it
+    store_->remove(b.target.c_str());
+  }
+  if (saved) {
+    if (info.secondFile != b.second) store_->remove(cacheName(b.index, info.secondFile).c_str());
+    info.secondFile = b.second;
+    info.pages = built;
+    info.totalPages = built;
+    if (info.partial) estimatePages(info);
+    info.laidOut = true;
+  } else {
+    if (b.shown) {  // the pages shown so far were in the file that is gone
+      info.laidOut = false;
+      info.partial = false;
+      info.pages = 0;
+    }
+    if (!interrupted_ && (!info.laidOut || status != BookStatus::Ok)) {
+      info.status = status == BookStatus::Ok ? BookStatus::IoError : status;
+      info.laidOut = true;
+    }
+  }
+  b.session.abort();
+  if (layoutScratch_ != nullptr) {
+    stats_.bufferHighWater = b.ownArena.highWater() + renderArena_.highWater() - b.beforeBuffers;
+  }
+  if (xmlPoolSize_ > 0) {
+    stats_.xmlPoolPeak = freeink::book::XmlSax::poolPeak();
+    stats_.xmlHeapPeak = freeink::book::XmlSax::heapPeak();
+    freeink::book::XmlSax::setPool(nullptr, 0);
+    xmlPoolSize_ = 0;
+  }
+  build_.reset();
+  layoutArena_.reset();
+  if (layoutScratch_ != nullptr) initRenderArena(false);
+}
+
+// The page file gets the end of a partial one and stays open; the layout's
+// memory goes to the swap file. False: not possible, the memory is in place.
+bool Reader::pauseBuild() {
+  Build& b = *build_;
+  if (!options_.leanMemory || layoutScratch_ == nullptr || b.ownBuffers.size() > 0 || indexBuf_.size() > 0 ||
+      freeink::book::XmlSax::heapNow() > 0) {
+    return false;
+  }
+  ChapterInfo& info = chapters_[b.index];
+  const uint32_t built = b.session.pagesEmitted();
+  b.writer.setTotalChars(0);
+  const bool better = !info.laidOut || b.shown || built > info.pages;
+  const auto workUsed = static_cast<uint32_t>(b.workUsed);
+  b.scratchUsed = static_cast<uint32_t>(layoutArena_.mark());
+  if (!b.writer.checkpoint(static_cast<uint32_t>(b.session.bytesConsumed()),
+                           static_cast<uint32_t>(b.session.bytesTotal()), &b.pages.size)) {
+    return false;
+  }
+  if (!store_->swapOut(0, layoutScratch_, b.scratchUsed) ||
+      !store_->swapOut(b.scratchUsed, layoutBuf_.data(), workUsed)) {
+    b.writer.resume();  // finishBuild writes the end of the file again
+    return false;
+  }
+  b.session.park();
+  b.layoutArena = layoutArena_;
+  b.scratch = layoutScratch_;
+  b.scratchSize = layoutScratchSize_;
+  b.pages.store = store_;
+  b.paused = true;
+  if (better && built > 0) {
+    b.shown = true;
+    info.laidOut = true;
+    info.partial = true;
+    info.pages = built;
+    estimatePages(info);
+  }
+  layoutArena_.reset();
+  initRenderArena(false);
+#if !defined(ARDUINO)
+  // The X4 draws its pages here: a use of this memory while paused must show.
+  memset(b.scratch, 0xA5, b.scratchSize);
+  memset(layoutBuf_.data(), 0xA5, layoutBuf_.size());
+#endif
+  return true;
+}
+
+// Brings the memory back and goes on. When that fails, the pages so far stay
+// as a partial chapter and build_ is empty.
+bool Reader::resumeBuild() {
+  Build& b = *build_;
+  if (!b.paused) return true;
+  if (layoutScratch_ != b.scratch || layoutScratchSize_ != b.scratchSize) {
+    dropBuild();
+    return false;
+  }
+  if (!leanFonts_) {  // freed for an image decode
+    loadLayoutFonts();
+    leanFonts_ = true;
+  }
+  ahead_.owner = nullptr;
+  if (!ahead_.data) ahead_.data.reset(new (std::nothrow) uint8_t[ReadAhead::kSize]);
+  initRenderArena(true);
+  renderArena_.alloc(b.workUsed, 1);
+  layoutArena_ = b.layoutArena;
+  if (!store_->swapIn(0, b.scratch, b.scratchUsed) ||
+      !store_->swapIn(b.scratchUsed, layoutBuf_.data(), static_cast<uint32_t>(b.workUsed))) {
+    dropBuild();
+    return false;
+  }
+  // The end of the file goes last: until here the file is a good partial one.
+  if (!b.writer.resume()) {
+    b.session.unpark();
+    b.paused = false;
+    finishBuild(BookStatus::IoError, false);
+    return false;
+  }
+  b.session.unpark();
+  b.paused = false;
+  return true;
+}
+
+void Reader::dropBuild() {
+  if (build_ == nullptr) return;
+  Build& b = *build_;
+  ChapterInfo& info = chapters_[b.index];
+  b.session.abandon();
+  freeink::book::XmlSax::setPool(nullptr, 0);
+  xmlPoolSize_ = 0;
+  if (store_->endWrite() && b.shown) {
+    if (info.secondFile != b.second) store_->remove(cacheName(b.index, info.secondFile).c_str());
+    info.secondFile = b.second;
+  } else {
+    store_->remove(b.target.c_str());
+    if (b.shown) {
+      info.laidOut = false;
+      info.partial = false;
+      info.pages = 0;
+    }
+  }
+  build_.reset();
+  layoutArena_.reset();
+  initRenderArena(false);
+}
+
+void Reader::dropPaused() {
+  if (build_ == nullptr) return;
+  dropBuild();
+  if (options_.leanMemory && !preparing_) endLean();
+}
+#else
+const ChapterInfo& Reader::buildChapter(size_t index, uint32_t untilPages, const std::function<bool()>& stop) {
+  ChapterInfo& info = chapters_[index];
+  stats_ = LayoutStats{};
+  // Lean set-up: the book data goes when this call ends, on every path.
+  struct Release {
+    Reader* reader;
+    ~Release() {
+      if (reader != nullptr) reader->endLean();
+    }
+  } release{options_.leanMemory ? this : nullptr};
+  if (info.laidOut && !info.partial) return info;
+  if (!info.buildChecked) {
+    findChapter(index);
+    if (info.laidOut && (!info.partial || info.pages >= untilPages)) return info;
+  }
+  if (info.laidOut && info.partial && info.pages >= untilPages && stop && stop()) return info;
+
+  const auto tl = std::chrono::steady_clock::now();
+  std::string loadError;
+  if (!loadBook(&loadError)) {
+    info.status = BookStatus::OutOfMemory;
+    info.laidOut = true;
+    return info;
+  }
+  stats_.loadMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tl).count();
+  const ZipEntry* entry = book_.zip().find(info.href);
+  if (entry == nullptr) {
+    info.status = BookStatus::NotFound;
+    info.laidOut = true;
+    info.partial = false;
+    return info;
+  }
+  // Build into the name that does not hold the current pages, so they stay
+  // readable until the new file is better.
+  const bool second = info.laidOut && !info.secondFile;
+  const std::string target = cacheName(index, second);
+  indexArena_.reset();
+  initLayoutArena();  // also resets the high-water mark
+  if (options_.leanMemory) {
+    // The writer's page index: in the idle work block, else its own block.
+    void* mem = renderArena_.alloc(budget_.index, alignof(max_align_t));
+    if (mem == nullptr && fits(budget_.index) && indexBuf_.allocate(budget_.index)) mem = indexBuf_.data();
+    indexArena_.init(mem, mem != nullptr ? budget_.index : 0);
+  }
+  PageCacheWriter writer;
+  // The writer's page index: 1.5 KB of anchors + 1 KB per 128 pages (an
+  // 8 KB block holds 768 pages). Not in the layout scratch: the layout
+  // releases its scratch to marks, which would free index chunks.
+  if (!writer.begin(*store_, target.c_str(), generation_, indexArena_)) {
+    info.status = BookStatus::IoError;
+    info.laidOut = true;
+    return info;
+  }
+  const auto t0 = std::chrono::steady_clock::now();
+  ChapterLayoutSession session;
+  BookStatus status = session.begin(*src_, &book_.zip(), *src_, *entry, info.href, params_, layoutArena_, writer);
+  bool stopped = false;
+  while (status == BookStatus::Ok && !session.done()) {
+    status = session.step(1);
+    if (status == BookStatus::Ok && !session.done() && session.pagesEmitted() >= untilPages && stop && stop()) {
+      stopped = true;
+      break;
+    }
+  }
+  const uint32_t built = session.pagesEmitted();
+  const uint32_t before = info.laidOut ? info.pages : 0;
+  bool saved = false;
+  if (status == BookStatus::Ok && session.done()) {
+    writer.setTotalChars(session.totalChars());
+    saved = writer.finish();
+    if (saved) {
+      info.partial = false;
+      info.totalPages = built;
+    }
+  } else if (status == BookStatus::Ok && stopped && built > before) {
+    writer.setTotalChars(0);
+    saved = writer.suspend(static_cast<uint32_t>(session.bytesConsumed()), static_cast<uint32_t>(session.bytesTotal()));
+    if (saved) {
+      info.partial = true;
+      const uint64_t all = session.bytesConsumed() > 0 ? built * session.bytesTotal() / session.bytesConsumed() : built;
+      info.totalPages = all > built ? static_cast<uint32_t>(all) : built;
+    }
+  } else {
+    store_->endWrite();  // not better than the pages we have: drop it
+    store_->remove(target.c_str());
+  }
+  session.abort();
+  stats_.layoutMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  stats_.layoutHighWater = layoutArena_.highWater();
+  layoutArena_.reset();
+  if (layoutScratch_ != nullptr) initRenderArena(false);
+  if (saved) {
+    if (info.laidOut && info.secondFile != second) store_->remove(cacheName(index, info.secondFile).c_str());
+    info.secondFile = second;
+    info.pages = built;
+  } else if (!info.laidOut || status != BookStatus::Ok) {
+    if (status == BookStatus::Ok) status = BookStatus::IoError;
+    info.status = status;
+  }
+  info.laidOut = true;
+  return info;
+}
+#endif
+
+// The chapter's page file, or the one that a paused layout keeps open.
+BookStatus Reader::openChapterFile(PageCacheReader& pages, size_t index) {
+  if (options_.leanMemory) indexArena_.init(indexSmall_, sizeof(indexSmall_));
+  indexArena_.reset();
+  CacheStorage* store = store_;
+#if XO_ENGINE
+  if (build_ != nullptr && build_->index == index && build_->paused && build_->shown) store = &build_->pages;
+#endif
+  return openCacheReader(pages, *store, cacheName(index, chapters_[index].secondFile).c_str(), generation_, indexArena_,
+                         lazyIndex());
+}
+
+bool Reader::openPage(size_t chapterIndex, uint32_t pageIndex, Page* page, size_t* mark) {
+#if XO_ENGINE
+  if (panelRead_) {
+    uint8_t small[64];
+    Arena arena;
+    arena.init(options_.leanMemory ? small : indexBuf_.data(), options_.leanMemory ? sizeof(small) : indexBuf_.size());
+    PageCacheReader panel;
+    if (panel.open(*store_, "panel.fibp", kPanelGeneration, arena, true) != BookStatus::Ok) return false;
+    *mark = renderArena_.mark();
+    return panel.readPage(pageIndex, renderArena_, page) == BookStatus::Ok;
+  }
+#endif
+  // A partial chapter serves the pages built so far: no full layout here
+  // (it ran before the refresh and undid the stepwise build).
+  const ChapterInfo& info = chapters_[chapterIndex].laidOut && chapters_[chapterIndex].pages > pageIndex
+                                ? chapters_[chapterIndex]
+                                : buildChapter(chapterIndex, pageIndex + 1, [] { return true; });
+  if (pageIndex >= info.pages) return false;
+  PageCacheReader reader;
+  if (openChapterFile(reader, chapterIndex) != BookStatus::Ok) return false;
+  *mark = renderArena_.mark();
+  return reader.readPage(pageIndex, renderArena_, page) == BookStatus::Ok;
+}
+
+#if XO_ENGINE
+int Reader::chapterIndexOf(const char* path) {
+  const bool loaded = bookLoaded_;
+  std::string error;
+  int found = -1;
+  if (loadBook(&error)) {
+    for (size_t i = 0; i < chapters_.size() && found < 0; ++i) {
+      if (chapters_[i].href != nullptr && strcmp(chapters_[i].href, path) == 0) found = static_cast<int>(i);
+    }
+  }
+  if (!loaded && options_.leanMemory) releaseBook();
+  return found;
+}
+
+int32_t Reader::pageForAnchor(size_t chapterIndex, const char* id) {
+  if (chapterIndex >= chapters_.size() || pageOpen_) return -1;
+  const ChapterInfo& info = chapters_[chapterIndex];
+  if (!info.laidOut) return -1;
+  PageCacheReader pages;
+  if (openChapterFile(pages, chapterIndex) != BookStatus::Ok) return -2;
+  uint32_t at = 0;
+  if (!pages.charForAnchor(ZipCatalog::hashPath(id), &at)) return -1;
+  return static_cast<int32_t>(pages.pageForChar(at));
+}
+#endif
+
+bool Reader::forEachPage(size_t chapterIndex, const std::function<bool(const Page&)>& visit) {
+  const ChapterInfo& info = layoutChapter(chapterIndex);
+  for (uint32_t p = 0; p < info.pages; ++p) {
+    Page page{};
+    size_t mark = 0;
+    if (!openPage(chapterIndex, p, &page, &mark)) return false;
+    const bool more = visit(page);
+    renderArena_.release(mark);
+    if (!more) break;
+  }
+  return true;
+}
+
+BookStatus Reader::renderPageTo(size_t chapterIndex, uint32_t pageIndex, const FrameTarget& target) {
+  if (!beginPage(chapterIndex, pageIndex)) return BookStatus::NotFound;
+  const BookStatus status = drawOpenPage(target);
+  endPage();
+  return status;
+}
+
+#if XO_ENGINE
+void Reader::imageLevelsName(const PageImage& image, char* out, size_t cap) {
+  const uint32_t h = fnv1a(image.href, strlen(image.href));
+  snprintf(out, cap, "img2_%08x_%ux%u.lvl", static_cast<unsigned>(h), image.width, image.height);
+}
+
+namespace {
+struct LevelWriter {
+  CacheStorage* store;
+  uint16_t width;
+  uint16_t rowsDone;
+  int16_t* err;
+  int16_t* errNext;
+  uint8_t* packed;
+  bool ok;
+  static bool onRow(void* user, uint16_t y, const uint8_t* gray, uint16_t width) {
+    auto* self = static_cast<LevelWriter*>(user);
+    if (y != self->rowsDone) return true;  // rows arrive in order; ignore repeats
+    const uint16_t w = width < self->width ? width : self->width;
+    ditherRowLevels4(gray, w, self->err, self->errNext, self->packed);
+    const uint32_t bpr = (self->width + 3u) / 4u;
+    self->ok = self->ok && self->store->write(self->packed, bpr);
+    ++self->rowsDone;
+    return self->ok;
+  }
+};
+}  // namespace
+
+bool Reader::imageLevelsReady(const PageImage& image) {
+  char name[48];
+  imageLevelsName(image, name, sizeof(name));
+  return store_->exists(name) && store_->fileSize(name) == static_cast<int64_t>((image.width + 3u) / 4u) * image.height;
+}
+
+bool Reader::ensureImageLevels(const PageImage& image) {
+  char name[48];
+  imageLevelsName(image, name, sizeof(name));
+  const uint32_t bpr = (image.width + 3u) / 4u;
+  // The decode (a PNG needs about 45-55 KB) runs in the layout scratch when
+  // there is one (CrossPoint's lent frame buffer), else in the work block.
+  Arena scratchArena;
+  if (layoutScratch_ != nullptr) scratchArena.init(layoutScratch_, layoutScratchSize_);
+  Arena& arena = layoutScratch_ != nullptr ? scratchArena : renderArena_;
+  const size_t mark = arena.mark();
+  LevelWriter w{store_, image.width, 0,
+                arena.allocArray<int16_t>(image.width + 2u), arena.allocArray<int16_t>(image.width + 2u),
+                static_cast<uint8_t*>(arena.alloc(bpr, 1)), true};
+  if (w.err == nullptr || w.errNext == nullptr || w.packed == nullptr || !store_->beginWrite(name)) {
+    arena.release(mark);
+    return false;
+  }
+  memset(w.err, 0, (image.width + 2u) * sizeof(int16_t));
+  // (The book data was loaded before the arena was set up: see beginPage.)
+  const BookStatus st = ImageRenderer::render(*src_, book_.zip(), image, arena, LevelWriter::onRow, &w);
+#if !defined(ARDUINO)
+  if (getenv("XO_IMAGE_TRACE") != nullptr) {
+    fprintf(stderr, "[image] %s %ux%u: %s, %u rows, scratch %zu B, refused %zu B\n", image.href, image.width, image.height,
+            bookStatusName(st), w.rowsDone, arena.highWater(), arena.failedAllocSize());
+  }
+#endif
+  // Rows the decoder did not deliver stay white.
+  memset(w.packed, 0, bpr);
+  while (w.ok && w.rowsDone < image.height) {
+    w.ok = store_->write(w.packed, bpr);
+    ++w.rowsDone;
+  }
+  const bool ok = store_->endWrite() && w.ok && st == BookStatus::Ok;
+  arena.release(mark);
+  if (!ok) store_->remove(name);
+  return ok;
+}
+
+void Reader::drawImageLevels(const PageImage& image, const FrameTarget& target) {
+  char name[48];
+  imageLevelsName(image, name, sizeof(name));
+  const uint32_t bpr = (image.width + 3u) / 4u;
+  uint8_t chunk[2048];
+  const uint32_t rowsPerRead = bpr > 0 && bpr <= sizeof(chunk) ? sizeof(chunk) / bpr : 0;
+  if (rowsPerRead == 0) return;
+  for (uint32_t y = 0; y < image.height;) {
+    const uint32_t rows = image.height - y < rowsPerRead ? image.height - y : rowsPerRead;
+    if (store_->readAt(name, y * bpr, chunk, rows * bpr) != static_cast<int32_t>(rows * bpr)) return;
+    for (uint32_t r = 0; r < rows; ++r) {
+      PageRenderer::drawLevelsRow(target, image.x, static_cast<int32_t>(image.y + y + r), chunk + r * bpr, image.width);
+    }
+    y += rows;
+  }
+}
+#endif
+
+bool Reader::beginPage(size_t chapterIndex, uint32_t pageIndex) {
+  if (pageOpen_) endPage();
+#if XO_ENGINE
+  // With a kept glyph store, a page with images needs the whole block for
+  // the decode: then the kept glyphs are dropped.
+  if (options_.keptGlyphStore > 0) initRenderArena(false);
+#endif
+  bool opened = openPage(chapterIndex, pageIndex, &openPage_, &openMark_);
+#if XO_ENGINE
+  bool wholeBlock = false;
+  if (!opened && workFront() < layoutBuf_.size()) {
+    // A page larger than the front of the block: use the whole block, as a
+    // page without kept glyphs.
+    initRenderArena(true);
+    wholeBlock = true;
+    opened = openPage(chapterIndex, pageIndex, &openPage_, &openMark_);
+  }
+#endif
+  if (!opened) return false;
+  pageOpen_ = true;
+#if !defined(ARDUINO)
+  if (getenv("XO_PAGE_TRACE") != nullptr) fprintf(stderr, "[page] data %zu B\n", renderArena_.mark() - openMark_);
+#endif
+#if XO_ENGINE
+  if (options_.keptGlyphStore > 0 && !wholeBlock && layoutScratch_ == nullptr && openPageHasImages()) {
+    // The decode needs the whole work block: drop the kept glyphs and keep
+    // the page data already read (it sits at the start of the block).
+    const size_t used = renderArena_.mark();
+    initRenderArena(true);
+    if (used > 0) renderArena_.alloc(used, 1);
+  }
+  // Decode each image once into its level file (the decode uses the free
+  // part of the work block, released before the glyph store is set up).
+  for (uint16_t i = 0; i < openPage_.imageCount; ++i) {
+    const PageImage& image = openPage_.images[i];
+    if (image.href == nullptr || strncmp(image.href, "#xo:", 4) == 0 || imageLevelsReady(image)) continue;
+    dropPaused();  // one file is written at a time, and the decoder needs its memory
+    std::string loadError;
+    if (loadBook(&loadError)) ensureImageLevels(image);
+  }
+  if (options_.leanMemory && build_ == nullptr) releaseBook();
+  drawList_ = DrawList{};
+  const bool keep = options_.keptGlyphStore > 0 && !wholeBlock && workFront() < layoutBuf_.size() &&
+                    (layoutScratch_ != nullptr || !openPageHasImages());
+  if (family_ != nullptr && keep) {
+    // One-pass drawing: no draw list; the glyph store at the end of the
+    // work block keeps glyphs from earlier pages.
+    constexpr size_t kWants = 256 * 16;  // requests for glyphs not kept; more are read one by one
+    // The request list is short-lived: in the scratch when there is one.
+    initLayoutArena();
+    Arena& listArena = layoutScratch_ != nullptr ? layoutArena_ : renderArena_;
+    auto* wants = static_cast<uint8_t*>(listArena.alloc(kWants, alignof(max_align_t)));
+    if (options_.leanMemory && !family_->hasPageGlyphs() && store_->exists(kPageGlyphsFile)) {
+      family_->loadPageGlyphs(layoutBuf_.data() + workFront(), layoutBuf_.size() - workFront(),
+                              [this](uint32_t at, void* dst, uint32_t len) {
+                                return store_->readAt(kPageGlyphsFile, at, dst, len) == static_cast<int32_t>(len);
+                              });
+    }
+    family_->beginPageGlyphs(layoutBuf_.data() + workFront(), layoutBuf_.size() - workFront(), true, wants,
+                             wants != nullptr ? kWants : 0);
+    family_->prewarmPage(openPage_);
+    // Draw the packed images from the store: no unpacking.
+    drawList_.packed = true;
+    drawList_.user = family_;
+    drawList_.resolve = [](const uint8_t* px, void* user) { return static_cast<CpFamily*>(user)->packedFor(px); };
+    memcpy(drawList_.levelCoverage, CpFamily::levelCoverage(), 4);
+  } else if (family_ != nullptr) {
+    // The draw list (about 1,500 glyphs), then the page's glyph bitmaps in
+    // the rest of the work block.
+    // One entry per glyph the page can draw (at most one per UTF-8 byte),
+    // plus one underline box per run: sized to the page, so the glyph store
+    // keeps the rest of the block.
+    uint32_t drawCap = openPage_.runCount;
+    for (uint16_t r = 0; r < openPage_.runCount; ++r) drawCap += openPage_.runs[r].len;
+    if (drawCap > 4096) drawCap = 4096;
+    drawList_.items = renderArena_.allocArray<DrawItem>(drawCap);
+    drawList_.cap = drawList_.items != nullptr ? static_cast<uint16_t>(drawCap) : 0;
+    drawList_.user = family_;
+    drawList_.resolve = [](const uint8_t* px, void* user) { return static_cast<CpFamily*>(user)->packedFor(px); };
+    memcpy(drawList_.levelCoverage, CpFamily::levelCoverage(), 4);
+    // The rest of the work block holds this page's glyph bitmaps.
+    const size_t freeBytes = layoutBuf_.size() - renderArena_.mark();
+    const size_t cap = freeBytes > 64 * 1024 ? 64 * 1024 : freeBytes;
+    if (cap > 8 * 1024) {
+      auto* store = static_cast<uint8_t*>(renderArena_.alloc(cap - 64, alignof(max_align_t)));
+      family_->beginPageGlyphs(store, store != nullptr ? cap - 64 : 0);
+      family_->prewarmPage(openPage_);
+    }
+  }
+#endif
+  return true;
+}
+
+bool Reader::openPageHasImages() const {
+  if (!pageOpen_) return false;
+  for (uint16_t i = 0; i < openPage_.imageCount; ++i) {
+    const PageImage& image = openPage_.images[i];
+    if (image.href != nullptr && strncmp(image.href, "#xo:", 4) != 0) return true;
+  }
+  return false;
+}
+
+BookStatus Reader::drawOpenPage(const FrameTarget& target, Parts parts) {
+  if (!pageOpen_) return BookStatus::NotFound;
+#if XO_ENGINE
+  if (parts != Parts::ImagesOnly) {
+    if (drawList_.complete) {
+      PageRenderer::replay(drawList_, target);
+    } else {
+      family_->packedMode_ = drawList_.packed;
+      PageRenderer::renderText(openPage_, fonts_, target, nullptr, params_.fine,
+                               drawList_.items != nullptr || drawList_.packed ? &drawList_ : nullptr);
+      family_->packedMode_ = false;
+    }
+    PageRenderer::renderRules(openPage_, target);
+  }
+  if (parts != Parts::TextOnly) {
+    // A B/W pass with AA off is the base of the images' gray refresh: draw
+    // them with the AA base rule (every inked level black).
+    FrameTarget imageTarget = target;
+    if (imageTarget.format == FrameFormat::X4Sharp) imageTarget.format = FrameFormat::X4Bw;
+    for (uint16_t i = 0; i < openPage_.imageCount; ++i) {
+      const PageImage& image = openPage_.images[i];
+      if (image.href != nullptr && strncmp(image.href, "#xo:", 4) != 0) drawImageLevels(image, imageTarget);
+    }
+  }
+  return BookStatus::Ok;
+#else
+  (void)parts;
+  return PageRenderer::render(openPage_, fonts_, *src_, book_.zip(), renderArena_, target);
+#endif
+}
+
+void Reader::endPage() {
+  if (!pageOpen_) return;
+#if XO_ENGINE
+  if (family_ != nullptr) family_->endPageGlyphs();
+#endif
+  renderArena_.release(openMark_);
+  pageOpen_ = false;
+}
+
+#if !defined(ARDUINO)
+bool Reader::renderPage(size_t chapterIndex, uint32_t pageIndex, Image* out) {
+  const int w = options_.pageWidth;
+  const int h = options_.pageHeight;
+  out->width = w;
+  out->height = h;
+  out->gray.assign(static_cast<size_t>(w) * h, 255);
+  std::vector<uint8_t> fb(static_cast<size_t>(w) * h, 255);
+  FrameTarget target{fb.data(), static_cast<int16_t>(w), static_cast<int16_t>(h), static_cast<int16_t>(w),
+                     FrameFormat::Gray8, FrameRotation::None};
+  if (options_.antialias) {
+    const BookStatus status = renderPageTo(chapterIndex, pageIndex, target);
+    for (size_t i = 0; i < fb.size(); ++i) out->gray[i] = kLevelGray[level4(fb[i])];
+    return status == BookStatus::Ok;
+  }
+  // As the X4 with AA off: text black and white (FrameFormat::X4Sharp, ink
+  // at >= 50 % coverage), images still in 4 gray levels.
+  if (!beginPage(chapterIndex, pageIndex)) return false;
+  BookStatus status = drawOpenPage(target, Parts::TextOnly);
+  for (size_t i = 0; i < fb.size(); ++i) out->gray[i] = (255 - fb[i]) >> 4 >= 8 ? kLevelGray[3] : kLevelGray[0];
+  FrameTarget images{out->gray.data(), static_cast<int16_t>(w), static_cast<int16_t>(h), static_cast<int16_t>(w),
+                     FrameFormat::Gray8, FrameRotation::None};
+  drawOpenPage(images, Parts::ImagesOnly);
+  endPage();
+  return status == BookStatus::Ok;
+}
+#endif
+
+}  // namespace xo

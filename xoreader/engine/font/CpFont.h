@@ -1,0 +1,323 @@
+// CpFont: reads pre-rendered .cpfont v4 files (CrossPoint's SD-card font
+// format, ADR 0002) and serves them through the FreeInk SDK's RasterFont
+// interface, so FreeInkBook lays out and renders with them unchanged.
+//
+// A family is a set of files of one font at several sizes (one file per
+// size, four styles in each file). A request for sizePx uses the file with
+// the nearest pixel size (file point size at 150 DPI); the glyphs are not
+// scaled.
+//
+// Memory: the files stay on their storage (SD card on the device). Each
+// style that layout uses keeps its character ranges and kerning classes in
+// RAM (about 7 KB at 14 pt). Glyph records, kerning values and bitmaps are
+// read on demand through small fixed caches. memoryBytes() reports what is
+// allocated.
+#pragma once
+
+#include <Font.h>
+#include <layout/ChapterLayout.h>
+#include <text/FineMetrics.h>
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace xo {
+
+// Random access to one font file.
+class FontFileSource {
+ public:
+  virtual ~FontFileSource() = default;
+  virtual int32_t readAt(uint32_t offset, void* dst, uint32_t len) = 0;
+  virtual uint32_t size() const = 0;
+  // Optional: free the open file handle; the next readAt opens it again.
+  // The family keeps only the most recently read files open.
+  virtual void release() {}
+};
+
+class CpFamily {
+ public:
+  CpFamily();
+  ~CpFamily();
+
+  // Closes every font file handle (each opens again on its next read).
+  void releaseFiles();
+  // Unloads every style's tables (character, kerning classes, advances);
+  // each loads again on its next use. For a host that is short of memory.
+  void releaseStyles();
+  // For a host that keeps the font memory small between layouts (CrossPoint):
+  // the kerning, class and advance tables and the full glyph record cache
+  // exist from beginLayout() to endLayout(). Drawing a cached page needs only
+  // the character tables and the page store. A host that calls neither keeps
+  // everything it used.
+  void beginLayout();
+  void endLayout();
+  // True between beginLayout() and endLayout() when a layout filled the caches.
+  bool layoutCachesInUse() const {
+    return !drawOnly_ && !glyphCache_.empty() && !kernCache_.empty() && !classCache_.empty();
+  }
+  // The caches and tables of a layout, kept in a file for the next one: a
+  // layout that starts with them reads the font files much less. save after a
+  // layout, before endLayout(); load after beginLayout(). The data is only
+  // valid for the same fonts and cache sizes (checked).
+  using WriteFn = std::function<bool(const void*, uint32_t)>;
+  using ReadFn = std::function<bool(uint32_t offset, void*, uint32_t)>;
+  bool saveLayoutCaches(const WriteFn& write);
+  bool loadLayoutCaches(const ReadFn& read);
+  // Font reads for tables, classes, kerning and records since the last load or save.
+  uint32_t newLayoutReads() const { return layoutReads() - layoutReadsKept_; }
+  // The same for the kept page glyphs (between pages; not while one is open).
+  bool savePageGlyphs(const WriteFn& write);
+  bool loadPageGlyphs(uint8_t* buf, size_t cap, const ReadFn& read);
+  uint32_t newPageGlyphs() const { return keptBuf_ != nullptr ? newPageGlyphs_ : 0; }
+  bool hasPageGlyphs() const { return keptBuf_ != nullptr; }
+
+  // Adds one size file; the name gives its point size ("ND_Bitter_M_SC_14.cpfont").
+  bool addFile(const std::string& name, std::unique_ptr<FontFileSource> file);
+  // Host helper: adds every *.cpfont file in `dir`, then finish().
+  bool loadDir(const std::string& dir, std::string* error);
+  // Call after the last addFile. False when no file loaded.
+  bool finish(std::string* error);
+
+  // The face for a style: 0 regular, 1 bold, 2 italic, 3 bold italic.
+  freeink::font::RasterFont* face(uint8_t style);
+  // True when every file carries the small-caps block (header flag 0x0002).
+  bool hasSmallCapsBlock() const { return smallCaps_; }
+  std::string describe() const;  // e.g. "12 sizes, 6-27 pt"
+  uint32_t fingerprint() const { return fingerprint_; }
+  bool hasSizePx(uint16_t sizePx) const;
+  // Advances and kerning in 1/16 px, unrounded, for layout and render.
+  freeink::book::FineMetrics* fine();
+
+  // Bytes allocated for tables and caches (not counting the files).
+  size_t memoryBytes() const;
+  struct Stats {
+    uint32_t glyphHits, glyphMisses, kernHits, kernMisses, bitmapHits, bitmapMisses, reads, styleLoads, recordBlockHits,
+        layoutLoads;
+    // The file reads by what they read.
+    enum Kind : uint8_t { kTables, kClasses, kKerning, kRecords, kBitmaps, kKinds };
+    uint32_t byKind[kKinds];
+  };
+  const Stats& stats() const { return stats_; }
+
+  // Page glyph store: while a page is drawn (in several passes), glyph
+  // bitmaps are kept in `buf` (the caller's free memory), so each bitmap is
+  // read from the file once per page. endPageGlyphs() before `buf` is reused.
+  // keep: when `buf` and `cap` are the same as for the last page, the glyphs
+  // stored for earlier pages stay (a cross-page glyph cache; cleared when it
+  // is 3/4 full). `wants`: memory for prewarmPage's request list; without
+  // it the list sits at the end of the store.
+  void beginPageGlyphs(uint8_t* buf, size_t cap, bool keep = false, uint8_t* wants = nullptr,
+                       size_t wantsBytes = 0);
+  void endPageGlyphs();
+  // Forgets the kept glyphs (their memory is used for something else).
+  void dropPageGlyphs() { keptBuf_ = nullptr; }
+  // Reads the bitmaps of every glyph that `page` draws into the page store,
+  // sorted by file offset, joining nearby bitmaps into one read.
+  void prewarmPage(const freeink::book::Page& page);
+  // True when `p` points into the page store (it stays valid until endPageGlyphs).
+  size_t pageStoreUsed() const { return pageUsed_; }
+  size_t pageStoreCap() const { return pageCap_; }
+  bool inPageStore(const uint8_t* p) const { return pageData_ != nullptr && p >= pageData_ && p < pageData_ + pageCap_; }
+  // The page store keeps glyphs packed at 2 bits per pixel. For the pixels
+  // of the glyph a face rasterized last, the packed copy in the store, or
+  // nullptr if it is not in the store.
+  const uint8_t* packedFor(const uint8_t* pixels) const { return pixels == lastPixels_ ? lastPacked_ : nullptr; }
+  static const uint8_t* levelCoverage();
+  // Used by the faces.
+  const uint8_t* lastPixels_ = nullptr;
+  const uint8_t* lastPacked_ = nullptr;
+
+  // Packed mode: rasterize() gives the packed image of a glyph in the page
+  // store as its pixels (packedFor(pixels) then returns the same pointer),
+  // for a renderer that draws packed images. No unpacking, no pixel buffer.
+  bool packedMode_ = false;
+
+  struct LayoutTables;
+  struct Style;
+  struct SizeFile;
+  const SizeFile* pick(uint16_t sizePx) const;
+
+  // Used by the faces.
+  const uint8_t* glyphRecord(const SizeFile& f, uint8_t style, uint32_t cp);
+  // The advance in 1/16 px; false when the font has no glyph for cp.
+  bool advance16(const SizeFile& f, uint8_t style, uint32_t cp, int16_t* out);
+  int8_t kern(const SizeFile& f, uint8_t style, uint32_t left, uint32_t right);
+  const uint8_t* bitmap(const SizeFile& f, uint8_t style, const uint8_t* record);
+  const uint8_t* pageGlyph(const SizeFile& f, uint8_t style, uint32_t cp);
+  uint32_t ligature(const SizeFile& f, uint8_t style, uint32_t left, uint32_t right);
+  uint8_t resolveStyle(const SizeFile& f, uint8_t style) const;
+  uint8_t kernClass(const SizeFile& f, const Style& s, bool left, uint32_t cp);
+  Style* styleTables(const SizeFile& f, uint8_t style);
+  Style* layoutTables(const SizeFile& f, uint8_t style);
+
+ private:
+  class Face;
+  class Fine;
+  bool read(const SizeFile& f, uint32_t offset, void* dst, uint32_t len, Stats::Kind kind = Stats::kTables);
+
+  std::vector<std::unique_ptr<SizeFile>> files_;
+  // Character and ligature tables, shared by the sizes whose tables are the
+  // same (all sizes of a style in the XOReader fonts).
+  struct SharedTables;
+  std::vector<std::unique_ptr<SharedTables>> shared_;
+  void releaseTables(Style& s);
+  // The character tables a face answers from (those of the 28 px file).
+  const SharedTables* faceTables_[4] = {};
+  const SharedTables* loadFaceTables(uint8_t style);
+  const SharedTables* faceTables(uint8_t style) {
+    const SharedTables* t = faceTables_[style & 3];
+    return t != nullptr ? t : loadFaceTables(style);
+  }
+  uint32_t readClock_ = 0;
+  struct Picked {
+    uint16_t sizePx = 0;
+    const SizeFile* file = nullptr;
+  };
+  mutable Picked picked_[4];  // the last answers of pick()
+  mutable uint8_t nextPicked_ = 0;
+  std::vector<std::unique_ptr<Face>> faces_;
+  std::unique_ptr<Fine> fine_;
+  bool smallCaps_ = true;
+  uint32_t fingerprint_ = 2166136261u;
+
+  // Glyph record cache: two-way set-associative; key = file, style, codepoint.
+  // XO_SMALL_FONT_CACHE: a host firmware with less free heap (CrossPoint
+  // keeps about 149 KB free when a book opens; the spike 200 KB) trades
+  // some file reads for about 16 KB.
+#ifdef XO_GLYPH_SLOTS
+  static constexpr uint32_t kGlyphCacheSlots = XO_GLYPH_SLOTS;
+#elif defined(XO_SMALL_FONT_CACHE)
+  static constexpr uint32_t kGlyphCacheSlots = 256;
+#else
+  static constexpr uint32_t kGlyphCacheSlots = 768;
+#endif
+  static constexpr uint32_t kDrawGlyphSlots = 64;  // after endLayout()
+  struct GlyphSlot {
+    uint32_t key;  // file << 26 | style << 24 | codepoint (21 bits)
+    uint8_t record[16];
+    bool present;
+    bool recent;  // the more recently used way of its set
+  };
+  std::vector<GlyphSlot> glyphCache_;
+
+  // Kerning cache: two-way set-associative; key = file, style, class pair.
+#ifdef XO_KERN_SLOTS
+  static constexpr uint32_t kKernCacheSlots = XO_KERN_SLOTS;
+#elif defined(XO_SMALL_FONT_CACHE)
+  static constexpr uint32_t kKernCacheSlots = 128;
+#else
+  static constexpr uint32_t kKernCacheSlots = 512;
+#endif
+  // One kerning pair in 4 bytes: the class pair, the value, the style and
+  // the file (pair 0: empty; classes start at 1).
+  struct KernSlot {
+    uint32_t pair : 16;
+    int32_t value : 8;
+    uint32_t style : 2;
+    uint32_t file : 5;
+    uint32_t recent : 1;
+  };
+  std::vector<KernSlot> kernCache_;
+  // The last matrix rows read.
+  static constexpr uint32_t kKernRows = 16;
+  struct KernRow {
+    uint32_t key = 0;
+    int8_t values[255];
+  };
+  std::unique_ptr<KernRow[]> kernRows_;
+  uint32_t nextKernRow_ = 0;
+  // Kerning classes of codepoints outside the dense range (quotes, dashes,
+  // small caps), 4 bytes each: the codepoint, the class, and the side,
+  // style and file (codepoint 0: empty).
+  static constexpr uint32_t kClassCacheSlots = 512;
+  struct ClassSlot {
+    uint32_t cp : 16;
+    uint32_t cls : 8;
+    uint32_t file : 4;  // the low bits: tag, not proof (see kernClass)
+    uint32_t style : 2;
+    uint32_t left : 1;
+    uint32_t recent : 1;
+  };
+  std::vector<ClassSlot> classCache_;
+
+  // Bitmap cache: a ring of packed 2-bit bitmaps with a direct-mapped index.
+#ifdef XO_SMALL_FONT_CACHE
+  static constexpr uint32_t kBitmapBytes = 2 * 1024;
+#else
+  static constexpr uint32_t kBitmapBytes = 6 * 1024;
+#endif
+  static constexpr uint32_t kBitmapIndexSlots = 128;
+  struct BitmapSlot {
+    uint32_t key;    // file, style, data offset
+    uint32_t start;  // absolute ring position (wraps past kBitmapBytes)
+    uint16_t len;
+  };
+  std::vector<uint8_t> bitmapRing_;
+  std::vector<BitmapSlot> bitmapIndex_;
+  uint32_t ringHead_ = 0;  // absolute position; ring index = head % size
+  std::vector<uint8_t> bitmapScratch_;
+
+  struct PageSlot {
+    uint32_t key;     // glyphKey; 0: empty
+    uint16_t offset;  // in the page store, in 2-byte steps
+    uint8_t uses;     // pages that used it, halved at each compactPageGlyphs
+    uint8_t stamp;    // the last of these pages
+  };
+  // When the store is nearly full: keeps the most used glyphs, up to half of it.
+  bool compactPageGlyphs();
+  uint8_t pageStamp_ = 0;
+  uint32_t newPageGlyphs_ = 0;
+  uint32_t layoutReadsKept_ = 0;
+  uint32_t layoutReads() const {
+    return stats_.byKind[Stats::kTables] + stats_.byKind[Stats::kClasses] + stats_.byKind[Stats::kKerning] +
+           stats_.byKind[Stats::kRecords];
+  }
+  static constexpr uint32_t kPageSlots = 512;
+  PageSlot* pageIndex_ = nullptr;  // kPageSlots entries at the start of the store
+  uint8_t* pageData_ = nullptr;
+  size_t pageCap_ = 0;
+  size_t pageUsed_ = 0;
+  size_t pageDataCap_ = 0;
+  uint32_t pageKeys_ = 0;
+  uint8_t* keptBuf_ = nullptr;  // the store kept from the last page (keep mode)
+  size_t keptCap_ = 0;
+  size_t keptUsed_ = 0;
+  uint32_t keptKeys_ = 0;
+  uint8_t* wants_ = nullptr;
+  size_t wantsBytes_ = 0;
+  uint32_t glyphKey(const SizeFile& f, uint8_t style, uint32_t cp) const;
+  PageSlot* findPageSlot(uint32_t key) const;
+  const uint8_t* findPageGlyph(uint32_t key) const;
+  bool addPageGlyph(uint32_t key, const uint8_t* record, uint8_t** image);
+  uint32_t lastKey_ = 0;  // the glyph rasterized last, and its advance
+  int16_t lastAdvance_ = 0;
+  std::vector<uint8_t> pixels_;  // one glyph as 8-bit coverage (not in packed mode)
+  bool drawOnly_ = false;        // between endLayout() and beginLayout()
+
+  Stats stats_{};
+  // The last glyph-record blocks read (kRecordBlock records of 16 B each).
+  static constexpr uint32_t kRecordBlocks = 4;
+  struct RecordBlock {
+    uint32_t key = 0;
+    bool valid = false;
+    uint8_t data[16 * 16];
+  };
+  RecordBlock recordBlocks_[kRecordBlocks];
+  uint32_t nextRecordBlock_ = 0;
+
+  // Style tables in RAM: at most kMaxLoadedStyles at a time; the least
+  // recently used one is unloaded (it reloads from the file on demand).
+#ifdef XO_MAX_STYLES
+  static constexpr uint32_t kMaxLoadedStyles = XO_MAX_STYLES;
+#elif defined(XO_SMALL_FONT_CACHE)
+  static constexpr uint32_t kMaxLoadedStyles = 4;
+#else
+  static constexpr uint32_t kMaxLoadedStyles = 6;
+#endif
+  uint32_t useClock_ = 0;
+};
+
+}  // namespace xo

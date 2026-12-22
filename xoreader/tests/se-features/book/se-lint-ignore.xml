@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<se-lint-ignore>
+	<file path="chapter-12.xhtml">
+		<ignore code="s-010">
+			<reason>Stress test: empty elements on purpose.</reason>
+		</ignore>
+		<ignore code="t-001">
+			<reason>Stress test: no-break space runs on purpose.</reason>
+		</ignore>
+		<ignore code="t-041">
+			<reason>Stress test: CSS selector names in the text.</reason>
+		</ignore>
+		<ignore code="t-058">
+			<reason>Stress test: soft hyphen and U+FEFF on purpose.</reason>
+		</ignore>
+		<ignore code="x-012">
+			<reason>Stress test: an inline style attribute on purpose.</reason>
+		</ignore>
+		<ignore code="x-013">
+			<reason>Stress test: a class matched only by an attribute prefix selector.</reason>
+		</ignore>
+	</file>
+	<file path="stress.css">
+		<ignore code="c-028">
+			<reason>Stress test: ::first-letter on purpose.</reason>
+		</ignore>
+	</file>
+	<file path="content.opf">
+		<ignore code="m-036">
+			<reason>Test book: catalog metadata placeholders.</reason>
+		</ignore>
+		<ignore code="m-108">
+			<reason>Test book: no Wikipedia or LOC links.</reason>
+		</ignore>
+		<ignore code="m-040">
+			<reason>Test book: no alt-text writer.</reason>
+		</ignore>
+		<ignore code="f-002">
+			<reason>Test book: no repository files.</reason>
+		</ignore>
+	</file>
+	<file path="colophon.xhtml">
+		<ignore code="m-036">
+			<reason>Test book: colophon placeholders.</reason>
+		</ignore>
+	</file>
+	<file path="imprint.xhtml">
+		<ignore code="m-036">
+			<reason>Test book: imprint placeholders.</reason>
+		</ignore>
+	</file>
+	<file path="chapter-1.xhtml">
+		<ignore code="s-061">
+			<reason>Test book: a bridgehead in the middle of the chapter, after the first paragraphs, is not header content.</reason>
+		</ignore>
+	</file>
+	<file path="cover.svg">
+		<ignore code="m-063">
+			<reason>Test book: the cover is not built.</reason>
+		</ignore>
+	</file>
+</se-lint-ignore>

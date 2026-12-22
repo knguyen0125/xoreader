@@ -1,0 +1,242 @@
+@charset "utf-8";
+@namespace epub "http://www.idpf.org/2007/ops";
+
+/* XOReader feature test: the expectation line before each test. */
+p.xo-expect{
+	hyphens: none;
+	margin-top: 1.5em;
+	text-indent: 0;
+}
+
+p.xo-expect + p{
+	text-indent: 0;
+}
+
+/* Half title page, dedication and full-page epigraph (SE templates). */
+section[epub|type~="halftitlepage"] h2{
+	margin-top: 20%;
+}
+
+section[epub|type~="dedication"] p{
+	text-align: center;
+	text-indent: 0;
+}
+
+section[epub|type~="dedication"] > *{
+	display: inline-block;
+	margin: auto;
+	margin-top: 3em;
+	max-width: 80%;
+}
+
+section[epub|type~="epigraph"]{
+	text-align: center;
+}
+
+section[epub|type~="epigraph"] > *{
+	display: inline-block;
+	margin: auto;
+	margin-top: 3em;
+	max-width: 80%;
+	text-align: initial;
+}
+
+[epub|type~="epigraph"]{
+	font-style: italic;
+	hyphens: none;
+}
+
+[epub|type~="epigraph"] em,
+[epub|type~="epigraph"] i{
+	font-style: normal;
+}
+
+[epub|type~="epigraph"] cite{
+	font-style: normal;
+	font-variant: small-caps;
+	margin-top: 1em;
+}
+
+[epub|type~="epigraph"] cite i{
+	font-style: italic;
+}
+
+/* Part title pages. */
+section[epub|type~="part"] > hgroup{
+	margin-top: 20%;
+}
+
+/* Bridgeheads. */
+[epub|type~="se:bridgehead"]{
+	display: block;
+	font-style: italic;
+	margin: 1em auto;
+	max-width: 80%;
+	text-align: center;
+	text-indent: 0;
+}
+
+/* Poetry and songs (SE template). */
+[epub|type~="z3998:poem"] p,
+[epub|type~="z3998:song"] p{
+	text-align: initial;
+	text-indent: 0;
+}
+
+[epub|type~="z3998:poem"] p + p{
+	margin-top: 1em;
+}
+
+[epub|type~="z3998:poem"] p > span,
+[epub|type~="z3998:song"] p > span{
+	display: block;
+	padding-left: 1em;
+	text-indent: -1em;
+}
+
+[epub|type~="z3998:poem"] p > span + br,
+[epub|type~="z3998:song"] p > span + br{
+	display: none;
+}
+
+p span.i1{
+	padding-left: 2em;
+	text-indent: -1em;
+}
+
+p span.i2{
+	padding-left: 3em;
+	text-indent: -1em;
+}
+
+@supports(display: table){
+	blockquote[epub|type~="z3998:poem"],
+	blockquote[epub|type~="z3998:song"]{
+		display: table;
+		margin-left: auto;
+		margin-right: auto;
+	}
+}
+
+/* Letters (SE template). */
+[epub|type~="z3998:letter"] header{
+	text-align: right;
+}
+
+[epub|type~="z3998:salutation"] + p,
+[epub|type~="z3998:letter"] header + p{
+	text-indent: 0;
+}
+
+footer{
+	margin-top: 1em;
+	text-align: right;
+}
+
+[epub|type~="z3998:signature"]{
+	font-variant: small-caps;
+}
+
+[epub|type~="z3998:postscript"]{
+	margin-top: 1em;
+	text-align: initial;
+	text-indent: 0;
+}
+
+/* Drama (SE template). */
+[epub|type~="z3998:drama"]{
+	border-collapse: collapse;
+}
+
+[epub|type~="z3998:drama"] td{
+	padding-bottom: .5em;
+	vertical-align: top;
+}
+
+[epub|type~="z3998:drama"] td:first-child{
+	hyphens: none;
+	padding-right: 1em;
+	text-align: right;
+	width: 20%;
+}
+
+[epub|type~="z3998:drama"] td:last-child p + p{
+	text-indent: 1em;
+}
+
+[epub|type~="z3998:persona"]{
+	font-variant: all-small-caps;
+	margin: 0;
+	text-align: right;
+}
+
+[epub|type~="z3998:stage-direction"]{
+	font-style: italic;
+}
+
+[epub|type~="z3998:stage-direction"]::before{
+	content: "(";
+	font-style: normal;
+}
+
+[epub|type~="z3998:stage-direction"]::after{
+	content: ")";
+	font-style: normal;
+}
+
+/* Lists, tables and figures. */
+table{
+	border-collapse: collapse;
+	margin: 1em auto;
+}
+
+th,
+td{
+	padding: .25em .5em;
+	text-align: initial;
+	vertical-align: top;
+}
+
+th{
+	font-variant: small-caps;
+	font-weight: normal;
+}
+
+table.xo-grid td,
+table.xo-grid th{
+	border: 1px solid;
+}
+
+dt{
+	font-weight: bold;
+}
+
+dd{
+	margin-left: 2em;
+}
+
+figure{
+	margin: 1em auto;
+	text-align: center;
+}
+
+figure img{
+	display: block;
+	margin: auto;
+	max-width: 100%;
+}
+
+figcaption{
+	font-style: italic;
+	text-align: center;
+}
+
+/* Font features. */
+abbr[epub|type~="se:era"],
+[epub|type~="z3998:acronym"]{
+	font-variant: all-small-caps;
+}
+
+.xo-bold{
+	font-weight: bold;
+}

@@ -1,0 +1,11 @@
+{
+  "name": "XoFont",
+  "version": "0.1.0",
+  "description": "XOReader .cpfont reader (pre-rendered bitmap fonts) behind the FreeInkFont RasterFont interface.",
+  "dependencies": {
+    "FreeInkFont": "*",
+    "FreeInkBook": "*"
+  },
+  "platforms": "*",
+  "frameworks": "*"
+}

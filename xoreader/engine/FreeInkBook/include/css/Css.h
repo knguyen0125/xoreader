@@ -1,0 +1,255 @@
+#pragma once
+
+// FreeInkBook CSS, XOReader version: selectors with combinators and a
+// cascade with origins.
+//
+// Selectors: compound selectors (tag, #id, up to 3 .classes, one [attr],
+// [attr=v], [attr~=v] or [attr|=v] test, :first-child), linked by the
+// descendant, child (>), adjacent sibling (+) and general sibling (~)
+// combinators. Other pseudo-classes and pseudo-elements make a selector
+// unsupported; it is skipped.
+//
+// Matching needs no document tree. The layout keeps the open elements
+// (CssContext::path) and, at each depth, the last kSiblingHistory element
+// siblings before the open element there. So "~" sees at most that many
+// earlier siblings.
+//
+// Cascade: rules are applied in this order (later wins):
+//   built-in, user, book (normal); book !important, user !important,
+//   built-in !important; and inside each level by specificity, then by
+//   source order. Inline style="" ranks as book CSS with the highest
+//   specificity.
+//
+// Properties: font-size, font-weight, font-style, font-variant(-caps),
+// text-align, text-indent (may be negative), margin-left/top/bottom and the
+// margin shorthand, padding-left and the padding shorthand, display (none,
+// block, inline), text-decoration underline, vertical-align super/sub,
+// width (percent, for rules), and position:absolute with a far negative
+// left/top (treated as hidden).
+
+#include <stdint.h>
+
+#include "BookArena.h"
+#include "BookStorage.h"
+#include "BookTypes.h"
+#include "epub/ZipCatalog.h"
+
+namespace freeink {
+namespace book {
+
+enum class TextAlign : uint8_t { Inherit = 0, Left, Right, Center, Justify };
+
+enum class CssOrigin : uint8_t { BuiltIn = 0, User = 1, Book = 2 };
+
+// One declaration block, with "unset" sentinels so a later rule overrides
+// only what it declares.
+struct CssDecl {
+  uint16_t sizePct = 0;           // 0 = unset; % of the parent font size
+  bool sizeRootRelative = false;  // true = % of reader root size, for rem
+  int8_t weightBold = -1;         // -1 unset, 0 normal, 1 bold
+  int8_t styleItalic = -1;        // -1 unset, 0 normal, 1 italic
+  TextAlign align = TextAlign::Inherit;
+  bool textIndentSet = false;
+  int16_t textIndentPct = 0;      // % of em; may be negative (hanging indent)
+  int16_t marginLeftPct = -1;     // -1 unset; % of em
+  int16_t marginTopPct = -1;
+  int16_t marginBottomPct = -1;
+  int16_t paddingLeftPct = -1;
+  int16_t marginRightPct = -1;    // XOReader: -1 unset; % of em
+  int16_t paddingRightPct = -1;   // XOReader
+  int8_t marginLeftAuto = -1;     // XOReader: -1 unset, 1 auto, 0 a length
+  int8_t marginRightAuto = -1;    // XOReader
+  int8_t maxWidthPct = -1;        // XOReader: -1 unset; max-width in % of the container
+  int8_t marginTopWidthPct = -1;  // XOReader: -1 unset; margin-top in % of the text width (CSS %)
+  int16_t paddingBottomPct = -1;  // XOReader: -1 unset; % of em (table row gaps)
+  int16_t paddingTopPct = -1;     // XOReader: -1 unset; % of em (table cells)
+  int8_t border[4] = {-1, -1, -1, -1};  // XOReader: top, right, bottom, left; -1 unset, 0 none, else px
+  int8_t listStyle = -1;          // XOReader: -1 unset, 0 none, 1 disc, 2 circle, 3 square, 4 decimal,
+                                  // 5 lower-roman, 6 upper-roman, 7 lower-alpha, 8 upper-alpha
+  int8_t displayNone = -1;        // -1 unset, 1 = display:none, 0 = shown
+  int8_t displayBlock = -1;       // -1 unset, 1 = block, 0 = inline
+  int8_t underline = -1;
+  int8_t vertAlign = -1;          // -1 unset, 0 baseline, 1 super, 2 sub
+  int8_t smallCaps = -1;          // -1 unset, 0 normal, 1 small-caps, 2 all-small-caps
+  int8_t textTransform = -1;      // XOReader: -1 unset, 0 none, 1 uppercase, 2 lowercase
+  int8_t oldstyleNums = -1;       // XOReader: -1 unset, 0 lining (normal), 1 old-style figures
+  int8_t positionAbsolute = -1;   // -1 unset, 1 absolute/fixed, 0 static
+  int8_t offscreen = -1;          // 1 = left/top far negative
+  int8_t widthPct = -1;           // -1 unset; width in % of the container
+  int8_t visibility = -1;         // XOReader: -1 unset, 0 visible, 1 hidden or collapse (keeps its space)
+  int16_t letterSpacingPct = -1;  // XOReader: -1 unset; % of em (normal = 0), inherited
+  int8_t textIndentWidth = -1;    // XOReader: 1 = textIndentPct is % of the text width (CSS %), 0 = % of em
+  int16_t marginLeftNegPct = -1;  // XOReader: -1 unset; a negative margin-left, its size in % of em
+  int16_t lineHeightPct = -1;     // XOReader: -1 unset, 0 normal, else % of the font size (inherited)
+  int8_t floatLeft = -1;          // XOReader: -1 unset, 1 float: left, 0 none or right
+  // Stylesheets store declarations packed by byte position (packCssDecl),
+  // the built-in sheet too: after a change to this struct, run
+  // scripts/gen-builtin-sheet.sh (test.sh checks it).
+
+  void applyOver(const CssDecl& over);
+  bool hidden() const { return displayNone == 1 || (positionAbsolute == 1 && offscreen == 1); }
+};
+
+// Not (XOReader): the next compound is a :not() argument; the same element
+// must not match it. HasDesc, HasChild (XOReader): the next compound is a
+// :has() argument; a pre-pass over the chapter marks the elements with such
+// a descendant or child (CssElement::hasMask, CssContext::hasArgs).
+enum class CssCombinator : uint8_t { None = 0, Descendant, Child, Adjacent, Sibling, Not, HasDesc, HasChild };
+// Prefix, Suffix, Substring (XOReader): ^= $= *=; CssCompound::pad holds the
+// value length, and the element side keeps the first 16 characters of its
+// values (CssElement::Attr::head), so values up to 16 characters match.
+enum class CssAttrOp : uint8_t { None = 0, Exists, Equals, Includes, DashMatch, Prefix, Suffix, Substring };
+
+// One compound selector. A selector is a run of these, stored from the
+// subject (rightmost) to the left; `combinator` relates a compound to the
+// next one in the run (the one on its left in the source).
+struct CssCompound {
+  uint32_t tag;          // 0 = any
+  uint32_t id;           // 0 = none
+  uint32_t classes[3];   // 0 = unused
+  uint32_t attrName;     // 0 = no attribute test
+  uint32_t attrValue;
+  CssAttrOp attrOp;
+  uint8_t firstChild;    // bit 0: :first-child; bit 1 (XOReader): ::first-letter on the subject
+  CssCombinator combinator;
+  uint8_t pad;
+};
+
+struct CssRule {
+  uint16_t firstCompound;  // index into CssStylesheet::compounds
+  uint8_t compoundCount;
+  uint8_t hasImportant;
+  uint32_t specificity;    // ids << 16 | classes/attrs/pseudo << 8 | tags
+  uint16_t order;
+  uint16_t declAt;       // XOReader: the declarations, at CssStylesheet::decls + declAt (packed)
+  uint16_t importantAt;  // XOReader: the !important ones when hasImportant
+};
+
+// XOReader: a declaration block in a stylesheet: a count, then (byte
+// position, value) pairs for the bytes of a CssDecl that differ from the
+// defaults. Most blocks set 1 to 4 properties: 3 to 13 bytes instead of 64.
+constexpr uint32_t kMaxPackedDecl = 1 + 2 * sizeof(CssDecl);
+uint32_t packCssDecl(const CssDecl& decl, uint8_t* out);  // out: kMaxPackedDecl bytes; returns the length
+void unpackCssDecl(const uint8_t* packed, CssDecl* out);
+
+struct CssStylesheet {
+  const CssRule* rules = nullptr;
+  uint16_t ruleCount = 0;
+  const CssCompound* compounds = nullptr;
+  uint16_t compoundCount = 0;
+  // XOReader: the packed declarations of all rules.
+  const uint8_t* decls = nullptr;
+  uint32_t declBytes = 0;
+  CssOrigin origin = CssOrigin::Book;
+  uint32_t contentHash = 0;  // folds into the layout generation hash
+};
+
+// One element as the matcher sees it.
+struct CssElement {
+  static constexpr uint8_t kMaxClasses = 4;
+  static constexpr uint8_t kMaxAttrs = 2;
+  static constexpr uint8_t kMaxTokens = 3;
+  uint32_t tag = 0;
+  uint32_t id = 0;
+  uint32_t classes[kMaxClasses] = {};
+  uint8_t classCount = 0;
+  uint8_t firstChild = 0;
+  uint8_t attrCount = 0;
+  struct Attr {
+    uint32_t name;
+    uint32_t value;               // hash of the whole value
+    uint32_t tokens[kMaxTokens];  // hashes of whitespace-separated tokens
+    uint32_t dashPrefix;          // hash of the part before the first '-'
+    char head[16];                // XOReader: the first 16 characters (for ^= $= *=)
+    uint8_t len;                  // XOReader: the value's full length (capped at 255)
+  } attrs[kMaxAttrs] = {};
+  char classHead[16] = {};        // XOReader: the class attribute's first 16 characters
+  uint8_t classLen = 0;
+  uint32_t hasMask = 0;           // XOReader: bit k: the element has what CssContext::hasArgs[k] needs
+};
+
+// The open elements and their previous siblings.
+struct CssContext {
+  static constexpr uint8_t kSiblingHistory = 3;
+  const CssElement* path = nullptr;      // path[0..depth-1]; path[depth-1] is the subject
+  uint8_t depth = 0;
+  // siblings[d * kSiblingHistory + k]: the k-th most recent earlier sibling
+  // of path[d] (k = 0 is the nearest); siblingCount[d] of them are valid.
+  const CssElement* siblings = nullptr;
+  const uint8_t* siblingCount = nullptr;
+  // XOReader: the :has() arguments (compounds in the stylesheets); bit k of
+  // CssElement::hasMask stands for hasArgs[k].
+  const CssCompound* const* hasArgs = nullptr;
+  uint8_t hasCount = 0;
+};
+
+// XOReader: collects the :has() arguments of `sheets` (at most `cap`):
+// out[k] is the argument compound, child[k] whether it is :has(> ...).
+uint8_t cssCollectHasArgs(const CssStylesheet* const* sheets, uint8_t sheetCount, const CssCompound** out,
+                          bool* child, uint8_t cap);
+// XOReader: one compound against one element, with no context.
+bool cssCompoundMatches(const CssCompound& c, const CssElement& e);
+
+// Accumulates rules from one or more CSS texts into one stylesheet.
+class CssStylesheetBuilder {
+ public:
+  // maxRules and maxCompounds size the arrays taken from `arena`.
+  bool begin(Arena& arena, CssOrigin origin = CssOrigin::Book, uint16_t maxRules = 512,
+             uint16_t maxCompounds = 1024, uint32_t maxDeclBytes = 0);  // 0: 24 bytes per rule
+  // XOReader: counts the rules and compound selectors that the sheets give,
+  // without storing them; finish() then returns an empty sheet. A second
+  // builder can then allocate exactly ruleCount(), compoundCount() and
+  // declBytes().
+  void beginCount(CssOrigin origin = CssOrigin::Book);
+  uint16_t ruleCount() const { return ruleCount_; }
+  uint16_t compoundCount() const { return compoundCount_; }
+  uint32_t declBytes() const { return declBytes_; }
+  BookStatus addSheet(BookSource& source, const ZipEntry& entry, Arena& scratch);
+  void addText(const char* css, uint32_t len);
+  CssStylesheet finish();
+
+  uint16_t skippedSheets() const { return skippedSheets_; }
+  uint16_t skippedSelectors() const { return skippedSelectors_; }
+
+ private:
+  uint16_t maxRules_ = 0;
+  uint16_t maxCompounds_ = 0;
+  Arena* arena_ = nullptr;
+  CssOrigin origin_ = CssOrigin::Book;
+  CssRule* rules_ = nullptr;
+  uint16_t ruleCount_ = 0;
+  bool countOnly_ = false;
+  uint8_t* decls_ = nullptr;
+  uint32_t declBytes_ = 0;
+  uint32_t maxDeclBytes_ = 0;
+  CssCompound* compounds_ = nullptr;
+  uint16_t compoundCount_ = 0;
+  uint16_t skippedSheets_ = 0;
+  uint16_t skippedSelectors_ = 0;
+  uint32_t contentHash_ = 2166136261u;
+};
+
+// Parses an inline style="" attribute value.
+CssDecl parseInlineStyle(const char* text);
+
+// Hashes: cssHash for ids, classes and attribute values (case-sensitive);
+// cssHashLower for tag and attribute names (ASCII case-insensitive).
+uint32_t cssHash(const char* s, uint32_t len);
+uint32_t cssHashLower(const char* s, uint32_t len);
+
+// Resolves the cascade for the subject element of `ctx` over `sheets`
+// (any order; origins come from each sheet), then the inline declaration.
+CssDecl cascadeFor(const CssStylesheet* const* sheets, uint8_t sheetCount, const CssContext& ctx,
+                   const CssDecl* inlineDecl,
+                   bool firstLetter = false);
+
+// The built-in (user agent) stylesheet text.
+const char* builtInStylesheet();
+
+// XOReader: the built-in stylesheet as constant tables (flash on the
+// device), or nullptr when the tables are stale or missing; then parse
+// builtInStylesheet() instead.
+const CssStylesheet* compiledBuiltInSheet();
+
+}  // namespace book
+}  // namespace freeink

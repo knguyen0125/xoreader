@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" epub:prefix="z3998: http://www.daisy.org/z3998/2012/vocab/structure/, se: https://standardebooks.org/vocab/1.0" xml:lang="en-US">
+	<head>
+		<title>XII: Stress</title>
+		<link href="../css/core.css" rel="stylesheet" type="text/css"/>
+		<link href="../css/local.css" rel="stylesheet" type="text/css"/>
+		<link href="../css/stress.css" rel="stylesheet" type="text/css"/>
+	</head>
+	<body epub:type="bodymatter z3998:fiction">
+		<section data-parent="part-2" id="chapter-12" epub:type="chapter" xml:lang="en-US">
+			<hgroup>
+				<h3 epub:type="z3998:ordinal z3998:roman">XII</h3>
+				<p epub:type="title">Stress</p>
+			</hgroup>
+			<p class="xo-expect">Expected: very long words break at the line end, with a hyphen where the dictionary allows; nothing runs off the page.</p>
+			<p>Donaudampfschiffahrtselektrizitätenhauptbetriebswerkbauunterbeamtengesellschaft and pneumonoultramicroscopicsilicovolcanoconiosis and Supercalifragilisticexpialidocious.</p>
+			<p>A long address: <a href="https://standardebooks.org/ebooks/test-author/xoreader-feature-test/a-very-long-path-without-spaces">https://standardebooks.org/ebooks/test-author/xoreader-feature-test/a-very-long-path-without-spaces</a>.</p>
+			<p>A string with no break opportunity: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.</p>
+			<p class="xo-expect">Expected: text inside 20 nested div elements still shows (FreeInkBook keeps 16 levels on the X4 profile).</p>
+			<div>
+				<div>
+					<div>
+						<div>
+							<div>
+								<div>
+									<div>
+										<div>
+											<div>
+												<div>
+													<div>
+														<div>
+															<div>
+																<div>
+																	<div>
+																		<div>
+																			<div>
+																				<div>
+																					<div>
+																						<div>
+																							<p>Text at nesting depth 20.</p>
+																						</div>
+																					</div>
+																				</div>
+																			</div>
+																		</div>
+																	</div>
+																</div>
+															</div>
+														</div>
+													</div>
+												</div>
+											</div>
+										</div>
+									</div>
+								</div>
+							</div>
+						</div>
+					</div>
+				</div>
+			</div>
+			<p>Expected: this paragraph after the deep nesting has normal layout.</p>
+			<p class="xo-expect">Expected: empty elements add no blank lines and no extra spaces: “one two three”.</p>
+			<p/>
+			<p>one <span/>two<i/> three</p>
+			<p>Invisible characters: zero​width space, word⁠joiner, soft­hyphen in a longword, byte﻿order mark inside a word, no-break   spaces (three).</p>
+			<p class="xo-expect">Expected: a hidden span: the text reads “visible text”, with no hidden word.</p>
+			<p>visible <span class="xo-hidden">HIDDEN</span>text</p>
+			<p class="xo-expect">Expected: an invisible span keeps its space: “visible [gap] text”.</p>
+			<p>visible <span class="xo-invisible">INVISIBLE</span> text</p>
+			<p class="xo-expect">Expected: this line is in capitals (text-transform).</p>
+			<p class="xo-upper">this line is in capitals.</p>
+			<p class="xo-expect">Expected: this line is letter-spaced.</p>
+			<p class="xo-spaced">This line is letter-spaced.</p>
+			<p class="xo-expect">Expected: this line is twice the body size.</p>
+			<p class="xo-big">Twice the body size.</p>
+			<p class="xo-expect">Expected: this line is half the body size.</p>
+			<p class="xo-tiny">Half the body size, which is very small.</p>
+			<p class="xo-expect">Expected: this paragraph starts 2 em left of the margin, but stays on the page.</p>
+			<p class="xo-neg-margin">A negative left margin of two em.</p>
+			<p class="xo-expect">Expected: the first line is indented half the text width.</p>
+			<p class="xo-half-indent">A text indent of fifty percent, and the text runs long enough to wrap onto a second line.</p>
+			<p class="xo-expect">Expected: triple line spacing.</p>
+			<p class="xo-tall">Line height three. This text runs long enough to wrap onto a second line, so the gap shows.</p>
+			<p class="xo-expect">Expected: a drop cap: a large first letter, floated left.</p>
+			<p class="xo-float">Drop cap. The first letter is three lines high, and the text flows around it on the right.</p>
+			<p class="xo-expect">Expected: italic, by a :not() selector.</p>
+			<p class="xo-not">This line is italic by :not().</p>
+			<p class="xo-expect">Expected: in the next two lines, only the second is bold, by :nth-child(2).</p>
+			<div class="xo-nth">
+				<p>First child, regular.</p>
+				<p>Second child, bold.</p>
+			</div>
+			<p class="xo-expect">Expected: centered, by a [class^=] selector.</p>
+			<p class="xo-prefix-centered">Centered by an attribute prefix selector.</p>
+			<p class="xo-expect">Expected: right-aligned, by an !important rule in the book.</p>
+			<p class="xo-book-important">Right-aligned by !important.</p>
+			<p class="xo-expect">Expected: indented 4 em, by a :has() selector on the container.</p>
+			<div class="xo-has">
+				<p class="xo-marker">Indented by :has().</p>
+			</div>
+			<p class="xo-expect">Expected: centered, by an inline style attribute.</p>
+			<p style="text-align: center; text-indent: 0">Centered by a style attribute.</p>
+			<p class="xo-expect">Expected: a missing image leaves no hole and does not stop the chapter.</p>
+			<p>
+				<img alt="A missing image." src="../images/missing.png"/>
+			</p>
+			<p>Expected: the last paragraph of the book body shows.</p>
+		</section>
+	</body>
+</html>

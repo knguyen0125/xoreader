@@ -1,0 +1,3472 @@
+// FreeInkBook — streaming SAX → block flow → measured lines → placed pages.
+//
+// Phase 4 shape: paragraphs are laid out in two phases. MEASURE breaks the
+// paragraph into line records (libunibreak opportunities, kerning-aware
+// widths, hyphenation at overflow); PLACE walks those records onto pages
+// with widow/orphan control and resolves alignment (including justification
+// as word-level runs with distributed space). Styles come from a per-element
+// stack fed by element defaults, the book stylesheet, and inline style
+// attributes. Memory remains O(paragraph + page).
+
+#include "layout/ChapterLayout.h"
+
+#include <algorithm>
+#include "text/MissingGlyph.h"
+
+#include <new>
+
+#include "BookProfile.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include <linebreak.h>
+
+#include "epub/ImageProbe.h"
+#include "epub/PackageParsers.h"
+#include "epub/XmlSax.h"
+#include "text/CaseMap.h"
+#include "text/FigureBlock.h"
+#include "text/SmallCapsBlock.h"
+#include "text/arab_shaping.h"
+
+namespace freeink {
+namespace book {
+
+namespace {
+
+// Fixed working-set sizes. These bound layout memory regardless of chapter
+// size; a paragraph longer than the buffer is flushed in segments (a layout
+// artifact for pathological paragraphs, never a failure).
+//
+// The build profile (BookProfile.h) sizes the tiers: SMALL for PSRAM-less
+// MCUs (fixed layout buffers ~30 KB), STANDARD for PSRAM parts (~62 KB),
+// LARGE for generous-RAM targets (headroom for pathological books; pages
+// virtually never split early on capacity).
+#if FREEINK_BOOK_PROFILE == FREEINK_BOOK_PROFILE_SMALL
+// The small tier is sized against its real hosts: a deflated chapter's
+// working set (these buffers + a 47 KB inflate stream + the cache writer's
+// index) must fit a single allocation on ESP32-C3-class heaps where ~110 KB
+// contiguous is the practical ceiling. Every KB here is a KB of books that
+// do or don't open.
+constexpr uint32_t kParTextCap = 3072;  // x3 buffers (text/breaks/levels); long paragraphs segment-flush
+constexpr uint16_t kMaxSpans = 96;
+constexpr uint16_t kMaxRunsPerPage = 304;
+constexpr uint16_t kMaxLinesPerPar = 176;
+constexpr uint32_t kPageArenaCap = 7 * 1024;
+constexpr uint8_t kMaxElemDepth = 16;
+constexpr uint16_t kMaxImagesPerPage = 40;  // XOReader: 8 + 32 for table lines
+constexpr uint16_t kMaxLinksPerPage = 16;
+constexpr uint8_t kMaxLinksPerPar = 6;
+constexpr uint32_t kStyleTextCap = 3 * 1024;
+constexpr uint16_t kMaxProbedImages = 96;
+#elif FREEINK_BOOK_PROFILE == FREEINK_BOOK_PROFILE_LARGE
+constexpr uint32_t kParTextCap = 16384;
+constexpr uint16_t kMaxSpans = 192;
+constexpr uint16_t kMaxRunsPerPage = 1024;
+constexpr uint16_t kMaxLinesPerPar = 1024;
+constexpr uint32_t kPageArenaCap = 48 * 1024;
+constexpr uint8_t kMaxElemDepth = 32;
+constexpr uint16_t kMaxImagesPerPage = 56;  // XOReader: + 32 for table lines
+constexpr uint16_t kMaxLinksPerPage = 48;
+constexpr uint8_t kMaxLinksPerPar = 12;
+constexpr uint32_t kStyleTextCap = 24 * 1024;
+constexpr uint16_t kMaxProbedImages = 512;
+#else
+constexpr uint32_t kParTextCap = 8192;
+constexpr uint16_t kMaxSpans = 128;
+constexpr uint16_t kMaxRunsPerPage = 768;  // word-level runs when justified
+constexpr uint16_t kMaxLinesPerPar = 512;
+constexpr uint32_t kPageArenaCap = 24 * 1024;
+constexpr uint8_t kMaxElemDepth = 24;
+constexpr uint16_t kMaxImagesPerPage = 48;  // XOReader: + 32 for table lines
+constexpr uint16_t kMaxLinksPerPage = 24;
+constexpr uint8_t kMaxLinksPerPar = 8;
+constexpr uint32_t kStyleTextCap = 12 * 1024;  // chapter-embedded <style> blocks
+constexpr uint16_t kMaxProbedImages = 256;
+#endif
+
+// --- image dimension pre-scan ---------------------------------------------------
+//
+// Layout needs each <img>'s intrinsic dimensions to reserve space, but probing
+// mid-parse opens a second inflate stream (~47 KB) while the chapter's own
+// parse stream is live — the image-chapter memory peak. Instead the chapter is
+// pre-scanned once (a collector parse gathering resolved image hrefs), the
+// probes run sequentially with only one stream alive at a time, and the main
+// layout parse reads dimensions from this table. Entries carry the FNV-1a
+// hash of the resolved container path (the same hash the ZIP catalog keys
+// on), not the path itself, so image-dense chapters fit in a few KB. The
+// inline probe survives only as a fallback for table overflow.
+struct ProbedImage {
+  uint32_t hrefHash;  // ZipCatalog::hashPath of the resolved container path
+  ImageInfo info;
+};
+
+// LineRec flags.
+constexpr uint8_t kLineLast = 1u << 0;    // paragraph-final or hard break — never justify
+constexpr uint8_t kLineHyphen = 1u << 1;  // render a hyphen after the last run
+
+const char* localName(const char* qname) {
+  const char* colon = strrchr(qname, ':');
+  return colon != nullptr ? colon + 1 : qname;
+}
+
+const char* attrLocal(const char** atts, const char* local) {
+  for (int i = 0; atts != nullptr && atts[i] != nullptr; i += 2) {
+    const char* colon = strrchr(atts[i], ':');
+    const char* name = colon != nullptr ? colon + 1 : atts[i];
+    if (strcmp(name, local) == 0) return atts[i + 1];
+  }
+  return nullptr;
+}
+
+// Counts UTF-8 codepoints in text[0..len).
+uint32_t countChars(const char* text, uint32_t len) {
+  uint32_t chars = 0;
+  for (uint32_t i = 0; i < len; ++i) {
+    if ((static_cast<uint8_t>(text[i]) & 0xC0) != 0x80) ++chars;
+  }
+  return chars;
+}
+
+// Decodes the UTF-8 codepoint starting at text[i]; advances i past it.
+uint32_t decodeUtf8(const char* text, uint32_t len, uint32_t& i) {
+  const uint8_t b0 = static_cast<uint8_t>(text[i]);
+  uint32_t cp = b0;
+  uint32_t extra = 0;
+  if (b0 >= 0xF0) {
+    cp = b0 & 0x07;
+    extra = 3;
+  } else if (b0 >= 0xE0) {
+    cp = b0 & 0x0F;
+    extra = 2;
+  } else if (b0 >= 0xC0) {
+    cp = b0 & 0x1F;
+    extra = 1;
+  }
+  ++i;
+  while (extra > 0 && i < len && (static_cast<uint8_t>(text[i]) & 0xC0) == 0x80) {
+    cp = (cp << 6) | (static_cast<uint8_t>(text[i]) & 0x3F);
+    ++i;
+    --extra;
+  }
+  return cp;
+}
+
+// Encodes cp as UTF-8; returns bytes written (1-4).
+uint32_t encodeUtf8(uint32_t cp, char* out) {
+  if (cp < 0x80) {
+    out[0] = static_cast<char>(cp);
+    return 1;
+  }
+  if (cp < 0x800) {
+    out[0] = static_cast<char>(0xC0 | (cp >> 6));
+    out[1] = static_cast<char>(0x80 | (cp & 0x3F));
+    return 2;
+  }
+  if (cp < 0x10000) {
+    out[0] = static_cast<char>(0xE0 | (cp >> 12));
+    out[1] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+    out[2] = static_cast<char>(0x80 | (cp & 0x3F));
+    return 3;
+  }
+  out[0] = static_cast<char>(0xF0 | (cp >> 18));
+  out[1] = static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+  out[2] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+  out[3] = static_cast<char>(0x80 | (cp & 0x3F));
+  return 4;
+}
+
+// Letters that hyphenation patterns cover: Latin (with accents and the
+// extended blocks), Greek, Cyrillic. Multiplication/division signs sit in
+// the middle of Latin-1 and are excluded.
+bool isHyphLetter(uint32_t cp) {
+  if ((cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z')) return true;
+  if (cp == 0x00D7 || cp == 0x00F7) return false;
+  return (cp >= 0x00C0 && cp <= 0x024F) || (cp >= 0x0370 && cp <= 0x03FF) ||
+         (cp >= 0x0400 && cp <= 0x04FF);
+}
+
+// CJK ideographs, kana, Hangul, fullwidth forms, and the supplementary
+// ideographic planes — the scripts that justify by inter-character expansion
+// and take a quarter-em gap against Latin runs.
+bool isCjk(uint32_t cp) {
+  return (cp >= 0x2E80 && cp <= 0x9FFF) || (cp >= 0xAC00 && cp <= 0xD7AF) ||
+         (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0xFF00 && cp <= 0xFF60) ||
+         (cp >= 0x20000 && cp <= 0x3FFFF);
+}
+
+bool isLatinWordChar(uint32_t cp) {
+  return (cp >= '0' && cp <= '9') || (cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z');
+}
+
+// Hangul: syllables plus jamo. Korean is the spaced CJK script — it breaks
+// between syllables but justifies at word spaces, and attaches particles
+// directly to Latin words ("TV를"), so it opts out of both the quarter-em
+// rule and (when the line has spaces) inter-character justification.
+bool isHangul(uint32_t cp) {
+  return (cp >= 0xAC00 && cp <= 0xD7AF) || (cp >= 0x1100 && cp <= 0x11FF) ||
+         (cp >= 0x3130 && cp <= 0x318F) || (cp >= 0xD7B0 && cp <= 0xD7FF);
+}
+
+// A script boundary that conventionally gets a quarter-em of air (Japanese
+// typesetting practice for Latin words embedded in CJK text). Korean does
+// not follow it.
+bool crossesScripts(uint32_t a, uint32_t b) {
+  return (isCjk(a) && !isHangul(a) && isLatinWordChar(b)) ||
+         (isLatinWordChar(a) && isCjk(b) && !isHangul(b));
+}
+
+// Full-width punctuation carries a built-in half-em of space — trailing for
+// closers/stops, leading for openers. When two land adjacent (。」 or 」（)
+// JLREQ compresses the pair by half an em; fonts render each glyph in a
+// full em, so layout removes the overlap between them.
+bool cjTrailingHalf(uint32_t cp) {
+  switch (cp) {
+    case 0x3001: case 0x3002:                                // 、。
+    case 0xFF0C: case 0xFF0E: case 0xFF1A: case 0xFF1B:      // ，．：；
+    case 0x3009: case 0x300B: case 0x300D: case 0x300F:      // 〉》」』
+    case 0x3011: case 0x3015: case 0x3017: case 0x3019: case 0x301B:
+    case 0xFF09: case 0xFF3D: case 0xFF5D:                   // ）］｝
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool cjLeadingHalf(uint32_t cp) {
+  switch (cp) {
+    case 0x3008: case 0x300A: case 0x300C: case 0x300E:      // 〈《「『
+    case 0x3010: case 0x3014: case 0x3016: case 0x3018: case 0x301A:
+    case 0xFF08: case 0xFF3B: case 0xFF5B:                   // （［｛
+      return true;
+    default:
+      return false;
+  }
+}
+
+// Pixels removed between an adjacent full-width punctuation pair (0 when
+// the pair does not compress). Exactly one half-em comes out: the closer's
+// trailing space, or failing that the opener's leading space.
+int32_t cjkCompression(uint32_t prev, uint32_t cp, uint16_t sizePx) {
+  const bool prevPunct = cjTrailingHalf(prev) || cjLeadingHalf(prev);
+  const bool curPunct = cjTrailingHalf(cp) || cjLeadingHalf(cp);
+  if (!prevPunct || !curPunct) return 0;
+  if (cjTrailingHalf(prev) || cjLeadingHalf(cp)) return -(static_cast<int32_t>(sizePx) / 2);
+  return 0;
+}
+
+// --- Bidi (UAX #9 subset for book text) ---------------------------------------
+//
+// Hebrew-class RTL: strong-R runs, embedded LTR words/numbers, mirrored
+// brackets. Levels 0-2 cover real books (base direction + one embedding).
+// Arabic additionally gets contextual joining forms (see shapeArabic below).
+
+enum : uint8_t { kBidiL = 0, kBidiR = 1, kBidiEN = 2, kBidiNeutral = 3 };
+
+uint8_t bidiClass(uint32_t cp) {
+  if ((cp >= 0x0590 && cp <= 0x05FF) || (cp >= 0xFB1D && cp <= 0xFB4F)) return kBidiR;  // Hebrew
+  if ((cp >= 0x0600 && cp <= 0x07BF) || (cp >= 0x08A0 && cp <= 0x08FF) ||
+      (cp >= 0xFB50 && cp <= 0xFDFF) || (cp >= 0xFE70 && cp <= 0xFEFF)) {
+    return kBidiR;  // Arabic block (reorder-only; no shaping)
+  }
+  if (cp >= '0' && cp <= '9') return kBidiEN;
+  if ((cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') || (cp >= 0x00C0 && cp <= 0x024F) ||
+      (cp >= 0x0370 && cp <= 0x058F) || cp >= 0x2E80) {
+    return kBidiL;  // Latin/Greek/Cyrillic/CJK — strong L for our purposes
+  }
+  return kBidiNeutral;
+}
+
+// Fills levels[byte] for every byte of text (continuation bytes copy their
+// lead). Returns true when the paragraph base direction is RTL (first strong
+// character is R). Levels: base 0/1; opposite-direction strong runs and
+// numbers inside RTL get base+1 (numbers in RTL → 2). Sets *hasArabic when
+// any codepoint needs joining analysis (shapeArabic).
+bool computeBidiLevels(const char* text, uint32_t len, uint8_t* levels, bool* hasArabic) {
+  // P2/P3: base = first strong.
+  bool baseRtl = false;
+  {
+    uint32_t i = 0;
+    while (i < len) {
+      uint32_t j = i;
+      const uint32_t cp = decodeUtf8(text, len, j);
+      const uint8_t cls = bidiClass(cp);
+      if (cls == kBidiR) { baseRtl = true; break; }
+      if (cls == kBidiL) break;
+      i = j;
+    }
+  }
+  const uint8_t base = baseRtl ? 1 : 0;
+  // First pass: strong/EN levels, neutrals marked 0xFF.
+  uint32_t i = 0;
+  while (i < len) {
+    const uint32_t start = i;
+    const uint32_t cp = decodeUtf8(text, len, i);
+    if (cp >= kArabJoinLo && cp <= kArabJoinHi) *hasArabic = true;
+    const uint8_t cls = bidiClass(cp);
+    uint8_t level;
+    if (cls == kBidiR) level = 1;                       // R is always odd
+    else if (cls == kBidiL) level = base == 0 ? 0 : 2;  // L inside RTL embeds
+    else if (cls == kBidiEN) level = base == 0 ? 0 : 2; // numbers read LTR
+    else level = 0xFF;
+    for (uint32_t b = start; b < i; ++b) levels[b] = level;
+  }
+  // Second pass: neutrals take the surrounding level when both sides agree,
+  // else the base level (N1/N2 simplified).
+  uint32_t pos = 0;
+  uint8_t prev = base;
+  while (pos < len) {
+    if (levels[pos] != 0xFF) { prev = levels[pos]; ++pos; continue; }
+    uint32_t end = pos;
+    while (end < len && levels[end] == 0xFF) ++end;
+    uint8_t next = base;
+    if (end < len) next = levels[end];
+    const uint8_t fill = prev == next ? prev : base;
+    for (uint32_t b = pos; b < end; ++b) levels[b] = fill;
+    pos = end;
+  }
+  return baseRtl;
+}
+
+// UAX #9 L4: mirrored characters in RTL runs.
+uint32_t bidiMirror(uint32_t cp) {
+  switch (cp) {
+    case '(': return ')';
+    case ')': return '(';
+    case '[': return ']';
+    case ']': return '[';
+    case '{': return '}';
+    case '}': return '{';
+    case '<': return '>';
+    case '>': return '<';
+    case 0x00AB: return 0x00BB;  // « »
+    case 0x00BB: return 0x00AB;
+    default: return cp;
+  }
+}
+
+// UAX #9 L2 at character granularity: an odd-level segment's codepoints are
+// stored in visual order so the renderer's left-to-right blit is correct.
+// Classic in-place trick: reverse all bytes, then re-reverse each multibyte
+// sequence (a continuation byte now precedes its lead byte).
+void reverseUtf8(char* s, uint32_t len) {
+  for (uint32_t a = 0, b = len - 1; a < b; ++a, --b) {
+    const char t = s[a];
+    s[a] = s[b];
+    s[b] = t;
+  }
+  uint32_t i = 0;
+  while (i < len) {
+    if ((static_cast<uint8_t>(s[i]) & 0xC0) == 0x80) {
+      uint32_t j = i;
+      while (j + 1 < len && (static_cast<uint8_t>(s[j + 1]) & 0xC0) == 0x80) ++j;
+      if (j + 1 < len) ++j;  // include the lead byte
+      for (uint32_t a = i, b = j; a < b; ++a, --b) {
+        const char t = s[a];
+        s[a] = s[b];
+        s[b] = t;
+      }
+      i = j + 1;
+    } else {
+      ++i;
+    }
+  }
+}
+
+// --- Arabic joining (contextual forms) -----------------------------------------
+//
+// Arabic letters connect: each takes an isolated/initial/medial/final glyph
+// depending on whether it actually joins its neighbors (Unicode ch. 9).
+// Every contextual glyph exists as a codepoint in the Presentation Forms
+// blocks, so shaping is a substitution — resolved here once per paragraph,
+// applied in decodeShaped() during measurement, and baked into page-run text
+// exactly like ligatures. The renderer needs no shaping logic; it does need
+// a font with Presentation Forms coverage (BookFont::covers guards each
+// substitution, so fonts without them degrade to today's isolated letters).
+//
+// The resolved form is packed into the levels array above the bidi level:
+// bits 0-2 bidi level, bits 3-5 form.
+enum : uint8_t {
+  kBidiLevelMask = 0x07,
+  kFocusBold = 0x40,  // focus reading: byte belongs to a word's bold prefix
+  kFormShift = 3,
+  kFormNone = 0,
+  kFormIso = 1,
+  kFormFin = 2,
+  kFormIni = 3,
+  kFormMed = 4,
+  kFormLamAlefIso = 5,  // on the lam; the following alef is kFormSkip
+  kFormLamAlefFin = 6,
+  kFormSkip = 7,        // alef consumed by a lam-alef ligature
+};
+
+uint8_t arabJoin(uint32_t cp) {
+  if (cp >= kArabJoinLo && cp <= kArabJoinHi) return kArabJoinType[cp - kArabJoinLo];
+  return kJoinU;
+}
+
+const ArabForms* arabFormsFor(uint32_t cp) {
+  uint32_t lo = 0, hi = kArabFormsCount;
+  while (lo < hi) {
+    const uint32_t mid = (lo + hi) / 2;
+    if (kArabForms[mid].base < cp) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo < kArabFormsCount && kArabForms[lo].base == cp ? &kArabForms[lo] : nullptr;
+}
+
+const ArabLamAlef* lamAlefFor(uint32_t alefCp) {
+  for (uint32_t i = 0; i < kArabLamAlefCount; ++i) {
+    if (kArabLamAlef[i].alef == alefCp) return &kArabLamAlef[i];
+  }
+  return nullptr;
+}
+
+// The presentation-form codepoint for (base letter, resolved form), or 0.
+uint32_t arabPresentation(uint32_t cp, uint8_t form) {
+  const ArabForms* f = arabFormsFor(cp);
+  if (f == nullptr || form < kFormIso || form > kFormMed) return 0;
+  return f->forms[form - kFormIso];
+}
+
+// One logical pass over the paragraph: resolve each Arabic letter's form
+// from whether it connects to its neighbors (transparent marks are skipped
+// per the joining rules), and fuse lam + immediately-following alef into the
+// mandatory ligature — but only when `font` covers the ligature glyph, since
+// the consumed alef cannot be resurrected at render time. Vowel marks
+// between lam and alef defeat the ligature (v1: adjacency required).
+void shapeArabic(const char* text, uint32_t len, uint8_t* levels, BookFont* font) {
+  bool prevJoins = false;  // does the previous letter connect forward?
+  uint32_t i = 0;
+  while (i < len) {
+    const uint32_t start = i;
+    const uint32_t cp = decodeUtf8(text, len, i);
+    const uint8_t jt = arabJoin(cp);
+    if (jt == kJoinT) continue;  // marks render as-is and keep the join chain
+    const ArabForms* forms = arabFormsFor(cp);
+    if (forms == nullptr) {
+      // No contextual glyphs (tatweel, punctuation, non-Arabic): only the
+      // joining chain matters.
+      prevJoins = jt == kJoinC || jt == kJoinD || jt == kJoinL;
+      continue;
+    }
+    // Lam + alef fuses when the font can draw the ligature.
+    if (cp == 0x0644 && i < len) {
+      uint32_t j = i;
+      const uint32_t alef = decodeUtf8(text, len, j);
+      const ArabLamAlef* la = lamAlefFor(alef);
+      if (la != nullptr) {
+        const uint8_t form = prevJoins ? kFormLamAlefFin : kFormLamAlefIso;
+        const uint32_t lig = prevJoins ? la->final : la->isolated;
+        if (font->covers(lig)) {
+          for (uint32_t b = start; b < i; ++b)
+            levels[b] = static_cast<uint8_t>(levels[b] | (form << kFormShift));
+          for (uint32_t b = i; b < j; ++b)
+            levels[b] = static_cast<uint8_t>(levels[b] | (kFormSkip << kFormShift));
+          i = j;
+          prevJoins = false;  // the ligature does not join forward (alef is R)
+          continue;
+        }
+      }
+    }
+    // Forward context: the next non-transparent character must accept a
+    // join on its trailing side (D/R/C).
+    bool nextAccepts = false;
+    for (uint32_t j = i; j < len;) {
+      const uint32_t ncp = decodeUtf8(text, len, j);
+      const uint8_t njt = arabJoin(ncp);
+      if (njt == kJoinT) continue;
+      nextAccepts = njt == kJoinD || njt == kJoinR || njt == kJoinC;
+      break;
+    }
+    const bool joinsPrev = prevJoins && (jt == kJoinD || jt == kJoinR);
+    const bool joinsNext = jt == kJoinD && nextAccepts;
+    uint8_t form;
+    if (joinsPrev && joinsNext) form = kFormMed;
+    else if (joinsPrev) form = kFormFin;
+    else if (joinsNext) form = kFormIni;
+    else form = kFormIso;
+    for (uint32_t b = start; b < i; ++b)
+      levels[b] = static_cast<uint8_t>(levels[b] | (form << kFormShift));
+    prevJoins = jt == kJoinD;
+  }
+}
+
+// Focus reading (CrossPoint parity): bold the first ~45% of each word's
+// characters (clamped to 1..9) as a fixation anchor. Letters and apostrophes
+// form words; digits, punctuation, and CJK stay regular. Marked as a bit in
+// the levels array; measurement and emission add StyleBold for marked bytes.
+bool isFocusWordChar(uint32_t cp) {
+  return isHyphLetter(cp) || cp == '\'' || cp == 0x2018 || cp == 0x2019;
+}
+
+void markFocusWords(const char* text, uint32_t len, uint8_t* levels) {
+  uint32_t i = 0;
+  while (i < len) {
+    const uint32_t wordStart = i;
+    uint32_t chars = 0;
+    uint32_t probe = i;
+    while (probe < len) {
+      uint32_t next = probe;
+      const uint32_t cp = decodeUtf8(text, len, next);
+      if (!isFocusWordChar(cp)) break;
+      probe = next;
+      ++chars;
+    }
+    if (chars == 0) {
+      decodeUtf8(text, len, i);
+      continue;
+    }
+    uint32_t bold = chars * 45 / 100;
+    if (bold < 1) bold = 1;
+    if (bold > 9) bold = 9;
+    uint32_t j = wordStart;
+    for (uint32_t c = 0; c < bold; ++c) {
+      const uint32_t at = j;
+      decodeUtf8(text, len, j);
+      for (uint32_t b = at; b < j; ++b) {
+        levels[b] = static_cast<uint8_t>(levels[b] | kFocusBold);
+      }
+    }
+    i = probe;
+  }
+}
+
+// XOReader: small caps, as style flags beside FreeInkFont's StyleFlags.
+constexpr uint8_t kStyleSmallCaps = 1u << 5;
+constexpr uint8_t kStyleAllSmallCaps = 1u << 6;  // capitals become small caps too
+
+bool isBlockElement(const char* local) {
+  static const char* kBlocks[] = {"p",       "h1",      "h2",         "h3",    "h4",
+                                  "h5",      "h6",      "blockquote", "li",    "div",
+                                  "section", "article", "figure",     "aside", "figcaption",
+                                  "ul",      "ol",      "table",      "tr",    "td",
+                                  "th",      "dt",      "dd",         "hgroup", "header",
+                                  "footer",  "main",    "nav",        "address"};
+  for (const char* b : kBlocks) {
+    if (strcmp(local, b) == 0) return true;
+  }
+  return false;
+}
+
+bool isSuppressedElement(const char* local) {
+  return strcmp(local, "head") == 0 || strcmp(local, "style") == 0 ||
+         strcmp(local, "script") == 0 || strcmp(local, "title") == 0;
+}
+
+// XOReader: measures each table for column layout, in document order: the
+// column count (the most cells in one row) and, per column, the widest word
+// and the widest cell text in pixels at the base size, regular style. The
+// layout turns these into widths as a browser's automatic table layout does
+// (min- and max-content).
+struct TableInfo {
+  uint8_t cols;
+  uint16_t maxWord[8];
+  uint16_t maxCell[8];
+  uint16_t rows;
+  uint16_t estLines;  // estimated text lines of all rows (each row: its tallest cell)
+};
+
+// XOReader: the CSS view of an element (tag, id, classes, attributes); the
+// layout and the :has() pre-pass build it the same way.
+void fillCssElement(CssElement& e, const char* local, const char** atts) {
+  e = CssElement{};
+  e.tag = cssHashLower(local, static_cast<uint32_t>(strlen(local)));
+    for (int i = 0; atts != nullptr && atts[i] != nullptr && atts[i + 1] != nullptr; i += 2) {
+    const char* name = atts[i];
+    for (const char* q = atts[i]; *q != '\0'; ++q) {
+      if (*q == ':' || *q == '|' || *q == ' ') name = q + 1;  // local name (expat: "ns name")
+    }
+    const char* value = atts[i + 1];
+    if (strcmp(name, "class") == 0) {
+      const size_t rawLen = strlen(value);
+      memcpy(e.classHead, value, rawLen < 16 ? rawLen : 16);
+      e.classLen = static_cast<uint8_t>(rawLen > 255 ? 255 : rawLen);
+      const char* v = value;
+      while (*v != '\0' && e.classCount < CssElement::kMaxClasses) {
+        while (*v == ' ' || *v == '\t' || *v == '\n') ++v;
+        const char* s = v;
+        while (*v != '\0' && *v != ' ' && *v != '\t' && *v != '\n') ++v;
+        if (v > s) e.classes[e.classCount++] = cssHash(s, static_cast<uint32_t>(v - s));
+      }
+    } else if (strcmp(name, "id") == 0) {
+      e.id = cssHash(value, static_cast<uint32_t>(strlen(value)));
+    } else if (e.attrCount < CssElement::kMaxAttrs && strcmp(name, "style") != 0 &&
+               strcmp(name, "href") != 0 && strcmp(name, "src") != 0 && strcmp(name, "alt") != 0 &&
+               strcmp(name, "title") != 0) {
+      CssElement::Attr& a = e.attrs[e.attrCount++];
+      a.name = cssHashLower(name, static_cast<uint32_t>(strlen(name)));
+      a.value = cssHash(value, static_cast<uint32_t>(strlen(value)));
+      const size_t rawLen = strlen(value);
+      memcpy(a.head, value, rawLen < 16 ? rawLen : 16);
+      a.len = static_cast<uint8_t>(rawLen > 255 ? 255 : rawLen);
+      const char* dash = strchr(value, '-');
+      a.dashPrefix = dash != nullptr ? cssHash(value, static_cast<uint32_t>(dash - value)) : 0;
+      const char* v = value;
+      for (uint8_t k = 0; k < CssElement::kMaxTokens && *v != '\0'; ++k) {
+        while (*v == ' ') ++v;
+        const char* s = v;
+        while (*v != '\0' && *v != ' ') ++v;
+        a.tokens[k] = v > s ? cssHash(s, static_cast<uint32_t>(v - s)) : 0;
+      }
+    }
+  }
+}
+
+// XOReader: the :has() pre-pass. It counts every element in document order
+// (as the layout does) and marks each element that has a descendant (or a
+// child) matching a :has() argument. The layout then looks the marks up by
+// element number.
+struct HasMark {
+  uint32_t ordinal;
+  uint32_t mask;
+};
+class HasCollector : public XmlHandler {
+ public:
+  HasCollector(const CssCompound* const* args, const bool* child, uint8_t count, HasMark* out, uint16_t cap)
+      : args_(args), child_(child), count_(count), out_(out), cap_(cap) {}
+  void onStartElement(const char* name, const char** atts) override {
+    ++ordinal_;
+    CssElement e;
+    fillCssElement(e, localName(name), atts);
+    for (uint8_t k = 0; k < count_; ++k) {
+      if (!cssCompoundMatches(*args_[k], e)) continue;
+      if (child_[k]) {
+        if (depth_ > 0) stack_[depth_ - 1].mask |= 1u << k;
+      } else {
+        for (uint8_t d = 0; d < depth_; ++d) stack_[d].mask |= 1u << k;
+      }
+    }
+    if (depth_ < kDepth) stack_[depth_] = {ordinal_, 0};
+    ++depth_;
+  }
+  void onEndElement(const char*) override {
+    if (depth_ == 0) return;
+    --depth_;
+    if (depth_ < kDepth && stack_[depth_].mask != 0 && n_ < cap_) out_[n_++] = stack_[depth_];
+  }
+  void onText(const char*, int) override {}
+  uint16_t count() const { return n_; }
+
+ private:
+  static constexpr uint8_t kDepth = 48;
+  const CssCompound* const* args_;
+  const bool* child_;
+  uint8_t count_;
+  HasMark* out_;
+  uint16_t cap_;
+  uint16_t n_ = 0;
+  uint32_t ordinal_ = 0;
+  uint8_t depth_ = 0;
+  HasMark stack_[kDepth];
+};
+
+class TableCollector : public XmlHandler {
+ public:
+  TableCollector(TableInfo* tables, uint16_t cap, BookFont* font, uint16_t sizePx, int32_t textWidth)
+      : tables_(tables), cap_(cap), font_(font), sizePx_(sizePx), textWidth_(textWidth > 0 ? textWidth : 1) {}
+  void onStartElement(const char* name, const char** atts) override {
+    (void)atts;
+    const char* local = localName(name);
+    if (strcmp(local, "table") == 0) {
+      if (depth_ < 4) {
+        stack_[depth_] = count_ < cap_ ? count_ : UINT16_MAX;
+        cells_[depth_] = 0;
+      }
+      ++depth_;
+      if (count_ < cap_) tables_[count_] = TableInfo{};
+      ++count_;
+      cell_ = -1;
+    } else if (depth_ > 0 && depth_ <= 4 && strcmp(local, "tr") == 0) {
+      cells_[depth_ - 1] = 0;
+      rowCells_ = 0;
+    } else if (depth_ > 0 && depth_ <= 4 && (strcmp(local, "td") == 0 || strcmp(local, "th") == 0)) {
+      const uint16_t t = stack_[depth_ - 1];
+      const uint16_t n = ++cells_[depth_ - 1];
+      if (t != UINT16_MAX && n > tables_[t].cols) tables_[t].cols = static_cast<uint8_t>(n > 255 ? 255 : n);
+      cell_ = t != UINT16_MAX && n <= 8 ? static_cast<int16_t>(n - 1) : -1;
+      cellTable_ = t;
+      cellPx_ = 0;
+      wordPx_ = 0;
+      space_ = true;
+    }
+  }
+  void onEndElement(const char* name) override {
+    const char* local = localName(name);
+    if (strcmp(local, "table") == 0) {
+      if (depth_ > 0) --depth_;
+      cell_ = -1;
+    } else if (strcmp(local, "td") == 0 || strcmp(local, "th") == 0) {
+      endWord();
+      if (cell_ >= 0) bump(tables_[cellTable_].maxCell[cell_], cellPx_);
+      if (rowCells_ < 8) rowPx_[rowCells_++] = cellPx_;
+      cell_ = -1;
+    } else if (strcmp(local, "tr") == 0 && depth_ > 0 && depth_ <= 4) {
+      // Estimate the row's lines: each cell gets an equal share of the width.
+      const uint16_t t = stack_[depth_ - 1];
+      if (t != UINT16_MAX && rowCells_ > 0) {
+        uint32_t lines = 1;
+        for (uint8_t k = 0; k < rowCells_; ++k) {
+          const uint32_t l = (rowPx_[k] * rowCells_ * 115 / 100 + textWidth_ - 1) / textWidth_;
+          if (l > lines) lines = l;
+        }
+        TableInfo& info = tables_[t];
+        if (info.rows < 65535) ++info.rows;
+        info.estLines = static_cast<uint16_t>(info.estLines + lines > 65535 ? 65535 : info.estLines + lines);
+      }
+      rowCells_ = 0;
+    }
+  }
+  void onText(const char* text, int len) override {
+    if (cell_ < 0) return;
+    for (int i = 0; i < len;) {
+      const auto* u = reinterpret_cast<const unsigned char*>(text + i);
+      uint32_t cp = u[0];
+      int n = 1;
+      if (u[0] >= 0xF0 && i + 3 < len) {
+        cp = (u[0] & 0x07u) << 18 | (u[1] & 0x3Fu) << 12 | (u[2] & 0x3Fu) << 6 | (u[3] & 0x3Fu);
+        n = 4;
+      } else if (u[0] >= 0xE0 && i + 2 < len) {
+        cp = (u[0] & 0x0Fu) << 12 | (u[1] & 0x3Fu) << 6 | (u[2] & 0x3Fu);
+        n = 3;
+      } else if (u[0] >= 0xC0 && i + 1 < len) {
+        cp = (u[0] & 0x1Fu) << 6 | (u[1] & 0x3Fu);
+        n = 2;
+      }
+      i += n;
+      if (cp == ' ' || cp == '\t' || cp == '\n' || cp == '\r') {
+        endWord();
+        if (!space_) cellPx_ += font_->advance(' ', sizePx_, 0);
+        space_ = true;
+      } else {
+        // The wider of the letter and its small cap: the cell may be in small caps.
+        int32_t a = font_->advance(cp, sizePx_, 0);
+        const uint32_t sc = smallCapsBlock::glyphFor(caseMap::toLower(cp));
+        if (sc != 0 && font_->covers(sc)) {
+          const int32_t s = font_->advance(sc, sizePx_, 0);
+          if (s > a) a = s;
+        }
+        wordPx_ += a;
+        cellPx_ += a;
+        space_ = false;
+      }
+    }
+  }
+  uint16_t count() const { return count_ < cap_ ? count_ : cap_; }
+
+ private:
+  static void bump(uint16_t& slot, uint32_t v) {
+    if (v > slot) slot = static_cast<uint16_t>(v > 65535 ? 65535 : v);
+  }
+  void endWord() {
+    if (cell_ >= 0) bump(tables_[cellTable_].maxWord[cell_], wordPx_);
+    wordPx_ = 0;
+  }
+  TableInfo* tables_;
+  uint16_t cap_;
+  uint16_t count_ = 0;
+  uint8_t depth_ = 0;
+  uint16_t stack_[4] = {};
+  uint16_t cells_[4] = {};
+  int16_t cell_ = -1;
+  uint16_t cellTable_ = 0;
+  BookFont* font_;
+  uint16_t sizePx_;
+  int32_t textWidth_;
+  uint32_t rowPx_[8] = {};
+  uint8_t rowCells_ = 0;
+  uint32_t cellPx_ = 0;
+  uint32_t wordPx_ = 0;
+  bool space_ = true;
+};
+
+// First pass over an image-bearing chapter: collect each unique <img>/<image>
+// target (resolved to its container path) into the caller's table so the
+// dimension probes can run after this parse stream closes.
+class ImageCollector : public XmlHandler {
+ public:
+  ImageCollector(const char* chapterHref, Arena& scratch, ProbedImage* table, uint16_t cap)
+      : scratch_(scratch), table_(table), cap_(cap) {
+    if (!dirName(chapterHref != nullptr ? chapterHref : "", chapterDir_, sizeof(chapterDir_))) {
+      chapterDir_[0] = '\0';
+    }
+  }
+
+  void onStartElement(const char* name, const char** atts) override {
+    const char* local = localName(name);
+    if (strcmp(local, "img") != 0 && strcmp(local, "image") != 0) return;
+    const char* src = attrLocal(atts, "src");
+    if (src == nullptr) src = attrLocal(atts, "href");  // SVG xlink:href
+    if (src == nullptr) return;
+    const size_t marked = scratch_.mark();
+    const char* resolved = resolveHref(scratch_, chapterDir_, src, nullptr);
+    if (resolved != nullptr) {
+      const uint32_t hash = ZipCatalog::hashPath(resolved);
+      bool known = false;
+      for (uint16_t i = 0; i < count_ && !known; ++i) {
+        known = table_[i].hrefHash == hash;
+      }
+      // stopParse only takes effect between parse chunks; more <img> still arrive.
+      if (!known && count_ < cap_) {
+        table_[count_].hrefHash = hash;
+        table_[count_].info = ImageInfo{};
+        if (++count_ >= cap_) stopParse = true;  // rest fall back to inline probes
+      }
+    }
+    scratch_.release(marked);
+  }
+
+  uint16_t count() const { return count_; }
+
+ private:
+  Arena& scratch_;
+  ProbedImage* table_;
+  uint16_t cap_;
+  uint16_t count_ = 0;
+  char chapterDir_[512];
+};
+
+class LayoutEngine : public XmlHandler {
+ public:
+  LayoutEngine(BookSource& source, const ZipCatalog* zip, const char* chapterHref,
+               const LayoutParams& params, Arena& scratch, PageSink& sink,
+               const ProbedImage* probed = nullptr, uint16_t probedCount = 0,
+               Arena* parseArena = nullptr)
+      : source_(source), zip_(zip), params_(params), scratch_(scratch),
+        parseArena_(parseArena != nullptr ? *parseArena : scratch), sink_(sink),
+        probed_(probed), probedCount_(probedCount) {
+    if (!dirName(chapterHref != nullptr ? chapterHref : "", chapterDir_, sizeof(chapterDir_))) {
+      chapterDir_[0] = '\0';
+    }
+  }
+
+  ~LayoutEngine() {
+    free(styleHeap_);
+    free(styleSheetHeap_);
+  }
+
+  void setBufferArena(Arena* arena) { bufArena_ = arena; }
+  void* styleHeap() const { return styleHeap_; }
+  void* styleSheetHeap() const { return styleSheetHeap_; }
+
+  bool init() {
+    Arena& buf = bufArena_ != nullptr ? *bufArena_ : scratch_;
+    parText_ = static_cast<char*>(buf.alloc(kParTextCap, 1));
+    breaks_ = static_cast<char*>(buf.alloc(kParTextCap, 1));
+    levels_ = static_cast<uint8_t*>(buf.alloc(kParTextCap, 1));
+    spans_ = buf.allocArray<Span>(kMaxSpans);
+    runs_ = buf.allocArray<PageTextRun>(kMaxRunsPerPage);
+    images_ = buf.allocArray<PageImage>(kMaxImagesPerPage);
+    links_ = buf.allocArray<PageLink>(kMaxLinksPerPage);
+    lines_ = buf.allocArray<LineRec>(kMaxLinesPerPar);
+    // Page-run text lives in its own sub-arena, NOT in `scratch_`: the XML
+    // parse that drives this engine keeps its inflate window and parser
+    // buffers live in `scratch_` for the whole chapter, and those are
+    // allocated *after* init() runs. Releasing per-page copies from the
+    // shared arena would free the decompressor out from under the reader.
+    // XOReader: the chapter <style> sheet and its text buffer (19 KB) are
+    // allocated at the first <style> element, not here: most chapters have
+    // none. The allocation sits above the parser buffers and lives to the
+    // end of the chapter, as the other layout buffers do.
+    // XOReader: the built-in sheet comes from constant tables (flash on the
+    // device) when they are current; else it is parsed into scratch.
+    if (const CssStylesheet* compiled = compiledBuiltInSheet()) {
+      uaSheet_ = *compiled;
+    } else {
+      CssStylesheetBuilder uaBuilder;
+      if (uaBuilder.begin(scratch_, CssOrigin::BuiltIn, 48, 96)) {
+        const char* ua = builtInStylesheet();
+        uaBuilder.addText(ua, static_cast<uint32_t>(strlen(ua)));
+        uaSheet_ = uaBuilder.finish();
+      }
+    }
+    void* pageBlock = buf.alloc(kPageArenaCap, alignof(max_align_t));
+    if (parText_ == nullptr || breaks_ == nullptr || levels_ == nullptr || spans_ == nullptr || runs_ == nullptr ||
+        images_ == nullptr || links_ == nullptr || lines_ == nullptr || pageBlock == nullptr) {
+      return false;
+    }
+    pageArena_.init(pageBlock, kPageArenaCap);
+    pageY_ = params_.marginTop;
+
+    ElemState root;
+    root.sizePct = 100;
+    root.flags = StyleNone;
+    root.align = params_.defaultAlign;
+    root.textIndentPct = 0;
+    root.displayNone = false;
+    root.insetPx = 0;
+    root.letterSpacingPct = 0;
+    root.lineHeightPct = 0;
+    root.rightInsetPx = 0;
+    root.transform = 0;
+    root.oldstyle = false;
+    root.listStyle = 1;
+    stack_[0] = root;
+    stackTop_ = 0;
+
+    latchParagraphFromStack();
+    return true;
+  }
+
+  // The chapter sheet from the kept <style> texts, in a block of its size.
+  void heapStyleSheet() {
+    styleKept_ += styleLen_;
+    const auto* text = static_cast<const char*>(styleHeap_);
+    CssStylesheetBuilder counter;
+    counter.beginCount(CssOrigin::Book);
+    counter.addText(text, styleKept_);
+    // The same limits as for a sheet in the scratch.
+    const uint16_t rules = std::min<uint16_t>(counter.ruleCount(), 128);
+    const uint16_t compounds = std::min<uint16_t>(counter.compoundCount(), 256);
+    const uint32_t decls = std::min<uint32_t>(counter.declBytes(), 128 * 24);
+    if (rules == 0) return;
+    const size_t need = rules * sizeof(CssRule) + compounds * sizeof(CssCompound) + decls + 96;
+    chapterSheet_ = CssStylesheet{};
+    free(styleSheetHeap_);
+    styleSheetHeap_ = malloc(need);
+    styleArena_.init(styleSheetHeap_, styleSheetHeap_ != nullptr ? need : 0);
+    chapterBuilder_ = CssStylesheetBuilder{};
+    if (chapterBuilder_.begin(styleArena_, CssOrigin::Book, rules, compounds, decls)) {
+      chapterBuilder_.addText(text, styleKept_);
+      chapterSheet_ = chapterBuilder_.finish();
+    }
+    // Give the unused part of the text block back.
+    if (void* smaller = realloc(styleHeap_, styleKept_)) styleHeap_ = smaller;
+  }
+
+  // --- XmlHandler ----------------------------------------------------------
+
+  void onStartElement(const char* name, const char** atts) override {
+    ++elemOrdinal_;  // XOReader: every element counts, as in the :has() pre-pass
+    if (failed_ || stopParse) return;
+    const char* local = localName(name);
+    if (isSuppressedElement(local)) {
+      ++suppress_;
+      if (strcmp(local, "style") == 0) {
+        ++inStyle_;  // captured, not flowed
+        if (!chapterCssTried_) {
+          chapterCssTried_ = true;
+          const size_t before = scratch_.mark();
+          styleText_ = static_cast<char*>(scratch_.alloc(kStyleTextCap, 1));
+          chapterCssOk_ = styleText_ != nullptr && chapterBuilder_.begin(scratch_, CssOrigin::Book, 128, 256);
+          if (!chapterCssOk_) {
+            // No room in the scratch: heap blocks, freed with the engine. The
+            // text first; the sheet gets a block of its size at </style>.
+            scratch_.release(before);
+            chapterBuilder_ = CssStylesheetBuilder{};
+            styleOnHeap_ = true;
+          }
+        }
+        if (styleOnHeap_) {
+          // The texts of all <style> elements, one after the other.
+          void* grown = realloc(styleHeap_, styleKept_ + kStyleTextCap);
+          if (grown != nullptr) styleHeap_ = grown;
+          styleText_ = grown != nullptr ? static_cast<char*>(styleHeap_) + styleKept_ : nullptr;
+          chapterCssOk_ = grown != nullptr;
+        }
+      }
+      return;
+    }
+    if (strcmp(local, "body") == 0) {
+      inBody_ = true;
+      // Books style body{} heavily (font-size, text-align); apply it as the
+      // root of the element stack.
+      cssOpen("body", atts);
+      const CssDecl bodyDecl = cssCascade(nullptr);
+      pushState(bodyDecl, true);
+      latchParagraphFromStack();
+      return;
+    }
+    ++depth_;
+    if (!inBody_ || suppress_ > 0) return;
+
+    // Resolve this element's style: the cascade over the built-in, user,
+    // book and chapter sheets, then the inline style.
+    const char* styleAttr = attrLocal(atts, "style");
+    CssDecl inlineDecl;
+    const bool hasInline = styleAttr != nullptr;
+    if (hasInline) inlineDecl = parseInlineStyle(styleAttr);
+    const bool tracked = cssOpen(local, atts);
+    CssDecl decl = tracked ? cssCascade(hasInline ? &inlineDecl : nullptr) : CssDecl{};
+    if (decl.hidden()) decl.displayNone = 1;
+    const bool block = (isBlockElement(local) && decl.displayBlock != 0) || decl.displayBlock == 1;
+    if (tracked) cssBlock_[cssDepth_ - 1] = block;
+    pushState(decl, block);
+    if (block) {
+      listStart(local, atts);
+      tableStart(local, decl);
+    }
+    if (strcmp(local, "thead") == 0) theadStart();
+    if (tracked) {
+      cssBottomPx_[cssDepth_ - 1] =
+          decl.marginBottomPct > 0
+              ? static_cast<int32_t>(sizePxForPct(currentSizePct())) * decl.marginBottomPct *
+                    params_.paragraphSpacingPct / 10000
+              : 0;
+    }
+    if (!block && decl.marginLeftPct >= 0) {
+      pendingMarginRootPct_ += static_cast<uint32_t>(currentSizePct()) *
+                               static_cast<uint16_t>(decl.marginLeftPct) / 100;
+      noteStyleChange();
+    }
+
+    // id="" anchors: record the chapter char offset for link/footnote jumps.
+    if (const char* id = attrLocal(atts, "id")) {
+      sink_.onAnchor(ZipCatalog::hashPath(id), parCharBase_ + countChars(parText_, parLen_));
+    }
+    if (strcmp(local, "a") == 0) {
+      const char* href = attrLocal(atts, "href");
+      if (href != nullptr && parLinkCount_ < kMaxLinksPerPar) {
+        const size_t m = scratch_.mark();
+        const char* frag = nullptr;
+        const char* path = resolveHref(scratch_, chapterDir_, href, &frag);
+        if (path != nullptr) {
+          snprintf(parLinkPath_[parLinkCount_], sizeof(parLinkPath_[0]), "%s", path);
+          snprintf(parLinkFrag_[parLinkCount_], sizeof(parLinkFrag_[0]), "%s",
+                   frag != nullptr ? frag : "");
+          currentLink_ = static_cast<uint8_t>(++parLinkCount_);
+          noteStyleChange();
+        }
+        scratch_.release(m);
+      }
+    }
+
+    // Replaced and void elements first: CSS may make them display:block.
+    if (strcmp(local, "img") == 0 || strcmp(local, "image") == 0) {
+      const char* src = attrLocal(atts, "src");
+      if (src == nullptr) src = attrLocal(atts, "href");  // SVG xlink:href
+      if (src != nullptr && !stack_[stackTop_].displayNone) {
+        flushParagraph();
+        placeImage(src, decl);
+      }
+    } else if (strcmp(local, "hr") == 0) {
+      flushParagraph();
+      if (decl.displayNone != 1) placeRule(decl);
+    } else if (strcmp(local, "br") == 0) {
+      if (decl.displayNone != 1 && !stack_[stackTop_].displayNone) appendRaw('\n');
+    } else if (block) {
+      flushParagraph();
+      latchParagraph(local, decl);
+    } else {
+      noteStyleChange();  // inline element may have changed flags/size
+    }
+  }
+
+  void onEndElement(const char* name) override {
+    if (failed_ || stopParse) return;
+    const char* local = localName(name);
+    if (isSuppressedElement(local)) {
+      if (suppress_ > 0) --suppress_;
+      if (strcmp(local, "style") == 0 && inStyle_ > 0) {
+        --inStyle_;
+        if (styleOnHeap_) {
+          if (chapterCssOk_) heapStyleSheet();
+          styleLen_ = 0;
+        } else if (chapterCssOk_ && styleLen_ > 0) {
+          chapterBuilder_.addText(styleText_, styleLen_);
+          chapterSheet_ = chapterBuilder_.finish();
+          styleLen_ = 0;
+        }
+      }
+      return;
+    }
+    if (strcmp(local, "body") == 0) {
+      flushParagraph();
+      inBody_ = false;
+      return;
+    }
+    if (depth_ > 0) --depth_;
+    if (!inBody_ || suppress_ > 0) return;
+    popState();
+    const bool block = cssOverflow_ == 0 && cssDepth_ > 0 ? cssBlock_[cssDepth_ - 1] : isBlockElement(local);
+    // A container's bottom margin (its own paragraph's margin is applied when
+    // that paragraph is flushed) carries to the next paragraph with text.
+    if (block && cssOverflow_ == 0 && cssDepth_ > 0 && latchOwner_ != cssDepth_) {
+      const int32_t bottom = cssBottomPx_[cssDepth_ - 1];
+      if (bottom > carryBeforePx_) carryBeforePx_ = bottom;
+    }
+    cssClose();
+    if (strcmp(local, "a") == 0 && currentLink_ != 0) {
+      currentLink_ = 0;
+      noteStyleChange();
+    }
+
+    if (block) {
+      flushParagraph();
+      // Text following the closed block flows in the parent's style with no
+      // extra spacing.
+      latchParagraphFromStack();
+      listEnd(local);
+      tableEnd(local);
+    } else {
+      if (strcmp(local, "thead") == 0) theadEnd();
+      noteStyleChange();
+    }
+  }
+
+  void onText(const char* text, int len) override {
+    if (inStyle_ > 0 && chapterCssOk_ && params_.embeddedStyles) {
+      for (int i = 0; i < len && styleLen_ + 1 < kStyleTextCap; ++i) styleText_[styleLen_++] = text[i];
+      return;
+    }
+    if (failed_ || stopParse || !inBody_ || suppress_ > 0) return;
+    if (stack_[stackTop_].displayNone) return;
+    for (int i = 0; i < len; ++i) {
+      const char c = text[i];
+      // XOReader: U+FEFF (zero-width no-break space) and U+2060 (word joiner)
+      // take no space. Fonts rarely have glyphs for them.
+      const auto* u = reinterpret_cast<const uint8_t*>(text + i);
+      if (i + 2 < len && ((u[0] == 0xEF && u[1] == 0xBB && u[2] == 0xBF) ||
+                          (u[0] == 0xE2 && u[1] == 0x81 && u[2] == 0xA0))) {
+        i += 2;
+        continue;
+      }
+      // XOReader: a pending list marker goes before the item's first text.
+      if (pendingMarkerLen_ > 0 && c != ' ' && c != '\t' && c != '\n' && c != '\r') insertMarker();
+      // XOReader: figures. Digits before a fraction slash (U+2044) become
+      // numerator figures, digits after it denominator figures; other
+      // digits are old-style figures when the CSS asks for them. Each needs
+      // the font's figure block (FigureBlock.h); otherwise the digit stays.
+      if (c >= '0' && c <= '9') {
+        const uint32_t d = static_cast<uint32_t>(c - '0');
+        uint32_t cp = c;
+        if (fracDenominator_ && params_.font->covers(figureBlock::DENOMINATOR + d)) {
+          cp = figureBlock::DENOMINATOR + d;
+        } else if (stack_[stackTop_].oldstyle && params_.font->covers(figureBlock::OLDSTYLE + d)) {
+          cp = figureBlock::OLDSTYLE + d;
+        }
+        if (pendingSpace_) {
+          appendRaw(' ');
+          pendingSpace_ = false;
+        }
+        if (fracDenominator_ || digitRunEnd_ != parLen_ || digitRunLen_ >= sizeof(digitRun_)) {
+          digitRunStart_ = parLen_;
+          digitRunLen_ = 0;
+        }
+        if (!fracDenominator_) digitRun_[digitRunLen_++] = static_cast<uint8_t>(d);
+        appendCodepoint(cp);
+        digitRunEnd_ = parLen_;
+        continue;
+      }
+      if (i + 2 < len && u[0] == 0xE2 && u[1] == 0x81 && u[2] == 0x84) {  // U+2044 fraction slash
+        // Rewrite the digits just before it as numerators, when nothing
+        // else (no span start) came between them and the slash.
+        if (digitRunLen_ > 0 && digitRunEnd_ == parLen_ && !pendingSpace_ &&
+            (spanCount_ == 0 || spans_[spanCount_ - 1].start <= digitRunStart_) &&
+            params_.font->covers(figureBlock::NUMERATOR + digitRun_[0])) {
+          parLen_ = digitRunStart_;
+          for (uint32_t k = 0; k < digitRunLen_; ++k) appendCodepoint(figureBlock::NUMERATOR + digitRun_[k]);
+          fracDenominator_ = true;
+        }
+        digitRunLen_ = 0;
+        if (pendingSpace_) {
+          appendRaw(' ');
+          pendingSpace_ = false;
+        }
+        appendCodepoint(0x2044);
+        digitRunEnd_ = parLen_;
+        i += 2;
+        continue;
+      }
+      fracDenominator_ = false;
+      digitRunLen_ = 0;
+      // XOReader: text-transform, then small caps. A letter in small caps
+      // maps to its glyph in the font's small-caps block (U+E800 + index,
+      // SmallCapsBlock.h); without that block it falls back to the capital.
+      // Small caps with text-transform: lowercase are all small caps.
+      const uint8_t transform = stack_[stackTop_].transform;
+      const bool smallCaps = (currentFlags() & kStyleSmallCaps) != 0;
+      if ((smallCaps || transform != 0) && (u[0] & 0x80 || (c >= 'A' && c <= 'z'))) {
+        int n = 1;
+        uint32_t cp = u[0];
+        if (u[0] >= 0xF0 && i + 3 < len) {
+          n = 4;
+          cp = (u[0] & 0x07u) << 18 | (u[1] & 0x3Fu) << 12 | (u[2] & 0x3Fu) << 6 | (u[3] & 0x3Fu);
+        } else if (u[0] >= 0xE0 && i + 2 < len) {
+          n = 3;
+          cp = (u[0] & 0x0Fu) << 12 | (u[1] & 0x3Fu) << 6 | (u[2] & 0x3Fu);
+        } else if (u[0] >= 0xC0 && i + 1 < len) {
+          n = 2;
+          cp = (u[0] & 0x1Fu) << 6 | (u[1] & 0x3Fu);
+        }
+        const uint32_t cased = transform == 1   ? caseMap::toUpper(cp)
+                               : transform == 2 ? caseMap::toLower(cp)
+                                                : cp;
+        const uint32_t mapped =
+            smallCaps ? smallCapFor(cased, (currentFlags() & kStyleAllSmallCaps) != 0) : cased;
+        if (mapped != cp) {
+          if (pendingSpace_) {
+            appendRaw(' ');
+            pendingSpace_ = false;
+          }
+          appendCodepoint(mapped);
+          i += n - 1;
+          continue;
+        }
+      }
+      if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+        // Collapse runs; drop leading white space and white space after a <br>.
+        pendingSpace_ = parLen_ > 0 && parText_[parLen_ - 1] != '\n';
+      } else {
+        if (pendingSpace_) {
+          appendRaw(' ');
+          pendingSpace_ = false;
+        }
+        appendRaw(c);
+      }
+    }
+  }
+
+  // --- Completion ----------------------------------------------------------
+
+  bool finish() {
+    if (failed_) return false;
+    flushParagraph();
+    if (runCount_ > 0 || imageCount_ > 0) emitPage();
+    return !failed_;
+  }
+
+  uint32_t pageCount() const { return pageCount_; }
+  uint32_t totalChars() const { return parCharBase_; }
+  bool outOfMemory() const { return failed_; }
+
+ private:
+  struct Span {
+    uint16_t start;
+    uint8_t flags;
+    uint16_t sizePct;
+    uint16_t marginBeforeRootPct;
+    uint8_t link;  // 0 = none, else 1-based index into parLinks_
+    uint8_t letterSpacingPct = 0;  // XOReader: % of em after each character
+  };
+
+  struct LineRec {
+    uint32_t start;
+    uint32_t end;
+    int32_t naturalWidth;  // includes the hyphen when kLineHyphen is set
+    uint16_t spaceCount;   // adjustable spaces (Latin justification)
+    uint16_t cjkGaps;      // CJ boundaries (inter-character justification)
+    uint16_t hangulGaps;   // Hangul boundaries — stretch only on space-less lines
+    uint8_t flags;
+  };
+
+  struct ElemState {
+    uint16_t sizePct;
+    uint8_t flags;
+    TextAlign align;
+    int16_t textIndentPct;
+    bool displayNone;
+    int16_t insetPx;  // XOReader: left margin + padding of the enclosing blocks
+    int16_t rightInsetPx;  // XOReader: right margin + padding of the enclosing blocks
+    uint8_t transform;  // XOReader: text-transform, 0 none, 1 uppercase, 2 lowercase
+    bool oldstyle;      // XOReader: font-variant-numeric: oldstyle-nums
+    uint8_t listStyle;  // XOReader: list-style-type (CssDecl::listStyle values)
+    uint8_t letterSpacingPct;  // XOReader: letter-spacing in % of em (inherited)
+    uint16_t lineHeightPct;    // XOReader: CSS line-height in % of the font size; 0 = normal (inherited)
+  };
+
+  struct ParaStyle {
+    uint16_t sizePct;
+    uint8_t baseFlags;
+    TextAlign align;
+    int16_t indentPx;
+    int16_t rightIndentPx;  // XOReader
+    int16_t hangPx;         // XOReader: list marker width; the first line starts this far left
+    int16_t textIndentPct;
+    uint16_t spaceBeforePct;
+    uint16_t spaceAfterPct;
+    uint16_t lineHeightPct = 0;  // XOReader: CSS line-height of the paragraph; 0 = normal
+    // XOReader: drop cap (::first-letter with float: left).
+    uint16_t dropCapPct = 0;   // its font size in % of the paragraph size; 0 = none
+    uint32_t dropCapCp = 0;    // the letter, taken out of the paragraph text
+    int16_t dropCapW = 0;      // the indent of the lines beside it
+    uint8_t dropCapLines = 0;  // how many lines sit beside it
+    uint16_t dropCapPx = 0;
+  };
+
+  // --- style stack ----------------------------------------------------------
+
+  void pushState(const CssDecl& decl, bool block) {
+    const ElemState& parent = stack_[stackTop_];
+    ElemState next = parent;
+    if (decl.sizePct != 0) {
+      const uint32_t scaled = decl.sizeRootRelative
+                                  ? decl.sizePct
+                                  : static_cast<uint32_t>(parent.sizePct) * decl.sizePct / 100;
+      next.sizePct = static_cast<uint16_t>(scaled < 30 ? 30 : (scaled > 250 ? 250 : scaled));
+    }
+    if (decl.weightBold == 1) next.flags |= StyleBold;
+    if (decl.weightBold == 0) next.flags &= static_cast<uint8_t>(~StyleBold);
+    if (decl.styleItalic == 1) next.flags |= StyleItalic;
+    if (decl.styleItalic == 0) next.flags &= static_cast<uint8_t>(~StyleItalic);
+    if (decl.underline == 1) next.flags |= StyleUnderline;
+    if (decl.underline == 0) next.flags &= static_cast<uint8_t>(~StyleUnderline);
+    if (decl.visibility == 1) next.flags |= kStyleInvisible;
+    if (decl.visibility == 0) next.flags &= static_cast<uint8_t>(~kStyleInvisible);
+    if (decl.vertAlign >= 0) {
+      next.flags &= static_cast<uint8_t>(~(StyleSuperscript | StyleSubscript));
+      if (decl.vertAlign == 1) next.flags |= StyleSuperscript;
+      if (decl.vertAlign == 2) next.flags |= StyleSubscript;
+    }
+    if (decl.align != TextAlign::Inherit) next.align = decl.align;
+    if (decl.textIndentSet) next.textIndentPct = decl.textIndentPct;
+    if (decl.letterSpacingPct >= 0) next.letterSpacingPct = static_cast<uint8_t>(decl.letterSpacingPct);
+    if (decl.lineHeightPct >= 0) next.lineHeightPct = static_cast<uint16_t>(decl.lineHeightPct);
+    if (decl.displayNone == 1) next.displayNone = true;
+    if (decl.smallCaps > 0) next.flags |= kStyleSmallCaps;
+    if (decl.smallCaps == 2) next.flags |= kStyleAllSmallCaps;
+    if (decl.smallCaps == 0 || decl.smallCaps == 1) next.flags &= static_cast<uint8_t>(~kStyleAllSmallCaps);
+    if (decl.smallCaps == 0) next.flags &= static_cast<uint8_t>(~kStyleSmallCaps);
+    if (decl.textTransform >= 0) next.transform = static_cast<uint8_t>(decl.textTransform);
+    if (decl.oldstyleNums >= 0) next.oldstyle = decl.oldstyleNums == 1;
+    if (decl.listStyle >= 0) next.listStyle = static_cast<uint8_t>(decl.listStyle);
+    if (block) {
+      const int32_t inset = static_cast<int32_t>(sizePxForPct(next.sizePct)) *
+                            ((decl.marginLeftPct > 0 ? decl.marginLeftPct : 0) +
+                             (decl.paddingLeftPct > 0 ? decl.paddingLeftPct : 0) -
+                             (decl.marginLeftNegPct > 0 ? decl.marginLeftNegPct : 0)) /
+                            100;
+      int32_t total = parent.insetPx + inset;
+      // XOReader: a negative margin may start left of the text, but not
+      // past the page edge.
+      if (total < -params_.marginLeft) total = -params_.marginLeft;
+      next.insetPx = static_cast<int16_t>(total > params_.pageWidth / 2 ? params_.pageWidth / 2 : total);
+      // XOReader: right inset, and centered blocks (a % width or max-width
+      // with auto side margins, as SE's dedication and epigraph pages).
+      const int32_t rightInset = static_cast<int32_t>(sizePxForPct(next.sizePct)) *
+                                 ((decl.marginRightPct > 0 && decl.marginRightAuto != 1 ? decl.marginRightPct : 0) +
+                                  (decl.paddingRightPct > 0 ? decl.paddingRightPct : 0)) /
+                                 100;
+      int32_t right = parent.rightInsetPx + rightInset;
+      int32_t left = next.insetPx;
+      const int32_t content = params_.pageWidth - params_.marginLeft - params_.marginRight;
+      const int8_t widthPct = decl.maxWidthPct > 0 ? decl.maxWidthPct : decl.widthPct;
+      if (decl.marginLeftAuto == 1 && decl.marginRightAuto == 1 && widthPct > 0 && widthPct < 100) {
+        const int32_t avail = content - parent.insetPx - parent.rightInsetPx;
+        const int32_t extra = avail * (100 - widthPct) / 200;
+        left = parent.insetPx + extra;
+        right = parent.rightInsetPx + extra;
+      }
+      if (left + right > content * 3 / 4) right = content * 3 / 4 - left > 0 ? content * 3 / 4 - left : 0;
+      next.insetPx = static_cast<int16_t>(left);
+      next.rightInsetPx = static_cast<int16_t>(right);
+    }
+    // XOReader: a % text-indent is a share of the text width: store it in
+    // % of the element's em, as the rest of the engine expects.
+    if (decl.textIndentSet && decl.textIndentWidth == 1) {
+      const int32_t width = params_.pageWidth - params_.marginLeft - params_.marginRight - next.insetPx -
+                            next.rightInsetPx;
+      const int32_t em = sizePxForPct(next.sizePct);
+      const int32_t emPct = em > 0 ? width * decl.textIndentPct / em : 0;
+      next.textIndentPct = static_cast<int16_t>(emPct > 1000 ? 1000 : (emPct < -1000 ? -1000 : emPct));
+    }
+    if (stackTop_ + 1 < kMaxElemDepth) {
+      stack_[++stackTop_] = next;
+    } else {
+      ++stackOverflow_;  // deeper levels inherit the top unchanged
+    }
+  }
+
+  void popState() {
+    if (stackOverflow_ > 0) {
+      --stackOverflow_;
+      return;
+    }
+    if (stackTop_ > 0) --stackTop_;
+  }
+
+  // XOReader: letter-spacing of a span in 1/16 px, quantized to 1/4 px as
+  // the page cache stores it (PageTextRun::letterSpacingQ), so layout and
+  // drawing agree.
+  int32_t letterSpacingQ(const Span& span) const {
+    const int32_t q = static_cast<int32_t>(spanSizePx(span)) * 4 * span.letterSpacingPct / 100;
+    return q > 255 ? 255 : q;
+  }
+  int32_t letterSpacing16(const Span& span) const { return letterSpacingQ(span) * 4; }
+
+  uint8_t currentFlags() const { return stack_[stackTop_].flags; }
+  uint16_t currentSizePct() const { return stack_[stackTop_].sizePct; }
+
+  uint16_t currentPendingMarginRootPct() const {
+    return pendingMarginRootPct_ > 65535u ? 65535u : static_cast<uint16_t>(pendingMarginRootPct_);
+  }
+
+  // --- paragraph accumulation ------------------------------------------------
+
+  void noteStyleChange() {
+    if (spanCount_ == 0) return;  // paragraph text not started yet
+    const uint8_t flags = currentFlags();
+    const uint16_t sizePct = currentSizePct();
+    const uint16_t marginBeforeRootPct = currentPendingMarginRootPct();
+    Span& last = spans_[spanCount_ - 1];
+    const uint8_t spacing = stack_[stackTop_].letterSpacingPct;
+    if (last.flags == flags && last.sizePct == sizePct && last.link == currentLink_ &&
+        last.letterSpacingPct == spacing && marginBeforeRootPct == 0) {
+      return;
+    }
+    if (last.start == parLen_) {
+      last.flags = flags;
+      last.sizePct = sizePct;
+      last.letterSpacingPct = spacing;
+      last.link = currentLink_;
+      last.marginBeforeRootPct = static_cast<uint16_t>(
+          last.marginBeforeRootPct + marginBeforeRootPct > 65535u
+              ? 65535u
+              : last.marginBeforeRootPct + marginBeforeRootPct);
+      pendingMarginRootPct_ = 0;
+    } else if (spanCount_ < kMaxSpans) {
+      spans_[spanCount_++] = {static_cast<uint16_t>(parLen_), flags, sizePct,
+                              marginBeforeRootPct, currentLink_, spacing};
+      pendingMarginRootPct_ = 0;
+    }
+  }
+
+  void appendRaw(char c) {
+    // Cut before a lead byte when its sequence might not fit, never mid-codepoint.
+    const bool lead = (static_cast<uint8_t>(c) & 0xC0) != 0x80;
+    if (parLen_ + 1 >= kParTextCap || (lead && parLen_ + 4 >= kParTextCap)) {
+      // Pathological paragraph: flush what we have and continue seamlessly.
+      const ParaStyle style = para_;
+      flushParagraph();
+      para_ = style;
+      para_.spaceBeforePct = 0;
+      continued_ = true;  // continuation lines get no first-line indent
+    }
+    if (spanCount_ == 0) {
+      spans_[spanCount_++] = {0, currentFlags(), currentSizePct(),
+                              currentPendingMarginRootPct(), currentLink_, stack_[stackTop_].letterSpacingPct};
+      pendingMarginRootPct_ = 0;
+    }
+    parText_[parLen_++] = c;
+  }
+
+  void resetParagraphLinks() {
+    parLinkCount_ = 0;
+    currentLink_ = 0;
+  }
+
+  void latchParagraph(const char* local, const CssDecl& decl) {
+    // XOReader: a container whose own paragraph stays empty (hgroup, section,
+    // blockquote before its first p) passes its top margin on to the next
+    // paragraph with text; the larger margin wins, as CSS margins collapse.
+    if (parLen_ == 0) carryBeforePx_ = carryBeforePx_ > pendingSpaceBeforePx() ? carryBeforePx_ : pendingSpaceBeforePx();
+    latchOwner_ = cssDepth_;
+    const ElemState& state = stack_[stackTop_];
+    para_.sizePct = state.sizePct;
+    para_.baseFlags = state.flags;
+    para_.align = state.align;
+    para_.indentPx = state.insetPx;
+    para_.rightIndentPx = state.rightInsetPx;
+    para_.hangPx = 0;
+    (void)local;
+    para_.textIndentPct = state.textIndentPct;
+    para_.lineHeightPct = state.lineHeightPct;
+    // XOReader: a ::first-letter rule with float: left and a larger size
+    // makes a drop cap.
+    para_.dropCapPct = 0;
+    para_.dropCapCp = 0;
+    {
+      const CssDecl fl = cssCascadeFirstLetter();
+      if (fl.floatLeft == 1 && fl.sizePct > 100) para_.dropCapPct = fl.sizePct;
+    }
+    para_.spaceBeforePct = decl.marginTopPct >= 0 ? static_cast<uint16_t>(decl.marginTopPct) : 0;
+    if (decl.marginTopWidthPct > 0) {  // XOReader: % of the text width
+      const int32_t px = (params_.pageWidth - params_.marginLeft - params_.marginRight) * decl.marginTopWidthPct / 100;
+      if (px > carryBeforePx_) carryBeforePx_ = px;
+    }
+    para_.spaceAfterPct =
+        decl.marginBottomPct >= 0 ? static_cast<uint16_t>(decl.marginBottomPct) : 0;
+    resetParagraphLinks();
+    parLen_ = 0;
+    spanCount_ = 0;
+    pendingMarginRootPct_ = 0;
+    pendingSpace_ = false;
+  }
+
+  void latchParagraphFromStack() {
+    const ElemState& state = stack_[stackTop_];
+    para_.sizePct = state.sizePct;
+    para_.baseFlags = state.flags;
+    para_.align = state.align;
+    para_.indentPx = state.insetPx;
+    para_.rightIndentPx = state.rightInsetPx;
+    para_.hangPx = 0;
+    para_.textIndentPct = 0;
+    para_.lineHeightPct = state.lineHeightPct;
+    para_.dropCapPct = 0;
+    para_.dropCapCp = 0;
+    para_.spaceBeforePct = 0;
+    para_.spaceAfterPct = 0;
+    resetParagraphLinks();
+    parLen_ = 0;
+    spanCount_ = 0;
+    pendingMarginRootPct_ = 0;
+    pendingSpace_ = false;
+  }
+
+  int16_t lineHeightFor(uint16_t sizePx) const {
+    // XOReader: a CSS line-height (book or reader stylesheet) wins over the
+    // reader's default spacing; at least half the font size.
+    if (para_.lineHeightPct > 0) {
+      const int32_t h = static_cast<int32_t>(sizePx) * para_.lineHeightPct / 100;
+      return static_cast<int16_t>(h < static_cast<int32_t>(sizePx) / 2 ? sizePx / 2 : h);
+    }
+    const int32_t h = static_cast<int32_t>(params_.font->lineHeight(sizePx)) * params_.lineSpacingPct / 100;
+    return static_cast<int16_t>(h < 1 ? 1 : h);  // callers divide by it and advance the page with it
+  }
+  // XOReader: the baseline below the line top: the ascent, plus half the
+  // extra leading of a CSS line-height (CSS half-leading).
+  int16_t baselineOffset(uint16_t sizePx) const {
+    int32_t off = params_.font->ascent(sizePx);
+    if (para_.lineHeightPct > 0) off += (lineHeightFor(sizePx) - params_.font->lineHeight(sizePx)) / 2;
+    return static_cast<int16_t>(off);
+  }
+
+  uint16_t sizePxForPct(uint16_t sizePct) const {
+    const uint32_t size = static_cast<uint32_t>(params_.baseSizePx) * sizePct / 100;
+    return static_cast<uint16_t>(size < 1 ? 1 : size);
+  }
+
+  uint16_t paragraphSizePx() const {
+    return sizePxForPct(para_.sizePct);
+  }
+
+  uint16_t spanSizePx(const Span& span) const {
+    return sizePxForPct(span.sizePct);
+  }
+
+  int32_t marginBeforePx(const Span& span) const {
+    return static_cast<int32_t>(params_.baseSizePx) * span.marginBeforeRootPct / 100;
+  }
+
+  const Span& spanAt(uint32_t byteOffset) const {
+    // Characters come in order: the last answer mostly still holds.
+    const uint16_t k = lastSpan_;
+    if (k < spanCount_ && spans_[k].start <= byteOffset &&
+        (k + 1 == spanCount_ || spans_[k + 1].start > byteOffset)) {
+      return spans_[k];
+    }
+    uint16_t found = 0;
+    for (uint16_t s = 0; s < spanCount_ && spans_[s].start <= byteOffset; ++s) found = s;
+    lastSpan_ = found;
+    return spans_[found];
+  }
+
+  void advanceY(int16_t dy) {
+    // No leading gaps at a page top, except at the start of the chapter
+    // file (XOReader): there the CSS top margin places the first block,
+    // as SE's chapter titles, dedication and epigraph pages expect.
+    if (pageY_ > params_.marginTop || (pageCount_ == 0 && runCount_ == 0 && imageCount_ == 0)) pageY_ += dy;
+  }
+
+  // --- images ----------------------------------------------------------------
+
+  void placeImage(const char* src, const CssDecl& decl) {
+    const size_t marked = scratch_.mark();
+    const char* resolved =
+        zip_ != nullptr ? resolveHref(scratch_, chapterDir_, src, nullptr) : nullptr;
+    ImageInfo info;
+    bool prescanned = false;
+    const uint32_t hrefHash = resolved != nullptr ? ZipCatalog::hashPath(resolved) : 0;
+    for (uint16_t p = 0; resolved != nullptr && p < probedCount_ && !prescanned; ++p) {
+      if (probed_[p].hrefHash == hrefHash) {
+        info = probed_[p].info;
+        prescanned = true;
+      }
+    }
+    if (!prescanned && resolved != nullptr) {
+      // Fallback (table overflow or over-long href): probe inline. This is
+      // the old two-concurrent-streams path — rare by construction.
+      const ZipEntry* entry = zip_->find(resolved);
+      if (entry != nullptr) probeImage(source_, *entry, parseArena_, &info);
+    }
+    if (resolved == nullptr || info.kind == ImageInfo::Kind::Unknown || info.width == 0 ||
+        info.height == 0) {
+      scratch_.release(marked);  // unknown format or missing target — skip
+      return;
+    }
+
+    // Fit within the content box, preserving aspect, never upscaling.
+    const int32_t contentW = params_.pageWidth - params_.marginLeft - params_.marginRight;
+    const int32_t contentH = params_.pageHeight - params_.marginTop - params_.marginBottom;
+    int32_t w = info.width;
+    int32_t h = info.height;
+    if (w > contentW) {
+      h = h * contentW / w;
+      w = contentW;
+    }
+    if (h > contentH) {
+      w = w * contentH / h;
+      h = contentH;
+    }
+    // XOReader: CSS width in % (may scale up, as browsers do) and max-width
+    // in % (SE: the publisher logo is max-width 25 %), aspect kept.
+    if (decl.widthPct > 0) {
+      const int32_t target = contentW * decl.widthPct / 100;
+      if (target > 0 && target != w) {
+        int32_t nh = static_cast<int32_t>(static_cast<int64_t>(h) * target / w);
+        int32_t nw = target;
+        if (nh > contentH) {
+          nw = static_cast<int32_t>(static_cast<int64_t>(nw) * contentH / nh);
+          nh = contentH;
+        }
+        w = nw;
+        h = nh;
+      }
+    }
+    if (decl.maxWidthPct > 0) {
+      const int32_t cap = contentW * decl.maxWidthPct / 100;
+      if (cap > 0 && w > cap) {
+        h = static_cast<int32_t>(static_cast<int64_t>(h) * cap / w);
+        w = cap;
+      }
+    }
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+
+    const bool hasContent = runCount_ > 0 || imageCount_ > 0 || pageY_ > params_.marginTop;
+    // XOReader: the containing block's top margin (figure: margin 1em auto),
+    // collapsed with a carried one; dropped at a page top.
+    const int32_t pendingBefore = pendingSpaceBeforePx();
+    int32_t before = pendingBefore > carryBeforePx_ ? pendingBefore : carryBeforePx_;
+    const int32_t ownTop = decl.marginTopPct > 0 ? params_.baseSizePx * decl.marginTopPct / 100 : 0;
+    if (ownTop > before) before = ownTop;
+    // Dropped at the top of a continued page; kept at the start of the
+    // chapter file (title page: margin-top 3em), as for paragraphs.
+    if (!hasContent && pageCount_ > 0) before = 0;
+    if ((pageY_ + before + h > params_.pageHeight - params_.marginBottom || imageCount_ >= kMaxImagesPerPage) &&
+        hasContent) {
+      before = 0;
+      emitPage();
+      if (stopParse) {
+        scratch_.release(marked);
+        return;
+      }
+    }
+
+    const char* hrefCopy = pageArena_.strdup(resolved);
+    scratch_.release(marked);
+    if (hrefCopy == nullptr || imageCount_ >= kMaxImagesPerPage) {
+      failed_ = hrefCopy == nullptr;
+      return;
+    }
+    advanceY(static_cast<int16_t>(before));
+    carryBeforePx_ = 0;
+    para_.spaceBeforePct = 0;  // used
+    PageImage& img = images_[imageCount_++];
+    img.href = hrefCopy;
+    img.width = static_cast<uint16_t>(w);
+    img.height = static_cast<uint16_t>(h);
+    img.x = static_cast<int16_t>(params_.marginLeft + (contentW - w) / 2);
+    img.y = pageY_;
+    if (runCount_ == 0 && imageCount_ == 1) pageCharStart_ = parCharBase_;
+    pageY_ = static_cast<int16_t>(pageY_ + h + params_.baseSizePx / 2);
+  }
+
+  // --- measure phase ----------------------------------------------------------
+
+  // Decodes the codepoint at i (advancing i), applying Arabic contextual
+  // forms and folding ligature pairs when the font substitutes one and both
+  // halves share the span. Used by every measure/place/copy walk so widths
+  // and baked run text always agree.
+  uint32_t decodeShaped(uint32_t end, uint32_t& i, const Span& span) const {
+    const uint32_t pos = i;
+    uint32_t cp = decodeUtf8(parText_, end, i);
+    uint8_t form = static_cast<uint8_t>(levels_[pos] >> kFormShift);
+    if (form == kFormSkip) {
+      // An alef whose lam sits outside this walk's bounds (pathological
+      // split): render it joined to that lam.
+      form = kFormFin;
+    }
+    if (form == kFormLamAlefIso || form == kFormLamAlefFin) {
+      // shapeArabic only marks the pair when the font covers the ligature,
+      // and the alef follows immediately; consume it.
+      uint32_t lig = 0;
+      if (i < end) {
+        uint32_t j = i;
+        const ArabLamAlef* la = lamAlefFor(decodeUtf8(parText_, end, j));
+        if (la != nullptr) {
+          lig = form == kFormLamAlefFin ? la->final : la->isolated;
+          i = j;
+        }
+      }
+      if (lig != 0) {
+        cp = lig;
+      } else {
+        // The alef is beyond `end`: shape the lam alone, still joining it.
+        const uint32_t solo =
+            arabPresentation(cp, form == kFormLamAlefFin ? kFormMed : kFormIni);
+        if (solo != 0 && params_.font->covers(solo)) cp = solo;
+      }
+    } else if (form != kFormNone) {
+      const uint32_t shaped = arabPresentation(cp, form);
+      if (shaped != 0 && params_.font->covers(shaped)) cp = shaped;
+    }
+    while (i < end) {
+      if (params_.fine != nullptr && !params_.fine->startsLigature(cp)) break;  // most letters
+      if (&spanAt(i) != &span) break;
+      if (params_.focusReading && ((levels_[pos] ^ levels_[i]) & kFocusBold)) break;
+      uint32_t j = i;
+      const uint32_t next = decodeUtf8(parText_, end, j);
+      const uint32_t lig = params_.font->ligature(cp, next, span.flags);
+      if (lig == 0) break;
+      cp = lig;
+      i = j;
+    }
+    return cp;
+  }
+
+  // The focus-reading bold prefix rides in the levels array; every
+  // measurement site resolves its char's effective flags through this.
+  uint8_t focusExtra(uint32_t pos) const {
+    return params_.focusReading && (levels_[pos] & kFocusBold) ? StyleBold : StyleNone;
+  }
+
+  // XOReader: the advance in 1/16 px. With FineMetrics the font's own
+  // fractional values; without, whole pixels times 16.
+  int32_t advance16For(uint32_t cp, uint32_t prevCp, const Span& span,
+                       uint8_t extraFlags = 0) const {
+    // Soft hyphen: invisible until a break uses it. XOReader: zero-width
+    // space, word joiner and BOM take no width either.
+    if (cp == '\n' || cp == 0xAD || cp == 0x200B || cp == 0x2060 || cp == 0xFEFF) return 0;
+    const uint16_t sizePx = spanSizePx(span);
+    const uint8_t flags = static_cast<uint8_t>(span.flags | extraFlags);
+    FineMetrics* fine = params_.fine;
+    int32_t adv = fine != nullptr ? fine->advance16(cp, sizePx, flags)
+                                  : params_.font->advance(cp, sizePx, flags) * 16;
+    if (adv == 0 && missingGlyph::showsBox(cp) && !params_.font->covers(cp)) {
+      adv = missingGlyph::advance16(sizePx);  // XOReader: drawn as a box
+    }
+    adv += letterSpacing16(span);  // XOReader: letter-spacing, as the renderer adds it
+    if (prevCp != 0) {
+      adv += fine != nullptr ? fine->kerning16(prevCp, cp, sizePx, flags)
+                             : params_.font->kerning(prevCp, cp, sizePx, flags) * 16;
+      if (crossesScripts(prevCp, cp)) adv += sizePx / 4 * 16;
+      adv += cjkCompression(prevCp, cp, sizePx) * 16;
+    }
+    return adv;
+  }
+
+  static int32_t round16(int32_t v) { return v >= 0 ? (v + 8) >> 4 : -((-v + 8) >> 4); }
+
+  // Width of parText_[from..to) with kerning, resetting kerning at `from`.
+  int32_t measureRange(uint32_t from, uint32_t to) const {
+    int32_t width = 0;
+    uint32_t prev = 0;
+    uint32_t i = from;
+    while (i < to) {
+      const uint32_t charStart = i;
+      const Span& span = spanAt(charStart);
+      if (charStart == span.start && span.marginBeforeRootPct > 0) {
+        width += marginBeforePx(span) * 16;
+        prev = 0;
+      }
+      const uint32_t cp = decodeShaped(to, i, span);
+      width += advance16For(cp, prev, span, focusExtra(charStart));
+      prev = cp;
+    }
+    return round16(width);
+  }
+
+  // Attempts to hyphenate the word starting at `wordStart` so that a prefix
+  // (plus a hyphen) fits in `budget` measured from `lineStart`. Returns the
+  // byte split position, or 0 if hyphenation does not help.
+  uint32_t tryHyphenBreak(uint32_t lineStart, uint32_t wordStart, int32_t budget) {
+    if (params_.hyphenator == nullptr || !params_.hyphenator->ready()) return 0;
+    uint32_t wordEnd = wordStart;
+    uint32_t wordChars = 0;
+    while (wordEnd < parLen_) {
+      uint32_t next = wordEnd;
+      const uint32_t cp = decodeUtf8(parText_, parLen_, next);
+      if (!isHyphLetter(cp)) break;
+      wordEnd = next;
+      ++wordChars;
+    }
+    const uint32_t wordLen = wordEnd - wordStart;
+    if (wordChars < 5) return 0;
+
+    uint8_t positions[16];
+    const uint8_t n = params_.hyphenator->breakPositions(parText_ + wordStart, wordLen,
+                                                         positions, sizeof(positions));
+    if (n == 0) return 0;
+
+    const int32_t prefixWidth = measureRange(lineStart, wordStart);
+    const Span& span = spanAt(wordStart);
+    const int32_t hyphenWidth =
+        params_.font->advance('-', spanSizePx(span), span.flags);
+    for (int i = n - 1; i >= 0; --i) {
+      const uint32_t split = wordStart + positions[i];
+      if (split <= lineStart) continue;
+      const int32_t width = prefixWidth + measureRange(wordStart, split) + hyphenWidth;
+      if (width <= budget) return split;
+    }
+    return 0;
+  }
+
+  void measureParagraphLines() {
+    lineCount_ = 0;
+    set_linebreaks_utf8(reinterpret_cast<const utf8_t*>(parText_), parLen_, params_.language,
+                        breaks_);
+    bool hasArabic = false;
+    paraRtl_ = computeBidiLevels(parText_, parLen_, levels_, &hasArabic);
+    if (hasArabic) shapeArabic(parText_, parLen_, levels_, params_.font);
+    if (params_.focusReading) markFocusWords(parText_, parLen_, levels_);
+
+    // "ko-keep-all": word-unit breaking (CSS word-break: keep-all). UAX #14
+    // allows breaks between Hangul syllables; this style demotes them so
+    // Korean lines break only at spaces (libunibreak still sees "ko" for its
+    // own tailoring — same suffix trick as "ja-strict").
+    if (params_.language != nullptr) {
+      const size_t langLen = strlen(params_.language);
+      if (langLen >= 9 && strcmp(params_.language + langLen - 9, "-keep-all") == 0) {
+        uint32_t i = 0;
+        uint32_t prevCp = 0;
+        uint32_t prevEnd = 0;
+        while (i < parLen_) {
+          const uint32_t cp = decodeUtf8(parText_, parLen_, i);
+          if (prevEnd > 0 && isHangul(prevCp) && isHangul(cp) &&
+              breaks_[prevEnd - 1] == LINEBREAK_ALLOWBREAK) {
+            breaks_[prevEnd - 1] = LINEBREAK_NOBREAK;
+          }
+          prevCp = cp;
+          prevEnd = i;
+        }
+      }
+    }
+
+    const int32_t baseMaxWidth =
+        params_.pageWidth - params_.marginLeft - params_.marginRight - para_.indentPx - para_.rightIndentPx;
+    const uint16_t sizePx = paragraphSizePx();
+    const int32_t textIndentPx =
+        para_.hangPx > 0 ? -para_.hangPx : static_cast<int32_t>(sizePx) * para_.textIndentPct / 100;
+
+    uint32_t lineStart = 0;
+    uint32_t i = 0;
+    int32_t lineWidth = 0;
+    int32_t lineWidth16 = 0;
+    uint32_t prevCp = 0;
+    uint32_t lastBreakEnd = 0;
+    uint32_t wordStart = 0;
+    // The line's width without the spaces at its end (1/16 px): now, and at
+    // the last break opportunity. So a line is not measured a second time.
+    int32_t inkWidth16 = 0;
+    int32_t breakInkWidth16 = 0;
+
+    while (i < parLen_ && lineCount_ + 1 < kMaxLinesPerPar) {
+      const int32_t maxWidth =
+          baseMaxWidth - (para_.dropCapCp != 0 ? (lineCount_ < para_.dropCapLines ? para_.dropCapW : 0)
+                                               : (lineCount_ == 0 && !continued_ ? textIndentPx : 0));
+      const uint32_t charStart = i;
+      const Span& shapeSpan = spanAt(charStart);
+      const uint32_t cp = decodeShaped(parLen_, i, shapeSpan);
+      const int32_t leadingMargin =
+          charStart == shapeSpan.start ? marginBeforePx(shapeSpan) : 0;
+      // XOReader: add 1/16 px advances; the whole-pixel step is the change
+      // of the rounded line width.
+      const int32_t adv16 =
+          leadingMargin * 16 + advance16For(cp, leadingMargin > 0 ? 0 : prevCp, shapeSpan,
+                                            focusExtra(charStart));
+      const int32_t adv = round16(lineWidth16 + adv16) - round16(lineWidth16);
+
+      if (cp != '\n' && lineWidth + adv > maxWidth && charStart > lineStart) {
+        // Try a hyphen inside the overflowing word first; it beats breaking
+        // at the previous space when it fits meaningfully more text.
+        uint32_t breakEnd = 0;
+        uint8_t flags = 0;
+        int32_t width16 = kMeasure;
+        const uint32_t hyphenAt =
+            tryHyphenBreak(lineStart, wordStart > lineStart ? wordStart : lineStart, maxWidth);
+        if (hyphenAt > lineStart &&
+            (lastBreakEnd <= lineStart || hyphenAt > lastBreakEnd)) {
+          breakEnd = hyphenAt;
+          flags = kLineHyphen;
+        } else if (lastBreakEnd > lineStart) {
+          breakEnd = lastBreakEnd;
+          if (lastBreakShy_) flags = kLineHyphen;
+          width16 = breakInkWidth16;
+        } else {
+          breakEnd = charStart;  // force mid-word, no opportunity at all
+          width16 = inkWidth16;
+        }
+        recordLine(lineStart, breakEnd, flags, width16);
+        inkWidth16 = 0;
+        lineStart = breakEnd;
+        while (lineStart < parLen_ && parText_[lineStart] == ' ') ++lineStart;
+        i = lineStart;
+        lineWidth = 0;
+        lineWidth16 = 0;
+        prevCp = 0;
+        lastBreakEnd = 0;
+        wordStart = lineStart;
+        continue;
+      }
+      lineWidth += adv;
+      lineWidth16 += adv16;
+      prevCp = cp;
+      if (cp != ' ' && cp != '\n') inkWidth16 = lineWidth16;
+
+      const char brk = breaks_[i - 1];  // opportunity after this character
+      if (brk == LINEBREAK_MUSTBREAK) {
+        recordLine(lineStart, i, kLineLast, inkWidth16);
+        inkWidth16 = 0;
+        lineStart = i;
+        lineWidth = 0;
+        lineWidth16 = 0;
+        prevCp = 0;
+        lastBreakEnd = 0;
+        wordStart = i;
+      } else if (brk == LINEBREAK_ALLOWBREAK) {
+        lastBreakEnd = i;
+        breakInkWidth16 = inkWidth16;
+        lastBreakShy_ = cp == 0xAD;  // breaking here must render a hyphen
+        wordStart = i;
+        while (wordStart < parLen_ && parText_[wordStart] == ' ') ++wordStart;
+      }
+    }
+    if (lineStart < parLen_ && lineCount_ < kMaxLinesPerPar) {
+      // i < parLen_: the line limit was reached, the rest was not measured.
+      recordLine(lineStart, parLen_, kLineLast, i >= parLen_ ? inkWidth16 : kMeasure);
+    }
+    if (lineCount_ > 0) lines_[lineCount_ - 1].flags |= kLineLast;
+  }
+
+  static constexpr int32_t kMeasure = INT32_MIN;  // recordLine: measure the line
+  // width16: the line's width without its end spaces, when it is known.
+  void recordLine(uint32_t start, uint32_t end, uint8_t flags, int32_t width16) {
+    while (end > start && (parText_[end - 1] == ' ' || parText_[end - 1] == '\n')) --end;
+    LineRec& rec = lines_[lineCount_++];
+    rec.start = start;
+    rec.end = end;
+    rec.flags = flags;
+    rec.spaceCount = 0;
+    rec.cjkGaps = 0;
+    rec.hangulGaps = 0;
+    uint32_t prev = 0;
+    uint32_t i = start;
+    while (i < end) {
+      const uint32_t cp = decodeUtf8(parText_, end, i);
+      if (cp == ' ') {
+        ++rec.spaceCount;
+      } else if (prev != 0 && isCjk(prev) && isCjk(cp) &&
+                 cjkCompression(prev, cp, 2) == 0) {  // compressed pairs don't stretch
+        if (isHangul(prev) && isHangul(cp)) ++rec.hangulGaps;
+        else ++rec.cjkGaps;
+      }
+      prev = cp;
+    }
+    rec.naturalWidth = width16 != kMeasure ? round16(width16) : measureRange(start, end);
+#if defined(XO_CHECK_WIDTHS)
+    if (rec.naturalWidth != measureRange(start, end)) {
+      fprintf(stderr, "[width] line %u-%u: %d, measured %d\n", start, end, rec.naturalWidth, measureRange(start, end));
+    }
+#endif
+    if (flags & kLineHyphen) {
+      const Span& span = spanAt(end > start ? end - 1 : start);
+      rec.naturalWidth += params_.font->advance('-', spanSizePx(span), span.flags);
+    }
+  }
+
+  // --- place phase -------------------------------------------------------------
+
+  void flushParagraph() {
+    if (parLen_ == 0) {
+      continued_ = false;
+      return;
+    }
+    const uint16_t sizePx = paragraphSizePx();
+    // One line height for the whole paragraph, from the paragraph font size.
+    // Inline spans render at their own size on this shared grid — larger
+    // spans do NOT inflate their line box (CrossPoint parity: pages keep a
+    // uniform baseline grid and a stable line count regardless of inline
+    // font-size styling).
+    const int16_t lineHeight = lineHeightFor(sizePx);
+    const int32_t before = pendingSpaceBeforePx();
+    advanceY(static_cast<int16_t>(before > carryBeforePx_ ? before : carryBeforePx_));
+    carryBeforePx_ = 0;
+    para_.spaceBeforePct = 0;  // used; a following latch must not carry it again
+
+    // XOReader: a drop cap takes the paragraph's first letter out of the
+    // text (the spans after it move back with it).
+    if (para_.dropCapPct != 0 && para_.dropCapCp == 0 && !continued_ && parLen_ > 0 && spanCount_ > 0) {
+      uint32_t at = 0;
+      const uint32_t cp = decodeUtf8(parText_, parLen_, at);
+      if (cp != '\n' && at < parLen_) {
+        para_.dropCapCp = cp;
+        memmove(parText_, parText_ + at, parLen_ - at);
+        memmove(levels_, levels_ + at, parLen_ - at);
+        parLen_ -= at;
+        for (uint16_t k = 1; k < spanCount_; ++k) {
+          spans_[k].start = static_cast<uint16_t>(spans_[k].start > at ? spans_[k].start - at : 0);
+        }
+      }
+    }
+    // XOReader: drop cap metrics: the letter at its CSS size (the font file
+    // closest to it), its width plus a quarter em is the indent of the lines
+    // beside it, and as many lines as its height covers (at least 2).
+    if (para_.dropCapCp != 0) {
+      const uint32_t capPx = static_cast<uint32_t>(sizePx) * para_.dropCapPct / 100;
+      para_.dropCapPx = static_cast<uint16_t>(capPx > 255 ? 255 : capPx);
+      para_.dropCapW = static_cast<int16_t>(params_.font->advance(para_.dropCapCp, para_.dropCapPx, para_.baseFlags) +
+                                            sizePx / 4);
+      const int32_t asc = params_.font->ascent(para_.dropCapPx);
+      int32_t lines = (asc + lineHeight / 2) / lineHeight;
+      para_.dropCapLines = static_cast<uint8_t>(lines < 2 ? 2 : (lines > 6 ? 6 : lines));
+    }
+    measureParagraphLines();
+    dropCapBottomY_ = -1;
+
+    uint32_t idx = 0;
+    while (idx < lineCount_ && !failed_ && !stopParse) {
+      const int32_t availPx = (params_.pageHeight - params_.marginBottom) - pageY_;
+      const uint32_t avail = availPx > 0 ? static_cast<uint32_t>(availPx / lineHeight) : 0;
+      const uint32_t remaining = lineCount_ - idx;
+      const bool hasContent = runCount_ > 0 || pageY_ > params_.marginTop;
+
+      if (avail == 0) {
+        if (!hasContent) break;  // page too short for even one line — give up
+        emitPage();
+        continue;
+      }
+      uint32_t take = avail < remaining ? avail : remaining;
+
+      // Widow control first: never carry a runt to the next page, shrinking
+      // this page's share if needed. Then orphan control on the result: if
+      // the shrunken share would leave a runt at this page's bottom, push the
+      // whole paragraph to the next page instead. (A 3-line paragraph with
+      // 2 lines of room goes 0+3, not 2+1 or 1+2.)
+      while (take < remaining && remaining - take < params_.widowLines && take > 1) --take;
+      if (idx == 0 && take < remaining && take < params_.orphanLines && hasContent) {
+        emitPage();
+        continue;
+      }
+
+      for (uint32_t l = 0; l < take && !failed_ && !stopParse; ++l) {
+        placeIdx_ = idx + l;
+        placeLine(lines_[idx + l], sizePx, lineHeight, idx + l == 0);
+      }
+      idx += take;
+      if (idx < lineCount_ && !stopParse) emitPage();
+    }
+    // XOReader: the next block starts below a drop cap taller than the paragraph.
+    if (dropCapBottomY_ >= 0 && dropCapPage_ == pageCount_ && pageY_ < dropCapBottomY_) {
+      pageY_ = static_cast<int16_t>(dropCapBottomY_);
+    }
+
+    // XOReader: the bottom margin is carried, so it collapses with the next
+    // block's top margin (the larger wins, as in CSS) and is dropped at a
+    // page break. It was added at once, so margins added up (SE copyright
+    // page: 2 em between paragraphs instead of 1 em).
+    {
+      const int32_t after = static_cast<int32_t>(sizePx) * para_.spaceAfterPct * params_.paragraphSpacingPct / 10000;
+      if (after > carryBeforePx_) carryBeforePx_ = after;
+    }
+    parCharBase_ += countChars(parText_, parLen_);
+    parLen_ = 0;
+    spanCount_ = 0;
+    pendingMarginRootPct_ = 0;
+    pendingSpace_ = false;
+    continued_ = false;
+  }
+
+  // One visual segment of a line: same span, same bidi level, no interior
+  // adjustable gap. Collected logically, then reordered per UAX #9 L2.
+  struct Seg {
+    uint32_t start;
+    uint32_t end;
+    const Span* span;
+    uint8_t level;
+    bool gapBefore;       // an adjustable gap (space/CJK boundary) precedes it
+    bool spaceBefore;     // that gap includes a real space advance
+    bool scriptGap;       // quarter-em CJK/Latin air precedes it
+    bool compressBefore;  // punctuation pair: half an em comes OUT before it
+    uint8_t extraFlags;   // style added beyond the span's (focus-reading bold)
+  };
+
+  void placeLine(const LineRec& rec, uint16_t sizePx, int16_t lineHeight, bool firstLine) {
+    if (rec.end == rec.start) {  // blank line (e.g. double <br/>)
+      pageY_ += lineHeight;
+      return;
+    }
+    if (runCount_ == 0) {
+      pageCharStart_ = parCharBase_ + countChars(parText_, rec.start);
+    }
+
+    const int32_t baseMaxWidth =
+        params_.pageWidth - params_.marginLeft - params_.marginRight - para_.indentPx - para_.rightIndentPx;
+    const int32_t textIndentPx =
+        para_.dropCapCp != 0     ? (placeIdx_ < para_.dropCapLines ? para_.dropCapW : 0)  // XOReader: beside the cap
+        : !firstLine || continued_ ? 0
+        : para_.hangPx > 0       ? -para_.hangPx
+                                 : static_cast<int32_t>(sizePx) * para_.textIndentPct / 100;
+    const int32_t maxWidth = baseMaxWidth - textIndentPx;
+    if (para_.dropCapCp != 0 && placeIdx_ == 0) placeDropCap(sizePx, lineHeight);
+    const int32_t leftover = maxWidth - rec.naturalWidth;
+
+    // Korean justifies at its word spaces; Hangul inter-syllable gaps only
+    // stretch when the line has no spaces at all (space-less runs, or CJ).
+    const bool hangulStretch = rec.spaceCount == 0;
+    const uint32_t gaps = static_cast<uint32_t>(rec.spaceCount) + rec.cjkGaps +
+                          (hangulStretch ? rec.hangulGaps : 0);
+    const bool justify = para_.align == TextAlign::Justify && !(rec.flags & kLineLast) &&
+                         gaps > 0 && leftover > 0;
+    // RTL paragraphs mirror the alignment semantics: default/Left reads as
+    // the start edge, which is the RIGHT edge for a Hebrew paragraph.
+    TextAlign align = para_.align;
+    if (paraRtl_) {
+      if (align == TextAlign::Left) align = TextAlign::Right;
+      else if (align == TextAlign::Right) align = TextAlign::Left;
+    }
+    int32_t x = params_.marginLeft + para_.indentPx +
+                (paraRtl_ ? 0 : textIndentPx);
+    if (align == TextAlign::Right) {
+      x += leftover + (paraRtl_ ? 0 : 0);
+    } else if (align == TextAlign::Center) {
+      x += leftover / 2;
+    }
+    const int32_t perGap = justify ? leftover / static_cast<int32_t>(gaps) : 0;
+    int32_t gapRemainder = justify ? leftover % static_cast<int32_t>(gaps) : 0;
+
+    int16_t baselineY = static_cast<int16_t>(pageY_ + baselineOffset(sizePx));
+
+    // --- collect segments in LOGICAL order -----------------------------------
+    Seg segs[64];
+    uint32_t segCount = 0;
+    {
+      uint32_t segStart = rec.start;
+      const Span* segSpan = &spanAt(rec.start);
+      uint8_t segLevel = levels_[rec.start] & kBidiLevelMask;
+      uint8_t segExtra = focusExtra(rec.start);
+      bool gapBefore = false, spaceBefore = false, scriptGap = false, compressBefore = false;
+      uint32_t linePrev = 0;
+      uint32_t i = rec.start;
+      auto close = [&](uint32_t endPos, bool nextGap, bool nextSpace, bool nextScript,
+                       bool nextCompress) {
+        if (endPos > segStart) {
+          if (segCount < 64) {
+            segs[segCount++] = {segStart, endPos, segSpan, segLevel,
+                                gapBefore, spaceBefore, scriptGap, compressBefore, segExtra};
+          } else {
+            segs[63].end = endPos;  // keep the text; only its per-gap stretch is lost
+          }
+        }
+        gapBefore = nextGap;
+        spaceBefore = nextSpace;
+        scriptGap = nextScript;
+        compressBefore = nextCompress;
+      };
+      while (i < rec.end) {
+        const uint32_t charStart = i;
+        const Span* span = &spanAt(charStart);
+        const uint8_t level = levels_[charStart] & kBidiLevelMask;
+        const uint8_t extra = focusExtra(charStart);
+        uint32_t next = charStart;
+        const uint32_t cp = decodeShaped(rec.end, next, *span);
+
+        if (justify && cp == ' ') {
+          close(charStart, true, true, false, false);
+          segStart = next;
+          segSpan = &spanAt(next < rec.end ? next : charStart);
+          segLevel = next < rec.end ? (levels_[next] & kBidiLevelMask) : level;
+          segExtra = next < rec.end ? focusExtra(next) : extra;
+          linePrev = cp;
+          i = next;
+          continue;
+        }
+        const bool compGap = linePrev != 0 && cjkCompression(linePrev, cp, 2) != 0;
+        const bool cjkGap = linePrev != 0 && !compGap && justify && isCjk(linePrev) &&
+                            isCjk(cp) &&
+                            (hangulStretch || !(isHangul(linePrev) && isHangul(cp)));
+        const bool mixGap = linePrev != 0 && crossesScripts(linePrev, cp);
+        if (span != segSpan || level != segLevel || extra != segExtra || cjkGap || mixGap ||
+            compGap) {
+          close(charStart, cjkGap, false, mixGap, compGap);
+          segStart = charStart;
+          segSpan = span;
+          segLevel = level;
+          segExtra = extra;
+        }
+        linePrev = cp;
+        i = next;
+      }
+      close(rec.end, false, false, false, false);
+    }
+    if (segCount == 0) {
+      pageY_ += lineHeight;
+      return;
+    }
+
+    // --- reorder to VISUAL order (UAX #9 L2) ---------------------------------
+    uint8_t order[64];
+    for (uint32_t s = 0; s < segCount; ++s) order[s] = static_cast<uint8_t>(s);
+    uint8_t maxLevel = 0, minOdd = 255;
+    for (uint32_t s = 0; s < segCount; ++s) {
+      if (segs[s].level > maxLevel) maxLevel = segs[s].level;
+      if ((segs[s].level & 1) && segs[s].level < minOdd) minOdd = segs[s].level;
+    }
+    const uint8_t base = paraRtl_ ? 1 : 0;
+    for (uint8_t lvl = maxLevel; lvl >= (minOdd == 255 ? 1 : minOdd) && lvl >= base + 1u &&
+                                 lvl != 0; --lvl) {
+      uint32_t s = 0;
+      while (s < segCount) {
+        if (segs[order[s]].level < lvl) { ++s; continue; }
+        uint32_t e = s;
+        while (e < segCount && segs[order[e]].level >= lvl) ++e;
+        for (uint32_t a = s, b = e - 1; a < b; ++a, --b) {
+          const uint8_t t = order[a]; order[a] = order[b]; order[b] = t;
+        }
+        s = e;
+      }
+    }
+    if (paraRtl_) {  // base level 1: reverse everything once more (L2 for lvl 1)
+      for (uint32_t a = 0, b = segCount - 1; a < b; ++a, --b) {
+        const uint8_t t = order[a]; order[a] = order[b]; order[b] = t;
+      }
+      // RTL first-line indent comes off the right edge: shift line body left.
+      // (x already excludes textIndent; the line simply starts at the margin.)
+    }
+
+    // --- emit in visual order -------------------------------------------------
+    for (uint32_t v = 0; v < segCount; ++v) {
+      const Seg& sg = segs[order[v]];
+      // Gap handling follows VISUAL adjacency: apply the logical gap cost of
+      // the segment it precedes (space advance + justify stretch).
+      if (v > 0) {
+        const Seg& logicalOwner = sg;
+        if (logicalOwner.gapBefore || logicalOwner.spaceBefore) {
+          if (logicalOwner.spaceBefore) {
+            x += params_.font->advance(' ', spanSizePx(*logicalOwner.span),
+                                       logicalOwner.span->flags);
+          }
+          if (justify) {
+            x += perGap;
+            if (gapRemainder > 0) { ++x; --gapRemainder; }
+          }
+        } else if (logicalOwner.scriptGap) {
+          x += spanSizePx(*logicalOwner.span) / 4;
+        } else if (logicalOwner.compressBefore) {
+          x -= spanSizePx(*logicalOwner.span) / 2;  // punctuation pair overlap
+        }
+      }
+      if (sg.start == sg.span->start && sg.span->marginBeforeRootPct > 0) {
+        x += marginBeforePx(*sg.span);
+      }
+      const bool lastLogical = sg.end == rec.end;
+      const bool addHyphen = lastLogical && (rec.flags & kLineHyphen) != 0 && !paraRtl_;
+      if (!emitSeg(sg, addHyphen, baselineY, x, sizePx)) return;
+    }
+    pageY_ += lineHeight;
+  }
+
+  // Emits one segment as a page run at x (advancing it). Splits pages when
+  // run/arena capacity is hit. Returns false on stop/failure.
+  bool emitSeg(const Seg& sg, bool addHyphen, int16_t& baselineY, int32_t& x,
+               uint16_t sizePx) {
+    int32_t segWidth = 0;
+    const uint8_t runFlags = static_cast<uint8_t>(sg.span->flags | sg.extraFlags);
+    const uint32_t segLen = sg.end - sg.start;
+    // 2x: plain-text input is not validated UTF-8, and a stray continuation
+    // byte re-encodes as two bytes.
+    const uint32_t copyLen = segLen * 2 + (addHyphen ? 1u : 0u) + 4;
+    if (runCount_ >= kMaxRunsPerPage) {
+      emitPage();
+      if (stopParse) return false;
+      baselineY = static_cast<int16_t>(pageY_ + baselineOffset(sizePx));
+    }
+    char* copy = static_cast<char*>(pageArena_.alloc(copyLen, 1));
+    if (copy == nullptr) {
+      emitPage();
+      if (stopParse) return false;
+      baselineY = static_cast<int16_t>(pageY_ + baselineOffset(sizePx));
+      copy = static_cast<char*>(pageArena_.alloc(copyLen, 1));
+      if (copy == nullptr) {
+        failed_ = true;
+        return false;
+      }
+    }
+    // Re-encode: ligatures bake in, soft hyphens drop, RTL runs mirror
+    // brackets (UAX #9 L4).
+    // The segment's width is measured here too (kerning resets at its
+    // start, matching natural width accounting at gap boundaries).
+    uint32_t outLen = 0;
+    uint32_t ci = sg.start;
+    uint32_t prevShaped = 0;
+    while (ci < sg.end) {
+      uint32_t cp2 = decodeShaped(sg.end, ci, *sg.span);
+      segWidth += advance16For(cp2, prevShaped, *sg.span, sg.extraFlags);
+      prevShaped = cp2;
+      if (cp2 == 0xAD || cp2 == 0x200B || cp2 == 0x2060 || cp2 == 0xFEFF) continue;  // no glyph
+      if (sg.level & 1) cp2 = bidiMirror(cp2);
+      outLen += encodeUtf8(cp2, copy + outLen);
+    }
+    segWidth = round16(segWidth);
+    if ((sg.level & 1) && outLen > 1) reverseUtf8(copy, outLen);  // store visual order (L2)
+    if (addHyphen) {
+      copy[outLen++] = '-';
+      segWidth += params_.font->advance('-', spanSizePx(*sg.span), runFlags);
+    }
+    int16_t runBaseline = baselineY;
+    if (sg.span->flags & StyleSuperscript) {
+      // XOReader: raise by a third of the paragraph's size, as browsers do
+      // (the superscript's own size gives too small a raise).
+      runBaseline = static_cast<int16_t>(baselineY - (paragraphSizePx() * 33) / 100);
+    } else if (sg.span->flags & StyleSubscript) {
+      runBaseline = static_cast<int16_t>(baselineY + (spanSizePx(*sg.span) * 12) / 100);
+    }
+    runs_[runCount_++] = {copy,
+                          static_cast<uint16_t>(outLen),
+                          static_cast<int16_t>(x),
+                          runBaseline,
+                          spanSizePx(*sg.span),
+                          runFlags,
+                          static_cast<uint8_t>(letterSpacingQ(*sg.span))};
+    if (sg.span->link != 0 && linkCount_ < kMaxLinksPerPage) {
+      const uint8_t li = static_cast<uint8_t>(sg.span->link - 1);
+      const uint16_t sz = spanSizePx(*sg.span);
+      PageLink& pl = links_[linkCount_++];
+      pl.target = pageArena_.strdup(parLinkPath_[li]);
+      pl.fragment = pageArena_.strdup(parLinkFrag_[li]);
+      pl.x = static_cast<int16_t>(x);
+      pl.y = static_cast<int16_t>(runBaseline - sz);
+      pl.width = static_cast<uint16_t>(segWidth > 0 ? segWidth : 1);
+      pl.height = static_cast<uint16_t>(sz + sz / 4);
+      if (pl.target == nullptr || pl.fragment == nullptr) --linkCount_;
+    }
+    x += segWidth;
+    return true;
+  }
+
+  void emitPage() {
+    if (tableDepth_ > 0) tablePageBreak();  // XOReader: table lines on this page
+    Page page{runs_, runCount_, images_, imageCount_, links_, linkCount_, pageCount_,
+              pageCharStart_};
+    ++pageCount_;
+    if (!sink_.onPage(page)) stopParse = true;
+    runCount_ = 0;
+    imageCount_ = 0;
+    linkCount_ = 0;
+    pageArena_.reset();
+    pageY_ = params_.marginTop;
+    if (tableDepth_ > 0) tableRepeatHeader();  // XOReader
+  }
+
+  BookSource& source_;
+  const ZipCatalog* zip_;  // nullptr for plain-text layout (no container)
+  const LayoutParams& params_;
+  Arena& scratch_;
+  Arena& parseArena_;  // inflate/XML state (== scratch_ unless the caller split)
+  Arena* bufArena_ = nullptr;  // XOReader: fixed buffers in place of scratch_ (optional)
+  PageSink& sink_;
+  char chapterDir_[512];
+
+  char* parText_ = nullptr;
+  char* breaks_ = nullptr;
+  uint8_t* levels_ = nullptr;  // bidi embedding level per byte
+  bool paraRtl_ = false;
+  Span* spans_ = nullptr;
+  PageTextRun* runs_ = nullptr;
+  PageImage* images_ = nullptr;
+  LineRec* lines_ = nullptr;
+  Arena pageArena_;
+
+  uint32_t parLen_ = 0;
+  uint16_t spanCount_ = 0;
+  uint32_t pendingMarginRootPct_ = 0;
+  uint32_t lineCount_ = 0;
+  ParaStyle para_{100, StyleNone, TextAlign::Left, 0, 0, 0, 0, 0, 40};
+  bool pendingSpace_ = false;
+  bool continued_ = false;
+
+  ElemState stack_[kMaxElemDepth];
+  uint8_t stackTop_ = 0;
+  int stackOverflow_ = 0;
+  int depth_ = 0;
+  int suppress_ = 0;
+  bool inBody_ = false;
+
+  uint16_t runCount_ = 0;
+  uint16_t imageCount_ = 0;
+  int16_t pageY_ = 0;
+  uint32_t pageCount_ = 0;
+  mutable uint16_t lastSpan_ = 0;  // the last answer of spanAt()
+  char* styleText_ = nullptr;
+  // XOReader: heap blocks for the chapter's <style> texts and their sheet,
+  // when the scratch is full.
+  bool styleOnHeap_ = false;
+  void* styleHeap_ = nullptr;
+  void* styleSheetHeap_ = nullptr;
+  uint32_t styleKept_ = 0;
+  Arena styleArena_;
+  uint32_t styleLen_ = 0;
+  int inStyle_ = 0;
+  bool chapterCssOk_ = false;
+  bool chapterCssTried_ = false;
+  CssStylesheetBuilder chapterBuilder_;
+
+  // --- XOReader: CSS matching context --------------------------------------
+  CssStylesheet uaSheet_{};
+  CssElement cssPath_[kMaxElemDepth];
+  CssElement cssSibs_[kMaxElemDepth * CssContext::kSiblingHistory];
+  uint8_t cssSibCount_[kMaxElemDepth + 1] = {};
+  uint8_t cssChildCount_[kMaxElemDepth + 1] = {};
+  bool cssBlock_[kMaxElemDepth] = {};
+  int32_t cssBottomPx_[kMaxElemDepth] = {};
+  uint8_t cssDepth_ = 0;
+  uint16_t cssOverflow_ = 0;
+  // --- XOReader: list markers --------------------------------------------------
+
+  static constexpr uint8_t kMaxLists = 8;
+  uint16_t listCounter_[kMaxLists] = {};
+  uint8_t listDepth_ = 0;
+  uint32_t pendingMarker_[8] = {};
+  uint8_t pendingMarkerLen_ = 0;
+
+  void listStart(const char* local, const char** atts) {
+    if (strcmp(local, "ol") == 0 || strcmp(local, "ul") == 0) {
+      uint16_t start = 1;
+      if (const char* s = attrLocal(atts, "start")) start = static_cast<uint16_t>(atoi(s));
+      if (listDepth_ < kMaxLists) listCounter_[listDepth_] = static_cast<uint16_t>(start - 1);
+      ++listDepth_;
+      return;
+    }
+    if (strcmp(local, "li") != 0 || listDepth_ == 0 || listDepth_ > kMaxLists) return;
+    const uint16_t n = ++listCounter_[listDepth_ - 1];
+    pendingMarkerLen_ = 0;
+    const uint8_t style = stack_[stackTop_].listStyle;
+    auto add = [&](uint32_t cp) {
+      if (pendingMarkerLen_ < 7) pendingMarker_[pendingMarkerLen_++] = cp;
+    };
+    auto bullet = [&](uint32_t cp) { add(params_.font->covers(cp) ? cp : 0x2022); };
+    if (style == 1) bullet(0x2022);
+    else if (style == 2) bullet(0x25E6);
+    else if (style == 3) bullet(0x25AA);
+    else if (style == 4) {
+      char buf[8];
+      const int len = snprintf(buf, sizeof(buf), "%u", n);
+      for (int k = 0; k < len; ++k) add(static_cast<uint32_t>(buf[k]));
+      add('.');
+    } else if (style == 5 || style == 6) {
+      static const char* const kRoman[] = {"m", "cm", "d", "cd", "c", "xc", "l", "xl", "x", "ix", "v", "iv", "i"};
+      static const uint16_t kValue[] = {1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1};
+      uint16_t v = n;
+      for (int k = 0; k < 13; ++k) {
+        while (v >= kValue[k]) {
+          for (const char* r = kRoman[k]; *r; ++r) add(static_cast<uint32_t>(style == 6 ? *r - 32 : *r));
+          v = static_cast<uint16_t>(v - kValue[k]);
+        }
+      }
+      add('.');
+    } else if (style == 7 || style == 8) {
+      add(static_cast<uint32_t>((style == 8 ? 'A' : 'a') + (n - 1) % 26));
+      add('.');
+    }
+  }
+
+  void listEnd(const char* local) {
+    if ((strcmp(local, "ol") == 0 || strcmp(local, "ul") == 0) && listDepth_ > 0) --listDepth_;
+    if (strcmp(local, "li") == 0) pendingMarkerLen_ = 0;
+  }
+
+  // Appends the marker and a no-break space; the first line hangs left by
+  // their width, so the marker sits in the item's indent, as browsers draw
+  // list-style-position: outside.
+  void insertMarker() {
+    const uint16_t sizePx = sizePxForPct(currentSizePct());
+    const uint8_t flags = static_cast<uint8_t>(currentFlags() & (StyleBold | StyleItalic));
+    int32_t width16 = 0;
+    const bool atStart = parLen_ == 0;
+    pendingSpace_ = false;
+    for (uint8_t k = 0; k <= pendingMarkerLen_; ++k) {
+      uint32_t cp = k < pendingMarkerLen_ ? pendingMarker_[k] : 0xA0;
+      if (cp >= '0' && cp <= '9' && stack_[stackTop_].oldstyle &&
+          params_.font->covers(figureBlock::OLDSTYLE + (cp - '0'))) {
+        cp = figureBlock::OLDSTYLE + (cp - '0');
+      }
+      width16 += params_.fine != nullptr ? params_.fine->advance16(cp, sizePx, flags)
+                                         : params_.font->advance(cp, sizePx, flags) * 16;
+      appendCodepoint(cp);
+    }
+    if (atStart) para_.hangPx = static_cast<int16_t>((width16 + 8) >> 4);
+    pendingMarkerLen_ = 0;
+  }
+
+  // --- XOReader: table columns ----------------------------------------------
+
+  struct TableState {
+    int16_t marginBottomPx;  // XOReader: the table's CSS bottom margin, carried after it
+    int16_t lastRowH;        // XOReader: the height of the last row laid out on one page (0: none yet)
+    uint8_t cols;   // 0 = not laid out as columns (cells stack)
+    uint8_t cell;
+    bool fixed;     // the first row fixed the column widths
+    int16_t x[8];
+    int16_t w[8];
+    int16_t baseLeft;
+    int16_t baseRight;
+    int16_t avail;
+    int16_t rowTopY;
+    uint32_t rowTopPage;
+    int16_t rowMaxY;
+    uint32_t rowMaxPage;
+    int16_t rowGap;
+    // Borders (collapsed): table box, column edges, the current row's lines.
+    uint8_t box[4];      // table top, right, bottom, left
+    uint8_t edge[9];     // vertical line width at each column edge (0 = left side)
+    uint8_t rowTopLine;  // widest top border in the current row
+    uint8_t rowBottomLine;
+    bool inRow;
+    bool firstRow;
+    bool vActive;        // vertical lines run on this page from vStartY
+    int16_t vStartY;
+    int16_t lastRowBottomY;
+    int16_t pageTopY;    // where table rows start on a continued page (below a repeated header)
+    // Repeated header (<thead>): copied runs and lines, y relative to its top.
+    bool inHead;
+    bool headStarted;
+    bool headStored;
+    uint32_t headPage;
+    int16_t headTopY;
+    int16_t headHeight;
+    uint16_t headRunStart;
+    uint16_t headImageStart;
+  };
+  static constexpr uint8_t kMaxTables = 2;
+  TableState tables_[kMaxTables] = {};
+  uint8_t tableDepth_ = 0;
+  uint16_t tableIndex_ = 0;
+  const TableInfo* tableCols_ = nullptr;
+  uint16_t tableColsCount_ = 0;
+  const TableInfo* tableInfo_[kMaxTables] = {};
+
+ public:
+  void setTableColumns(const TableInfo* cols, uint16_t count) {
+    tableCols_ = cols;
+    tableColsCount_ = count;
+  }
+  // XOReader: the :has() pre-pass results (sorted by element number).
+  void setHasMarks(const HasMark* marks, uint16_t count, const CssCompound* const* args, uint8_t argCount) {
+    hasMarks_ = marks;
+    hasMarkCount_ = count;
+    hasArgs_ = args;
+    hasArgCount_ = argCount;
+  }
+  uint32_t hasMaskFor(uint32_t ordinal) const {
+    uint32_t lo = 0, hi = hasMarkCount_;
+    while (lo < hi) {
+      const uint32_t mid = (lo + hi) / 2;
+      if (hasMarks_[mid].ordinal < ordinal) lo = mid + 1;
+      else if (hasMarks_[mid].ordinal > ordinal) hi = mid;
+      else return hasMarks_[mid].mask;
+    }
+    return 0;
+  }
+  const HasMark* hasMarks_ = nullptr;
+  uint16_t hasMarkCount_ = 0;
+  const CssCompound* const* hasArgs_ = nullptr;
+  uint8_t hasArgCount_ = 0;
+  uint32_t elemOrdinal_ = 0;  // element number in document order (as the :has() pre-pass counts)
+
+ private:
+  TableState* activeTable() {
+    return tableDepth_ > 0 && tableDepth_ <= kMaxTables && tables_[tableDepth_ - 1].cols > 0
+               ? &tables_[tableDepth_ - 1]
+               : nullptr;
+  }
+
+  void tableStart(const char* local, const CssDecl& decl) {
+    if (strcmp(local, "table") == 0) {
+      flushParagraph();
+      const uint16_t index = tableIndex_++;
+      ++tableDepth_;
+      if (tableDepth_ > kMaxTables) return;
+      TableState& t = tables_[tableDepth_ - 1];
+      t = TableState{};
+      const TableInfo* info = index < tableColsCount_ ? &tableCols_[index] : nullptr;
+      const uint8_t cols = info != nullptr ? info->cols : 0;
+      if (cols < 2 || cols > 8) return;
+      tableInfo_[tableDepth_ - 1] = info;
+      t.cols = cols;
+      for (int k = 0; k < 4; ++k) t.box[k] = decl.border[k] > 0 ? static_cast<uint8_t>(decl.border[k]) : 0;
+      t.firstRow = true;
+      t.baseLeft = stack_[stackTop_].insetPx;
+      t.baseRight = stack_[stackTop_].rightInsetPx;
+      t.avail = static_cast<int16_t>(params_.pageWidth - params_.marginLeft - params_.marginRight - t.baseLeft -
+                                     t.baseRight);
+      t.pageTopY = static_cast<int16_t>(params_.marginTop);
+      // XOReader: the table's CSS margins (margin: 1em auto in SE). The top
+      // margin collapses with a carried one and is dropped at a page top.
+      {
+        const int32_t em = sizePxForPct(currentSizePct());
+        const int32_t top = decl.marginTopPct >= 0 ? em * decl.marginTopPct / 100 : 0;
+        const int32_t before = top > carryBeforePx_ ? top : carryBeforePx_;
+        if (pageY_ > params_.marginTop) advanceY(static_cast<int16_t>(before));
+        carryBeforePx_ = 0;
+        t.marginBottomPx = static_cast<int16_t>(decl.marginBottomPct >= 0 ? em * decl.marginBottomPct / 100 : 0);
+      }
+      // Keep a table whole: when its estimated height does not fit in the
+      // space left but fits on an empty page, start it on the next page.
+      {
+        const int32_t em = sizePxForPct(currentSizePct());
+        const int32_t lineH = static_cast<int32_t>(params_.font->lineHeight(static_cast<uint16_t>(em))) *
+                              params_.lineSpacingPct / 100;
+        const int32_t est = static_cast<int32_t>(info->estLines) * lineH + info->rows * (em / 2 + 2);
+        const int32_t bottom = params_.pageHeight - params_.marginBottom;
+        if (pageY_ > params_.marginTop && pageY_ + est > bottom && est <= bottom - params_.marginTop &&
+            (runCount_ > 0 || imageCount_ > 0)) {
+          emitPage();
+        }
+      }
+      // A table narrower than the text width, with auto side margins, is
+      // centered (estimate: max-content widths with 1 em of cell padding).
+      if (decl.marginLeftAuto == 1 && decl.marginRightAuto == 1) {
+        const int32_t em = sizePxForPct(currentSizePct());
+        int32_t total = 0;
+        for (uint8_t k = 0; k < cols; ++k) total += maxContentPx(*info, k, em) + em;
+        if (total < t.avail) {
+          const int16_t extra = static_cast<int16_t>((t.avail - total) / 2);
+          t.baseLeft = static_cast<int16_t>(t.baseLeft + extra);
+          t.baseRight = static_cast<int16_t>(t.baseRight + extra);
+          t.avail = static_cast<int16_t>(t.avail - 2 * extra);
+        }
+      }
+      return;
+    }
+    TableState* t = activeTable();
+    if (t == nullptr) return;
+    if (strcmp(local, "tr") == 0) {
+      flushParagraph();
+      // Keep a row whole: it needs the table's average row height (from the
+      // pre-scan estimate), at least one line.
+      const int32_t lineH = params_.font->lineHeight(sizePxForPct(currentSizePct()));
+      const TableInfo* info = tableInfo_[tableDepth_ - 1];
+      const int32_t rowLines = info != nullptr && info->rows > 0 ? (info->estLines + info->rows - 1) / info->rows : 1;
+      int32_t rowH = lineH * (rowLines > 0 ? rowLines : 1) * params_.lineSpacingPct / 100 +
+                     sizePxForPct(currentSizePct()) / 2;
+      // XOReader: after the first row, the last row's real height is a better
+      // guess (the pre-scan estimate gives each cell an equal share of the
+      // width, so it overestimates: continued pages ended one row early).
+      if (t->lastRowH > 0) rowH = t->lastRowH;
+      if (pageY_ + rowH > params_.pageHeight - params_.marginBottom && (runCount_ > 0 || imageCount_ > 0)) {
+        emitPage();
+      }
+      advanceY(static_cast<int16_t>(carryBeforePx_));
+      carryBeforePx_ = 0;
+      t->cell = 0;
+      t->inRow = true;
+      t->rowTopLine = static_cast<uint8_t>(maxU8(t->firstRow ? t->box[0] : 0, decl.border[0] > 0 ? decl.border[0] : 0));
+      t->rowBottomLine = decl.border[2] > 0 ? static_cast<uint8_t>(decl.border[2]) : 0;
+      t->rowTopY = static_cast<int16_t>(pageY_);
+      t->rowTopPage = pageCount_;
+      t->rowMaxY = static_cast<int16_t>(pageY_);
+      t->rowMaxPage = pageCount_;
+      t->rowGap = 0;
+      if (t->inHead && !t->headStarted) {
+        t->headStarted = true;
+        t->headPage = pageCount_;
+        t->headTopY = t->rowTopY;
+        t->headRunStart = runCount_;
+        t->headImageStart = imageCount_;
+      }
+      return;
+    }
+    if (strcmp(local, "td") != 0 && strcmp(local, "th") != 0) return;
+    flushParagraph();
+    if (t->cell >= t->cols) {  // more cells than the pre-scan found: below the row
+      pageY_ = t->rowMaxY;
+      return;
+    }
+    const uint8_t c = t->cell;
+    const int32_t sizePx = sizePxForPct(currentSizePct());
+    const int32_t padL = decl.paddingLeftPct > 0 ? sizePx * decl.paddingLeftPct / 100 : 0;
+    const int32_t padR = decl.paddingRightPct > 0 ? sizePx * decl.paddingRightPct / 100 : 0;
+    if (!t->fixed) {
+      // Automatic table layout, column by column: a CSS % width (at least
+      // the longest word), else the max-content width when everything left
+      // fits, else the min-content width plus a share of the rest.
+      const TableInfo& info = *tableInfo_[tableDepth_ - 1];
+      const int16_t x = c == 0 ? 0 : static_cast<int16_t>(t->x[c - 1] + t->w[c - 1]);
+      const int32_t left = t->avail - x;
+      const int32_t pad = padL + padR;
+      int32_t sumMin = 0, sumMax = 0;
+      for (uint8_t k = c; k < t->cols; ++k) {
+        sumMin += minContentPx(info, k, sizePx) + pad;
+        sumMax += maxContentPx(info, k, sizePx) + pad;
+      }
+      const int32_t minW = minContentPx(info, c, sizePx) + pad;
+      const int32_t maxW = maxContentPx(info, c, sizePx) + pad;
+      int32_t w;
+      if (c + 1 == t->cols) {
+        w = left;
+      } else if (decl.widthPct > 0) {
+        w = t->avail * decl.widthPct / 100;
+        if (w < minW) w = minW;
+      } else if (sumMax <= left) {
+        w = maxW;
+      } else if (sumMin >= left) {
+        w = minW;
+      } else {
+        w = minW + static_cast<int32_t>(static_cast<int64_t>(left - sumMin) * (maxW - minW) /
+                                        (sumMax - sumMin > 0 ? sumMax - sumMin : 1));
+      }
+      const int32_t keep = (t->cols - c - 1) * 16;  // leave something for the other columns
+      if (w > left - keep) w = left - keep;
+      if (w < 8) w = 8;
+      t->x[c] = x;
+      t->w[c] = static_cast<int16_t>(w);
+    }
+    ElemState& s = stack_[stackTop_];
+    s.insetPx = static_cast<int16_t>(t->baseLeft + t->x[c] + padL);
+    s.rightInsetPx = static_cast<int16_t>(t->baseRight + (t->avail - t->x[c] - t->w[c]) + padR);
+    // Borders of this cell: column edges and the row's lines (collapsed).
+    if (decl.border[3] > 0) t->edge[c] = maxU8(t->edge[c], decl.border[3]);
+    if (decl.border[1] > 0) t->edge[c + 1] = maxU8(t->edge[c + 1], decl.border[1]);
+    if (c == 0) t->edge[0] = maxU8(t->edge[0], t->box[3]);
+    if (c + 1 == t->cols) t->edge[c + 1] = maxU8(t->edge[c + 1], t->box[1]);
+    if (decl.border[0] > 0) t->rowTopLine = maxU8(t->rowTopLine, decl.border[0]);
+    if (decl.border[2] > 0) t->rowBottomLine = maxU8(t->rowBottomLine, decl.border[2]);
+    if (!t->vActive && hasEdges(*t)) {
+      t->vActive = true;
+      t->vStartY = pageCount_ == t->rowTopPage ? t->rowTopY : t->pageTopY;
+    }
+    const int32_t padT = decl.paddingTopPct > 0 ? sizePx * decl.paddingTopPct / 100 : 0;
+    pageY_ = static_cast<int16_t>((pageCount_ == t->rowTopPage ? t->rowTopY : t->pageTopY) +
+                                  (pageCount_ == t->rowTopPage ? t->rowTopLine : 0) + padT);
+    carryBeforePx_ = 0;
+    const int32_t padB = decl.paddingBottomPct > 0 ? sizePx * decl.paddingBottomPct / 100 : 0;
+    if (padB > t->rowGap) t->rowGap = static_cast<int16_t>(padB);
+  }
+
+  static uint8_t maxU8(int32_t a, int32_t b) {
+    const int32_t m = a > b ? a : b;
+    return static_cast<uint8_t>(m < 0 ? 0 : (m > 255 ? 255 : m));
+  }
+
+  static bool hasEdges(const TableState& t) {
+    for (uint8_t k = 0; k <= t.cols && k < 9; ++k) {
+      if (t.edge[k] > 0) return true;
+    }
+    return false;
+  }
+
+  // A filled box for a table line; like the <hr> rule, a page image with a
+  // reserved name. Lines past the page's image capacity are dropped.
+  void addRuleBox(int32_t x, int32_t y, int32_t w, int32_t h) {
+    if (w <= 0 || h <= 0 || imageCount_ >= kMaxImagesPerPage) return;
+    const char* name = pageArena_.strdup("#xo:rule");
+    if (name == nullptr) return;
+    PageImage& img = images_[imageCount_++];
+    img.href = name;
+    img.x = static_cast<int16_t>(x);
+    img.y = static_cast<int16_t>(y);
+    img.width = static_cast<uint16_t>(w);
+    img.height = static_cast<uint16_t>(h);
+    if (runCount_ == 0 && imageCount_ == 1) pageCharStart_ = parCharBase_;
+  }
+
+  // The column lines of a table from vStartY down to `endY` on this page.
+  void drawEdges(TableState& t, int32_t endY) {
+    if (!t.vActive || endY <= t.vStartY) return;
+    const int32_t left = params_.marginLeft + t.baseLeft;
+    for (uint8_t k = 0; k <= t.cols && k < 9; ++k) {
+      const uint8_t w = t.edge[k];
+      if (w == 0) continue;
+      const int32_t x = k == 0 ? left : k == t.cols ? left + t.avail - w : left + t.x[k] - w / 2;
+      addRuleBox(x, t.vStartY, w, endY - t.vStartY);
+    }
+  }
+
+  // Before a page is emitted inside a table: close its column lines (and a
+  // split row's top line) on this page; they go on from the next page top.
+  void tablePageBreak() {
+    for (uint8_t d = 0; d < tableDepth_ && d < kMaxTables; ++d) {
+      TableState& t = tables_[d];
+      if (t.cols == 0) continue;
+      if (t.inRow && t.rowTopLine > 0 && pageCount_ == t.rowTopPage) {
+        addRuleBox(params_.marginLeft + t.baseLeft, t.rowTopY, t.avail, t.rowTopLine);
+        t.rowTopLine = 0;
+      }
+      drawEdges(t, t.inRow ? params_.pageHeight - params_.marginBottom : t.lastRowBottomY);
+      if (t.vActive) t.vStartY = static_cast<int16_t>(params_.marginTop);
+    }
+  }
+
+  // After a page break inside a table body: the copied <thead> rows at the
+  // page top; rows go on below them.
+  void tableRepeatHeader() {
+    for (uint8_t d = 0; d < tableDepth_ && d < kMaxTables; ++d) {
+      TableState& t = tables_[d];
+      t.pageTopY = static_cast<int16_t>(params_.marginTop);
+      if (t.cols == 0 || !t.headStored || t.inHead || !params_.repeatTableHeader) continue;
+      const int32_t dy = params_.marginTop - t.headTopY;
+      for (uint8_t k = 0; k < headRunCount_ && runCount_ < kMaxRunsPerPage; ++k) {
+        PageTextRun r = headRuns_[k];
+        r.baselineY = static_cast<int16_t>(r.baselineY + dy);
+        runs_[runCount_++] = r;
+      }
+      for (uint8_t k = 0; k < headLineCount_; ++k) {
+        const PageImage& l = headLines_[k];
+        addRuleBox(l.x, l.y + dy, l.width, l.height);
+      }
+      t.pageTopY = static_cast<int16_t>(params_.marginTop + t.headHeight);
+      pageY_ = t.pageTopY;
+      if (t.vActive) t.vStartY = static_cast<int16_t>(params_.marginTop);
+    }
+  }
+
+  // <thead>: remember where its rows start; at its end, copy them.
+  void theadStart() {
+    TableState* t = activeTable();
+    if (t == nullptr) return;
+    t->inHead = true;
+    t->headStarted = false;
+  }
+
+  void theadEnd() {
+    TableState* t = activeTable();
+    if (t == nullptr || !t->inHead) return;
+    t->inHead = false;
+    if (!t->headStarted || pageCount_ != t->headPage) return;
+    headRunCount_ = 0;
+    headLineCount_ = 0;
+    headTextLen_ = 0;
+    for (uint16_t k = t->headRunStart; k < runCount_ && headRunCount_ < kHeadRuns; ++k) {
+      const PageTextRun& r = runs_[k];
+      if (headTextLen_ + r.len > sizeof(headText_)) break;
+      memcpy(headText_ + headTextLen_, r.text, r.len);
+      headRuns_[headRunCount_] = r;
+      headRuns_[headRunCount_].text = headText_ + headTextLen_;
+      headTextLen_ += r.len;
+      ++headRunCount_;
+    }
+    for (uint16_t k = t->headImageStart; k < imageCount_ && headLineCount_ < kHeadLines; ++k) {
+      if (images_[k].href != nullptr && strncmp(images_[k].href, "#xo:rule", 8) == 0) {
+        headLines_[headLineCount_++] = images_[k];
+      }
+    }
+    t->headHeight = static_cast<int16_t>(pageY_ - t->headTopY);
+    t->headStored = headRunCount_ > 0 && t->headHeight > 0 &&
+                    t->headHeight < (params_.pageHeight - params_.marginTop - params_.marginBottom) / 3;
+  }
+
+  static constexpr uint8_t kHeadRuns = 32;
+  static constexpr uint8_t kHeadLines = 12;
+  PageTextRun headRuns_[kHeadRuns] = {};
+  PageImage headLines_[kHeadLines] = {};
+  char headText_[1024] = {};
+  uint16_t headTextLen_ = 0;
+  uint8_t headRunCount_ = 0;
+  uint8_t headLineCount_ = 0;
+
+  // Widths from the pre-scan, measured at the base size in the regular
+  // style; scaled to the cell's size, with 10 % for bold and small caps.
+  int32_t minContentPx(const TableInfo& info, uint8_t col, int32_t em) const {
+    return col < 8 ? static_cast<int32_t>(info.maxWord[col]) * em * 110 / (100 * params_.baseSizePx) : em;
+  }
+  int32_t maxContentPx(const TableInfo& info, uint8_t col, int32_t em) const {
+    const int32_t w = col < 8 ? static_cast<int32_t>(info.maxCell[col]) * em * 110 / (100 * params_.baseSizePx) : em;
+    const int32_t m = minContentPx(info, col, em);
+    return w > m ? w : m;
+  }
+
+  void tableEnd(const char* local) {
+    if (strcmp(local, "table") == 0) {
+      if (TableState* t = activeTable()) {
+        const int32_t left = params_.marginLeft + t->baseLeft;
+        if (t->box[2] > 0 && !t->firstRow) {
+          addRuleBox(left, pageY_, t->avail, t->box[2]);
+          pageY_ = static_cast<int16_t>(pageY_ + t->box[2]);
+        }
+        drawEdges(*t, pageY_);
+        t->vActive = false;
+        if (t->marginBottomPx > carryBeforePx_) carryBeforePx_ = t->marginBottomPx;
+      }
+      if (tableDepth_ > 0) --tableDepth_;
+      return;
+    }
+    TableState* t = activeTable();
+    if (t == nullptr) return;
+    if (strcmp(local, "td") == 0 || strcmp(local, "th") == 0) {
+      if (pageCount_ > t->rowMaxPage) {
+        t->rowMaxPage = pageCount_;
+        t->rowMaxY = static_cast<int16_t>(pageY_);
+      } else if (pageY_ > t->rowMaxY) {
+        t->rowMaxY = static_cast<int16_t>(pageY_);
+      }
+      carryBeforePx_ = 0;
+      if (t->cell < 255) ++t->cell;
+    } else if (strcmp(local, "tr") == 0) {
+      t->fixed = true;
+      t->inRow = false;
+      t->firstRow = false;
+      const int32_t left = params_.marginLeft + t->baseLeft;
+      if (t->rowTopLine > 0 && pageCount_ == t->rowTopPage) addRuleBox(left, t->rowTopY, t->avail, t->rowTopLine);
+      const int32_t bottom = t->rowMaxY + t->rowGap;
+      if (t->rowBottomLine > 0) addRuleBox(left, bottom, t->avail, t->rowBottomLine);
+      pageY_ = static_cast<int16_t>(bottom + t->rowBottomLine);
+      if (pageCount_ == t->rowTopPage) t->lastRowH = static_cast<int16_t>(pageY_ - t->rowTopY);
+      t->lastRowBottomY = pageY_;
+      carryBeforePx_ = 0;
+    }
+  }
+
+  int32_t carryBeforePx_ = 0;  // margin passed on from empty containers
+  // XOReader: the digits just appended (for fractions).
+  uint8_t digitRun_[8] = {};
+  uint32_t digitRunLen_ = 0;
+  uint32_t digitRunStart_ = 0;
+  uint32_t digitRunEnd_ = UINT32_MAX;
+  bool fracDenominator_ = false;
+  uint8_t latchOwner_ = 0;     // CSS depth of the element that latched the paragraph
+
+  // The small-cap codepoint for `cp`, or `cp` itself (not a letter).
+  uint32_t smallCapFor(uint32_t cp, bool allSmallCaps) const {
+    const uint32_t lowerCp = allSmallCaps ? caseMap::toLower(cp) : cp;
+    const uint32_t block = smallCapsBlock::glyphFor(lowerCp);
+    if (block != 0 && params_.font->covers(block)) return block;
+    // No small-caps glyph: the capital (no scaling in this POC).
+    const uint32_t upper = caseMap::toUpper(lowerCp);
+    return upper != lowerCp ? upper : cp;
+  }
+
+  void appendCodepoint(uint32_t cp) {
+    if (cp < 0x80) {
+      appendRaw(static_cast<char>(cp));
+    } else if (cp < 0x800) {
+      appendRaw(static_cast<char>(0xC0 | (cp >> 6)));
+      appendRaw(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp < 0x10000) {
+      appendRaw(static_cast<char>(0xE0 | (cp >> 12)));
+      appendRaw(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+      appendRaw(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else {
+      appendRaw(static_cast<char>(0xF0 | (cp >> 18)));
+      appendRaw(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+      appendRaw(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+      appendRaw(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+  }
+
+  int32_t pendingSpaceBeforePx() const {
+    return static_cast<int32_t>(paragraphSizePx()) * para_.spaceBeforePct * params_.paragraphSpacingPct / 10000;
+  }
+
+  // XOReader: an <hr> as a horizontal rule (SE draws a 25 % rule). It is a
+  // page image with a reserved name that PageRenderer fills with ink.
+  void placeRule(const CssDecl& decl) {
+    const int32_t sizePx = params_.baseSizePx;
+    const int32_t top = decl.marginTopPct >= 0 ? sizePx * decl.marginTopPct / 100 : sizePx / 2;
+    const int32_t bottom = decl.marginBottomPct >= 0 ? sizePx * decl.marginBottomPct / 100 : sizePx / 2;
+    const int32_t thickness = sizePx / 14 > 1 ? sizePx / 14 : 1;
+    const int32_t inset = stack_[stackTop_].insetPx;
+    const int32_t contentW =
+        params_.pageWidth - params_.marginLeft - params_.marginRight - inset - stack_[stackTop_].rightInsetPx;
+    const int32_t w = contentW * (decl.widthPct > 0 ? decl.widthPct : 100) / 100;
+    if (pageY_ + top + thickness + bottom > params_.pageHeight - params_.marginBottom &&
+        (runCount_ > 0 || imageCount_ > 0)) {
+      emitPage();
+    }
+    advanceY(static_cast<int16_t>(top > carryBeforePx_ ? top : carryBeforePx_));
+    carryBeforePx_ = 0;
+    const char* name = pageArena_.strdup("#xo:rule");
+    if (name == nullptr || imageCount_ >= kMaxImagesPerPage) {
+      failed_ = name == nullptr;
+      return;
+    }
+    PageImage& img = images_[imageCount_++];
+    img.href = name;
+    img.width = static_cast<uint16_t>(w);
+    img.height = static_cast<uint16_t>(thickness);
+    img.x = static_cast<int16_t>(params_.marginLeft + inset + (contentW - w) / 2);
+    img.y = pageY_;
+    if (runCount_ == 0 && imageCount_ == 1) pageCharStart_ = parCharBase_;
+    pageY_ = static_cast<int16_t>(pageY_ + thickness);
+    carryBeforePx_ = bottom;
+  }
+
+  // Opens a CSS context entry for an element. Returns false when the
+  // context is full (the element is then styled as its parent).
+  bool cssOpen(const char* local, const char** atts) {
+    if (cssDepth_ >= kMaxElemDepth) {
+      ++cssOverflow_;
+      return false;
+    }
+    const uint8_t d = cssDepth_;
+    CssElement& e = cssPath_[d];
+    fillCssElement(e, local, atts);
+    e.firstChild = cssChildCount_[d] == 0 ? 1 : 0;
+    e.hasMask = hasMaskFor(elemOrdinal_);  // XOReader: from the :has() pre-pass
+    cssSibCount_[d + 1] = 0;
+    cssChildCount_[d + 1] = 0;
+    cssDepth_ = static_cast<uint8_t>(d + 1);
+    return true;
+  }
+
+  // Closes the innermost entry: it becomes the nearest previous sibling at
+  // its depth.
+  void cssClose() {
+    if (cssOverflow_ > 0) {
+      --cssOverflow_;
+      return;
+    }
+    if (cssDepth_ == 0) return;
+    const uint8_t d = static_cast<uint8_t>(--cssDepth_);
+    constexpr uint8_t kHist = CssContext::kSiblingHistory;
+    CssElement* hist = &cssSibs_[d * kHist];
+    const uint8_t n = cssSibCount_[d] < kHist ? static_cast<uint8_t>(cssSibCount_[d] + 1) : kHist;
+    for (int k = n - 1; k > 0; --k) hist[k] = hist[k - 1];
+    hist[0] = cssPath_[d];
+    cssSibCount_[d] = n;
+    if (cssChildCount_[d] < 255) ++cssChildCount_[d];
+  }
+
+  // XOReader: the drop cap's run, beside the first lines: its baseline on
+  // the baseline of the last line beside it.
+  void placeDropCap(uint16_t sizePx, int16_t lineHeight) {
+    char* text = static_cast<char*>(pageArena_.alloc(4, 1));
+    if (text == nullptr || runCount_ >= kMaxRunsPerPage) return;
+    const uint32_t len = encodeUtf8(para_.dropCapCp, text);
+    runs_[runCount_++] = {text,
+                          static_cast<uint16_t>(len),
+                          static_cast<int16_t>(params_.marginLeft + para_.indentPx),
+                          static_cast<int16_t>(pageY_ + baselineOffset(sizePx) + (para_.dropCapLines - 1) * lineHeight),
+                          para_.dropCapPx,
+                          static_cast<uint8_t>(para_.baseFlags & ~(kStyleSmallCaps | kStyleAllSmallCaps)),
+                          0};
+    dropCapBottomY_ = pageY_ + para_.dropCapLines * lineHeight;
+    dropCapPage_ = pageCount_;
+  }
+  int32_t dropCapBottomY_ = -1;
+  uint32_t dropCapPage_ = 0;
+  uint32_t placeIdx_ = 0;  // XOReader: index of the line being placed in its paragraph
+
+  CssDecl cssCascadeFirstLetter() {
+    CssContext ctx;
+    ctx.path = cssPath_;
+    ctx.depth = cssDepth_;
+    ctx.siblings = cssSibs_;
+    ctx.siblingCount = cssSibCount_;
+    ctx.hasArgs = hasArgs_;
+    ctx.hasCount = hasArgCount_;
+    const CssStylesheet* sheets[4] = {&uaSheet_, params_.userStylesheet, params_.stylesheet,
+                                      chapterSheet_.ruleCount > 0 ? &chapterSheet_ : nullptr};
+    return cascadeFor(sheets, 4, ctx, nullptr, /*firstLetter=*/true);
+  }
+
+  CssDecl cssCascade(const CssDecl* inlineDecl) {
+    CssContext ctx;
+    ctx.path = cssPath_;
+    ctx.depth = cssDepth_;
+    ctx.siblings = cssSibs_;
+    ctx.siblingCount = cssSibCount_;
+    ctx.hasArgs = hasArgs_;
+    ctx.hasCount = hasArgCount_;
+    const CssStylesheet* sheets[4] = {&uaSheet_, params_.userStylesheet, params_.stylesheet,
+                                      chapterSheet_.ruleCount > 0 ? &chapterSheet_ : nullptr};
+    return cascadeFor(sheets, 4, ctx, inlineDecl);
+  }
+  CssStylesheet chapterSheet_{};
+  char parLinkPath_[kMaxLinksPerPar][160];
+  char parLinkFrag_[kMaxLinksPerPar][48];
+  uint8_t parLinkCount_ = 0;
+  uint8_t currentLink_ = 0;
+  PageLink* links_ = nullptr;
+  uint16_t linkCount_ = 0;
+  const ProbedImage* probed_ = nullptr;  // pre-scanned image dimensions
+  uint16_t probedCount_ = 0;
+  bool lastBreakShy_ = false;   // last ALLOWBREAK sat on a soft hyphen
+  uint32_t parCharBase_ = 0;    // chapter chars before the current paragraph
+  uint32_t pageCharStart_ = 0;  // anchor of the page being assembled
+  bool failed_ = false;
+};
+
+}  // namespace
+
+namespace {
+
+// Image pre-scan: gather image hrefs in a collector parse (reading the
+// chapter from `chapterSource`), then probe each target's dimensions in the
+// BOOK container with only one inflate stream alive at a time. The table
+// sits below the layout buffers; everything else the pre-scan used is
+// released before the main parse, so the chapter peak stays at the
+// text-chapter level. Failures here are non-fatal — the main parse reports
+// real errors, and unprobed images fall back to the inline probe.
+void prescanImages(BookSource& bookSource, const ZipCatalog* zip, BookSource& chapterSource,
+                   const ZipEntry& entry, const char* chapterHref, Arena& scratch,
+                   Arena& parseArena, bool mentionsImages, ProbedImage** probedOut, uint16_t* probedCountOut) {
+  *probedOut = nullptr;
+  *probedCountOut = 0;
+  if (zip == nullptr) return;
+  const size_t tableMark = scratch.mark();
+  ProbedImage* probed = nullptr;
+  uint16_t probedCount = 0;
+  if (mentionsImages) {
+    probed = scratch.allocArray<ProbedImage>(kMaxProbedImages);
+    if (probed != nullptr) {
+      ImageCollector collector(chapterHref, scratch, probed, kMaxProbedImages);
+      if (XmlSax::parseEntry(chapterSource, entry, parseArena, collector,
+                             /*filterHtmlEntities=*/true) == BookStatus::Ok ||
+          collector.count() > 0) {
+        probedCount = collector.count();
+        // Resolve each collected href through the catalog's hash lookup (the
+        // same name hash find() keys on) -- virtual, so an SD-backed catalog
+        // serves this without an in-RAM entry table. A missing target keeps
+        // kind=Unknown and layout skips the image, exactly as the inline
+        // probe path did.
+        for (uint16_t i = 0; i < probedCount; ++i) {
+          const ZipEntry* target = zip->findByHash(probed[i].hrefHash);
+          if (target != nullptr) probeImage(bookSource, *target, parseArena, &probed[i].info);
+        }
+      }
+    }
+    if (probedCount == 0) {
+      scratch.release(tableMark);  // reclaim the unused table
+      probed = nullptr;
+    }
+  }
+  // No parseArena release here: every helper above self-releases its own
+  // allocations, and in single-arena mode a release to a pre-table mark
+  // would clobber the probed table (parseArena aliases scratch then).
+  *probedOut = probed;
+  *probedCountOut = probedCount;
+}
+
+}  // namespace
+
+void ChapterScan::feed(const char* data, uint32_t len) {
+  static const char kTable[] = "<table";
+  char c1 = c1_, c2 = c2_;
+  uint8_t matched = matched_;
+  for (uint32_t i = 0; i < len; ++i) {
+    const char c = data[i];
+    if (c == 'm' && c1 == 'i' && (c2 == '<' || c2 == ':')) flags |= kImages;
+    if (c == kTable[matched]) {
+      if (++matched == 6) {
+        flags |= kTables;
+        matched = 0;
+      }
+    } else {
+      matched = c == '<' ? 1 : 0;
+    }
+    c2 = c1;
+    c1 = c;
+  }
+  c1_ = c1;
+  c2_ = c2;
+  matched_ = matched;
+}
+
+uint8_t ChapterLayout::scanChapter(BookSource& chapterSource, const ZipEntry& entry, Arena& scratch) {
+  constexpr uint8_t kAll = ChapterScan::kImages | ChapterScan::kTables;
+  const size_t marked = scratch.mark();
+  ZipEntryReader reader;
+  ChapterScan scan;
+  char* buf = nullptr;
+  if (reader.open(chapterSource, entry, scratch) == BookStatus::Ok) buf = static_cast<char*>(scratch.alloc(2048, 1));
+  if (buf == nullptr) {
+    scratch.release(marked);
+    return ChapterScan::kKnown | kAll;  // let the pre-passes (and then layout) surface errors
+  }
+  while ((scan.flags & kAll) != kAll) {
+    const int32_t n = reader.read(buf, 2048);
+    if (n <= 0) break;
+    scan.feed(buf, static_cast<uint32_t>(n));
+  }
+  scratch.release(marked);
+  return ChapterScan::kKnown | scan.flags;
+}
+
+BookStatus ChapterLayout::collectImages(BookSource& chapterSource, const ZipEntry& entry,
+                                        const char* chapterHref, Arena& scratch,
+                                        void (*fn)(uint32_t hrefHash, void* user), void* user) {
+  const size_t mark = scratch.mark();
+  ProbedImage* table = scratch.allocArray<ProbedImage>(kMaxProbedImages);
+  if (table == nullptr) return BookStatus::OutOfMemory;
+  ImageCollector collector(chapterHref, scratch, table, kMaxProbedImages);
+  const BookStatus st = XmlSax::parseEntry(chapterSource, entry, scratch, collector, /*filterHtmlEntities=*/true);
+  for (uint16_t i = 0; i < collector.count(); ++i) fn(table[i].hrefHash, user);
+  scratch.release(mark);
+  return st;
+}
+
+// --- ChapterLayoutSession ----------------------------------------------------
+
+class ChapterLayoutSession::CountingSink : public PageSink {
+ public:
+  explicit CountingSink(PageSink& inner) : inner_(inner) {}
+  void onAnchor(uint32_t idHash, uint32_t charStart) override {
+    inner_.onAnchor(idHash, charStart);
+  }
+  bool onPage(const Page& page) override {
+    ++pages_;
+    return inner_.onPage(page);
+  }
+  uint32_t pages() const { return pages_; }
+
+ private:
+  PageSink& inner_;
+  uint32_t pages_ = 0;
+};
+
+BookStatus ChapterLayoutSession::begin(BookSource& bookSource, const ZipCatalog* zip,
+                                       BookSource& chapterSource, const ZipEntry& entry,
+                                       const char* chapterHref, const LayoutParams& params,
+                                       Arena& scratch, PageSink& sink, Arena* parseScratch,
+                                       Arena* prescanScratch, Arena* bufferScratch) {
+  abort();
+  if (params.font == nullptr || params.pageWidth <= 0 || params.pageHeight <= 0) {
+    return BookStatus::Unsupported;
+  }
+  Arena& parseArena = parseScratch != nullptr ? *parseScratch : scratch;
+  Arena& prescanArena = prescanScratch != nullptr ? *prescanScratch : parseArena;
+  bytesTotal_ = entry.uncompressedSize;
+
+  ProbedImage* probed = nullptr;
+  uint16_t probedCount = 0;
+  const uint8_t flags = (params.chapterFlags & ChapterScan::kKnown) != 0
+                            ? params.chapterFlags
+                            : ChapterLayout::scanChapter(chapterSource, entry, prescanArena);
+  prescanImages(bookSource, zip, chapterSource, entry, chapterHref, scratch, prescanArena,
+                (flags & ChapterScan::kImages) != 0, &probed, &probedCount);
+
+  // XOReader: table columns, only for chapters that have tables.
+  TableInfo* tableCols = nullptr;
+  uint16_t tableCount = 0;
+  if ((flags & ChapterScan::kTables) != 0) {
+    constexpr uint16_t kMaxTables = 64;
+    tableCols = scratch.allocArray<TableInfo>(kMaxTables);
+    if (tableCols != nullptr) {
+      TableCollector collector(tableCols, kMaxTables, params.font, params.baseSizePx,
+                               params.pageWidth - params.marginLeft - params.marginRight);
+      XmlSax::parseEntry(chapterSource, entry, prescanArena, collector, /*filterHtmlEntities=*/true);
+      tableCount = collector.count();
+    }
+  }
+
+  // XOReader: the :has() pre-pass, only when a stylesheet uses :has().
+  const CssCompound** hasArgs = nullptr;
+  uint8_t hasArgCount = 0;
+  HasMark* hasMarks = nullptr;
+  uint16_t hasMarkCount = 0;
+  {
+    const CssStylesheet* compiled = compiledBuiltInSheet();
+    const CssStylesheet* sheets[3] = {compiled, params.userStylesheet, params.stylesheet};
+    const CssCompound* found[32];
+    bool child[32];
+    const uint8_t n = cssCollectHasArgs(sheets, 3, found, child, 32);
+    if (n > 0) {
+      constexpr uint16_t kMaxHasMarks = 256;
+      hasArgs = scratch.allocArray<const CssCompound*>(n);
+      hasMarks = scratch.allocArray<HasMark>(kMaxHasMarks);
+      if (hasArgs != nullptr && hasMarks != nullptr) {
+        for (uint8_t k = 0; k < n; ++k) hasArgs[k] = found[k];
+        HasCollector collector(hasArgs, child, n, hasMarks, kMaxHasMarks);
+        XmlSax::parseEntry(chapterSource, entry, prescanArena, collector, /*filterHtmlEntities=*/true);
+        hasMarkCount = collector.count();
+        std::sort(hasMarks, hasMarks + hasMarkCount,
+                  [](const HasMark& x, const HasMark& y) { return x.ordinal < y.ordinal; });
+        hasArgCount = n;
+      }
+    }
+  }
+
+  auto* counting =
+      static_cast<CountingSink*>(scratch.alloc(sizeof(CountingSink), alignof(CountingSink)));
+  auto* engine =
+      static_cast<LayoutEngine*>(scratch.alloc(sizeof(LayoutEngine), alignof(LayoutEngine)));
+  if (counting == nullptr || engine == nullptr) return BookStatus::OutOfMemory;
+  counting = new (counting) CountingSink(sink);
+  engine = new (engine) LayoutEngine(bookSource, zip, chapterHref, params, scratch, *counting,
+                                     probed, probedCount, &parseArena);
+  countingSink_ = counting;
+  engine_ = engine;
+  engine->setTableColumns(tableCols, tableCount);
+  engine->setHasMarks(hasMarks, hasMarkCount, hasArgs, hasArgCount);
+  engine->setBufferArena(bufferScratch);
+  const size_t afterEngineObject = scratch.mark();
+  if (!engine->init()) {
+    state_ = State::Failed;
+    return BookStatus::OutOfMemory;
+  }
+  const size_t afterInit = scratch.mark();
+
+  const BookStatus st = sax_.open(chapterSource, entry, parseArena, *engine,
+                                  /*filterHtmlEntities=*/true);
+#if !defined(ARDUINO)
+  if (getenv("XO_MEM_TRACE") != nullptr) {
+    fprintf(stderr, "[mem] engine object %zu (LayoutEngine %zu), init buffers %zu, parser+inflate %zu, total %zu\n",
+            afterEngineObject, sizeof(LayoutEngine), afterInit - afterEngineObject, scratch.mark() - afterInit,
+            scratch.mark());
+  }
+#endif
+  if (st != BookStatus::Ok) {
+    state_ = State::Failed;
+    return st;
+  }
+  state_ = State::Parsing;
+  return BookStatus::Ok;
+}
+
+BookStatus ChapterLayoutSession::step(uint32_t minNewPages) {
+  if (state_ == State::Done) return BookStatus::Ok;
+  if (state_ != State::Parsing) return BookStatus::Unsupported;
+  auto* engine = static_cast<LayoutEngine*>(engine_);
+  auto* counting = static_cast<CountingSink*>(countingSink_);
+
+  const uint32_t startPages = counting->pages();
+  bool atEnd = false;
+  BookStatus status = BookStatus::Ok;
+  while (!atEnd && !engine->stopParse && counting->pages() - startPages < minNewPages) {
+    status = sax_.feedChunk(&atEnd);
+    if (status != BookStatus::Ok) break;
+  }
+  if (status == BookStatus::Ok && (atEnd || engine->stopParse)) {
+    if (!engine->finish()) status = BookStatus::OutOfMemory;
+    if (status == BookStatus::Ok && engine->outOfMemory()) status = BookStatus::OutOfMemory;
+    sax_.close();
+    state_ = status == BookStatus::Ok ? State::Done : State::Failed;
+    return status;
+  }
+  if (status != BookStatus::Ok) {
+    if (status != BookStatus::OutOfMemory && engine->outOfMemory()) {
+      status = BookStatus::OutOfMemory;
+    }
+    sax_.close();
+    state_ = State::Failed;
+  }
+  return status;
+}
+
+uint32_t ChapterLayoutSession::pagesEmitted() const {
+  return countingSink_ != nullptr ? static_cast<const CountingSink*>(countingSink_)->pages() : 0;
+}
+
+uint32_t ChapterLayoutSession::totalChars() const {
+  return engine_ != nullptr ? static_cast<const LayoutEngine*>(engine_)->totalChars() : 0;
+}
+
+void ChapterLayoutSession::abort() {
+  sax_.close();
+  if (engine_ != nullptr) {
+    static_cast<LayoutEngine*>(engine_)->~LayoutEngine();
+    engine_ = nullptr;
+  }
+  if (countingSink_ != nullptr) {
+    static_cast<CountingSink*>(countingSink_)->~CountingSink();
+    countingSink_ = nullptr;
+  }
+  bytesTotal_ = 0;
+  state_ = State::Idle;
+}
+
+void ChapterLayoutSession::park() {
+  if (engine_ == nullptr) return;
+  parkedHeap_[0] = static_cast<LayoutEngine*>(engine_)->styleHeap();
+  parkedHeap_[1] = static_cast<LayoutEngine*>(engine_)->styleSheetHeap();
+}
+
+void ChapterLayoutSession::unpark() { parkedHeap_[0] = parkedHeap_[1] = nullptr; }
+
+void ChapterLayoutSession::abandon() {
+  sax_.abandon();
+  free(parkedHeap_[0]);
+  free(parkedHeap_[1]);
+  unpark();
+  engine_ = nullptr;
+  countingSink_ = nullptr;
+  bytesTotal_ = 0;
+  state_ = State::Idle;
+}
+
+BookStatus ChapterLayout::layout(BookSource& source, const ZipCatalog& zip,
+                                 const ZipEntry& entry, const char* chapterHref,
+                                 const LayoutParams& params, Arena& scratch, PageSink& sink,
+                                 uint32_t* pageCountOut, uint32_t* totalCharsOut,
+                                 Arena* parseScratch) {
+  // One-shot = a session pumped to completion; a single code path keeps
+  // stepped and blocking layouts byte-identical by construction.
+  const size_t marked = scratch.mark();
+  Arena& parseArena = parseScratch != nullptr ? *parseScratch : scratch;
+  const size_t parseMarked = parseArena.mark();
+
+  ChapterLayoutSession session;
+  BookStatus status =
+      session.begin(source, &zip, source, entry, chapterHref, params, scratch, sink, parseScratch);
+  while (status == BookStatus::Ok && !session.done()) {
+    status = session.step(UINT32_MAX);
+  }
+  if (pageCountOut != nullptr) *pageCountOut = session.pagesEmitted();
+  if (totalCharsOut != nullptr) *totalCharsOut = session.totalChars();
+  session.abort();
+  scratch.release(marked);
+  parseArena.release(parseMarked);
+  return status;
+}
+
+BookStatus ChapterLayout::layoutPlainText(BookSource& source, const LayoutParams& params,
+                                          Arena& scratch, PageSink& sink,
+                                          uint32_t* pageCountOut, uint32_t* totalCharsOut) {
+  if (params.font == nullptr || params.pageWidth <= 0 || params.pageHeight <= 0) {
+    return BookStatus::Unsupported;
+  }
+  const size_t marked = scratch.mark();
+  LayoutEngine engine(source, nullptr, "", params, scratch, sink);
+  char* buf = static_cast<char*>(scratch.alloc(4096, 1));
+  if (!engine.init() || buf == nullptr) {
+    scratch.release(marked);
+    return BookStatus::OutOfMemory;
+  }
+
+  // Plain text is "one chapter of <p> elements": paragraphs split on blank
+  // lines, single newlines flow as spaces (the engine's whitespace collapse
+  // handles that). UTF-8 assumed; a leading BOM is skipped.
+  engine.onStartElement("body", nullptr);
+  engine.onStartElement("p", nullptr);
+  uint64_t offset = 0;
+  uint32_t newlines = 0;
+  bool first = true;
+  BookStatus status = BookStatus::Ok;
+  for (;;) {
+    const int32_t n = source.readAt(offset, buf, 4096);
+    if (n < 0) {
+      status = BookStatus::IoError;
+      break;
+    }
+    if (n == 0) break;
+    offset += static_cast<uint32_t>(n);
+    int32_t start = 0;
+    if (first) {
+      first = false;
+      if (n >= 3 && static_cast<uint8_t>(buf[0]) == 0xEF &&
+          static_cast<uint8_t>(buf[1]) == 0xBB && static_cast<uint8_t>(buf[2]) == 0xBF) {
+        start = 3;  // UTF-8 BOM
+      }
+    }
+    int32_t runStart = start;
+    for (int32_t i = start; i < n; ++i) {
+      const char c = buf[i];
+      if (c == '\n') {
+        ++newlines;
+        if (newlines >= 2) {  // blank line = paragraph break
+          if (i > runStart) engine.onText(buf + runStart, i - runStart);
+          engine.onEndElement("p");
+          engine.onStartElement("p", nullptr);
+          runStart = i + 1;
+          newlines = 0;
+        }
+      } else if (c != '\r') {
+        newlines = 0;
+      }
+    }
+    if (n > runStart) engine.onText(buf + runStart, n - runStart);
+    if (engine.stopParse) break;
+  }
+  engine.onEndElement("p");
+  engine.onEndElement("body");
+  if (status == BookStatus::Ok && !engine.finish()) status = BookStatus::OutOfMemory;
+  if (pageCountOut != nullptr) *pageCountOut = engine.pageCount();
+  if (totalCharsOut != nullptr) *totalCharsOut = engine.totalChars();
+  scratch.release(marked);
+  return status;
+}
+
+}  // namespace book
+}  // namespace freeink
