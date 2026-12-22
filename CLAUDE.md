@@ -6,7 +6,7 @@ This file tells a new agent (or person) what XOReader is, what is done, how to b
 
 **Rule: keep this file current.** When a change adds a feature, a measurement, a pitfall or an open task, update the matching section in the same commit. Update the "Last updated" line.
 
-Last updated: 2026-12-23 (faster preparation of images).
+Last updated: 2026-12-23 (the index of a book, faster preparation of images).
 
 ## 1. What XOReader is
 
@@ -30,7 +30,7 @@ Paths below are relative to `xoreader/`, but `src/...`, `lib/...` and `platformi
 | Book engine | `engine/FreeInkBook/` (FreeInkBook copied from freeink-sdk `3b5b9b6`, then changed by XOReader) |
 | FreeInk SDK (do not change) | `../freeink-sdk/` (git submodule, the version that CrossPoint uses); the engine takes only FreeInkFont from it |
 | `.cpfont` reader (2-bit pre-rendered glyphs, small caps, kerning classes) | `engine/font/CpFont.{h,cpp}` |
-| Reader core (book open, layout cache, page drawing) | `sim/core/reader.{h,cpp}` |
+| Reader core (book open, layout cache, page drawing) | `sim/core/reader.{h,cpp}`, `sim/core/book_index.{h,cpp}` (the index of a book) |
 | Host tools: `xo-render`, `xo-sim`, `se-probe` | `sim/` |
 | Firmware part | `src/activities/reader/Xo*.{h,cpp}`, `EpubReaderActivity.cpp` (`renderBookXo`, `prepareXo`), `env:xoreader` in `platformio.ini` |
 | Font build (scripts only; it downloads the sources) | `fonts/` (`fonts/README.md`) |
@@ -59,7 +59,7 @@ Build: `~/.platformio/penv/bin/pio run -e xoreader` in the repository folder. Pl
 |---|---|---|
 | Work block, 24 KB | page data (up to 6 KB; more gets a 12 KB block of its own while the page is drawn) + glyph store (14 KB of records and packed images, kept from page to page) | page index 8 KB + XML parser |
 | CrossPoint's 48,000 B frame buffer, lent | - (it shows the page) | layout engine 14.5 KB + its buffers 26.5 KB; also book open, unzip and image decode |
-| Book data (ZIP list, spine, CSS files; no table of contents: `Book::Parts::Reading`) and stylesheet, 10-35 KB | - | yes, sized to the book |
+| Book data (`BookIndex`: hashes of the chapters, the CSS files and each 64th file; the lists are in `zip.bin` and `book.bin` in the cache folder), 0.5-4 KB, and stylesheet, up to 32 KB | - | yes, sized to the book |
 | Font tables: kerning, classes, advances, records, about 35 KB | - (the page file holds the kerning, the glyph store the records) | yes (`CpFamily::beginLayout`/`endLayout`) |
 
 | Measured on the X4 (2026-12-22, Book V, 467-page endnote chapter, empty cache) | Before the night | Now |
@@ -145,6 +145,8 @@ Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the no
 | Background work stops after a press | 0-62 ms, 129 ms at most |
 | Prepare Book, Book N (65 chapters, 11 of them laid out before) | 97 s |
 | Prepare Book, Book Q (384 files, 127 chapters, 242 images; 5 chapters laid out before) | text 8.6 min, images 17.8 min; lowest free memory 25,516 B |
+| A book with 1,924 files, first open | index in 1.2 s, 477 B in memory; lowest free memory in the first layouts 53 KB (did not open before) |
+| A book with 642 chapters, 12 fast page turns after the first open | index in 0.8 s, 2.7 KB in memory; draw 34-119 ms, layouts pause and go on; lowest free memory 50 KB (did not open before) |
 | Book Q, layout of a chapter with 55 pages, before and after the smaller book data | 35.5 s, 2.1 s |
 | Book Q, a note | 0.9 s (before: not enough memory, the reader jumped to the note file) |
 | Book Q, a page with more than 6 KB of data | draw 570 ms, now 107-118 ms; with smooth text the full turn 2.8 s, now 1.1 s |
@@ -177,7 +179,7 @@ Drive the X4 from the Mac: `scripts/x4-drive.py` flashes, records and sends line
 
 ### Device state now
 
-The X4 runs the firmware for books with many files of 2026-12-22 (copy: `out/x4-backup/xoreader-many-files.bin`; the ones before: `xoreader-clippings-landscape.bin`, `xoreader-text-settings.bin`). It reads its fonts from `/fonts/XO-Bitter-CJK`. Older firmware needs them in `/xo/fonts` with their old names (`ND_Bitter_M_SC_CJK_14.cpfont`...): move them back first (`CMD:MV`). Older versions: `out/x4-backup/xoreader-pause.bin` (commit `00dcd506`), `xoreader-prepare-ahead.bin` (`7edb8677`), `xoreader-v0.1.0-night-100kb.bin`; CrossPoint 2.1.0: `crosspoint-2.1.0-x3-x4.bin`.
+The X4 runs the firmware with the index of a book of 2026-12-23 (copy: `out/x4-backup/xoreader-book-index.bin`; the ones before: `xoreader-many-files.bin`, `xoreader-clippings-landscape.bin`, `xoreader-text-settings.bin`). It reads its fonts from `/fonts/XO-Bitter-CJK`. Older firmware needs them in `/xo/fonts` with their old names (`ND_Bitter_M_SC_CJK_14.cpfont`...): move them back first (`CMD:MV`). Older versions: `out/x4-backup/xoreader-pause.bin` (commit `00dcd506`), `xoreader-prepare-ahead.bin` (`7edb8677`), `xoreader-v0.1.0-night-100kb.bin`; CrossPoint 2.1.0: `crosspoint-2.1.0-x3-x4.bin`.
 
 ### To-do (in priority order)
 
@@ -185,14 +187,14 @@ New after the night of 2026-12-22:
 
 - **The lowest free memory during a layout** had a short dip of 11-20 KB below the known blocks (34-43 KB free). Not seen in the preparation runs (50.5 KB at the lowest). Measure again, then find the block or remove this item.
 - **The cache folder of a book is one folder for all files.** With 750 files, each search by name reads the whole folder: 70-170 ms on the X4. A note of Book Q takes 1.5 s there (0.7 s when the folder was small), and each new image needs about 5 searches. Idea: some folders for each book, with a plan for the files that exist.
-- **Books that still have too much book data** (estimate for a library of 632 books: 4 do not open, 4 can fail to show notes, 14 lose their progress at each press). Cause: the ZIP list (28 B and the name for each file) or a stylesheet near the 32 KB cap. Idea: the ZIP list in a cache file (`BookCatalog` of FreeInkBook does this).
+- **A stylesheet over 32 KB loses its last rules** (`budget.sheet`; about 10 of a library of 632 books). Not examined how these books look.
 - **Chapters that are not well-formed XML do not open** (5 of these 632 books; in two of them, nearly every chapter). In 2 more books, a file is missing.
-- **Measure Book E again** (103 chapters, 256 TOC entries, 28 KB stylesheet block): 11.9 KB free at the lowest during a layout, before the book data lost its table of contents. If it is still low: keep less of the stylesheet.
+- **Measure Book E again** (103 chapters, 28 KB stylesheet block): 11.9 KB free at the lowest during a layout, before the index. About 35 KB are expected now.
 - **Battery use of the background work** is not measured.
 - **Not tested on the X4 yet:** "Go to %", which now goes to the page and not only to the chapter start.
 - **"Links and Footnotes" was missing in the menu once** (2026-12-22): Confirm was pressed while the "Indexing" box showed. Likely the menu was built before the links of the page were read. Not examined further.
 - **Old test output:** `~/Projects/crosspoint-plugin/out` holds 48 GB. Delete it only if Human says so.
-- **"Book data" costs 200-350 ms before each new chapter** (OPF, ZIP list and stylesheet are read again). Idea: keep the parsed stylesheet in a cache file.
+- **"Book data" costs 60-100 ms before each new chapter** (was 200-480 ms before the index): mostly the stylesheet. Idea: keep the parsed stylesheet in a cache file.
 - **Test Up and Down in the word selection by hand.** The serial test keys have only Next and Previous.
 - **EPUB files with copy protection** (CrossPoint's `decryptor`) do not open with the engine: it reads the ZIP itself.
 - **Test the first real KOReader sync** (Human).
@@ -325,6 +327,7 @@ These numbers come from the "spike", with another memory set-up. Section 2 has t
 46. **After a deletion of the cache, give the place in the text to `saveProgress`**, not only the page number: the new pages can be different ones.
 47. **A file that is open costs nothing; a search by name costs 100 ms.** `SdCacheStorage` keeps the last 3 files open and asks an open file for its size. Before, each page asked for the size by name, and the search for images in Book Q took 3.5-5 s for each chapter (now 0.3-0.8 s; the whole book 100 s, before about 520 s with the writes of the images). Count the `reading NAME` lines in the log.
 48. **The reader menu keeps its last row while the book is open.** The second `CONFIRM NEXT CONFIRM` opens another entry than the first one: it set a bookmark on 2026-12-23.
+49. **An entry of `BookIndex` is valid for the next 3 lookups only.** Copy it (and its name) when more files are looked up in between, as `startBuild` and `openNote` do.
 
 ## 7. Working agreements with the user
 

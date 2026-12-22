@@ -167,7 +167,6 @@ int main(int argc, char** argv) {
   std::vector<uint8_t> lent;
   if (crosspoint) {
     xo::ArenaBudget b = reader.budget();
-    b.book = 0;
     b.layout = 0;
     b.render = 28 * 1024;  // X4: 24 KB
     b.sheet = 32 * 1024;
@@ -259,8 +258,7 @@ int main(int argc, char** argv) {
         if (!reader.renderPage(c, e.first, &image) || image.gray != e.second) ++earlyDiff;
       }
     }
-    // The href first: in the lean set-up the book data is released after a layout.
-    const std::string href = reader.chapter(c).href;
+    const std::string href = reader.chapterHref(c);
     const xo::ChapterInfo& info = reader.layoutChapter(c);
     const xo::LayoutStats stats = reader.layoutStats();
     const bool ok = info.status == xo::BookStatus::Ok;
@@ -345,7 +343,7 @@ int main(int argc, char** argv) {
     }
   }
 
-  const auto& md = reader.metadata();
+  const auto& md = reader.book();
   const auto& opt = reader.options();
   const auto& budget = reader.budget();
   FILE* f = fopen((bookDir + "/report.json").c_str(), "wb");
@@ -354,15 +352,15 @@ int main(int argc, char** argv) {
           "{\n  \"book\": \"%s\",\n  \"title\": \"%s\",\n  \"author\": \"%s\",\n  \"language\": \"%s\",\n"
           "  \"font\": \"%s\",\n  \"options\": {\"pageWidth\": %d, \"pageHeight\": %d, \"sizePt\": %u, \"sizePx\": %u, \"hyphenate\": %s},\n"
           "  \"css\": {\"sheets\": %u, \"rules\": %u, \"skippedSheets\": %u, \"userCss\": \"%s\"},\n"
-          "  \"arenas\": {\"bookHighWater\": %zu, \"bookBudget\": %zu, \"layoutPeak\": %zu, \"layoutBudget\": %zu,"
+          "  \"arenas\": {\"bookHighWater\": %zu, \"layoutPeak\": %zu, \"layoutBudget\": %zu,"
           " \"renderHighWater\": %zu, \"renderBudget\": %zu},\n"
           "  \"totals\": {\"chapters\": %zu, \"okChapters\": %u, \"failedChapters\": %u, \"pages\": %u,"
           " \"layoutMs\": %.2f, \"pngWritten\": %u},\n"
           "  \"chapters\": [%s\n  ]\n}\n",
-          jsonEscape(baseName(bookPath)).c_str(), jsonEscape(md.title).c_str(), jsonEscape(md.author).c_str(),
-          jsonEscape(md.language).c_str(), jsonEscape(reader.fontDescription()).c_str(), opt.pageWidth, opt.pageHeight, opt.sizePt, opt.sizePx(), opt.hyphenate ? "true" : "false",
+          jsonEscape(baseName(bookPath)).c_str(), jsonEscape(md.title()).c_str(), jsonEscape(md.author()).c_str(),
+          jsonEscape(md.language()).c_str(), jsonEscape(reader.fontDescription()).c_str(), opt.pageWidth, opt.pageHeight, opt.sizePt, opt.sizePx(), opt.hyphenate ? "true" : "false",
           reader.cssSheets(), reader.cssRules(), reader.cssSkipped(), jsonEscape(reader.userCss()).c_str(),
-          reader.bookArenaHighWater(), budget.book, layoutPeak, budget.layout, reader.renderArenaHighWater(),
+          reader.bookBytes(), layoutPeak, budget.layout, reader.renderArenaHighWater(),
           budget.render, reader.chapterCount(), okChapters, failedChapters, totalPages, totalMs, written,
           chaptersJson.c_str());
   fclose(f);
@@ -382,10 +380,10 @@ int main(int argc, char** argv) {
   {
     const size_t work = layoutPeak > reader.renderArenaHighWater() ? layoutPeak : reader.renderArenaHighWater();
     const size_t fontBytes = reader.cpfont() != nullptr ? reader.cpfont()->memoryBytes() : 0;
-    x4Total = work + reader.bookArenaHighWater() + reader.sheetBytes() + reader.indexArenaHighWater() + fontBytes +
+    x4Total = work + reader.bookBytes() + reader.sheetBytes() + reader.indexArenaHighWater() + fontBytes +
               freeink::book::XmlSax::heapPeak();
     printf("  X4 estimate %zu B: work %zu, book %zu, sheet %zu, index %zu, fonts %zu, expat %zu\n", x4Total, work,
-           reader.bookArenaHighWater(), reader.sheetBytes(), reader.indexArenaHighWater(), fontBytes,
+           reader.bookBytes(), reader.sheetBytes(), reader.indexArenaHighWater(), fontBytes,
            freeink::book::XmlSax::heapPeak());
   }
   if (checkPlanes) {

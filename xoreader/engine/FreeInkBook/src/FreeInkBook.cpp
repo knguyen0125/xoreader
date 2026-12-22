@@ -25,7 +25,7 @@ const char* vendorVersions() {
   return buf;
 }
 
-BookStatus Book::open(BookSource& source, Arena& bookArena, Arena& scratch, Parts parts) {
+BookStatus Book::open(BookSource& source, Arena& bookArena, Arena& scratch) {
   source_ = &source;
   manifest_ = nullptr;
   manifestCount_ = 0;
@@ -63,8 +63,7 @@ BookStatus Book::open(BookSource& source, Arena& bookArena, Arena& scratch, Part
   if (!dirName(opfPath, opfDir, sizeof(opfDir))) return BookStatus::Unsupported;
 
   PackageResult package;
-  status = parsePackage(source, *opfEntry, opfDir, bookArena, scratch, &package,
-                        parts == Parts::Reading ? &zip_ : nullptr);
+  status = parsePackage(source, *opfEntry, opfDir, bookArena, scratch, &package);
   if (status != BookStatus::Ok) return status;
 
   metadata_ = package.metadata;
@@ -72,7 +71,6 @@ BookStatus Book::open(BookSource& source, Arena& bookArena, Arena& scratch, Part
   manifestCount_ = package.manifestCount;
   spine_ = package.spine;
   spineCount_ = package.spineCount;
-  if (parts == Parts::Reading) return BookStatus::Ok;
 
   // Prefer the EPUB 3 nav document; fall back to the EPUB 2 NCX. A book
   // without any TOC still opens — the spine is the authoritative reading

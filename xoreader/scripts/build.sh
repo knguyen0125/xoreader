@@ -44,7 +44,7 @@ SDK_SRCS="$BOOK/src/FreeInkBook.cpp $BOOK/src/BookCatalog.cpp $BOOK/src/epub/Zip
   $BOOK/src/epub/PackageParsers.cpp $BOOK/src/epub/ImageProbe.cpp $BOOK/src/text/EntityFilter.cpp \
   $BOOK/src/text/Hyphenator.cpp $BOOK/src/css/Css.cpp $BOOK/src/layout/ChapterLayout.cpp \
   $BOOK/src/cache/PageCache.cpp $BOOK/src/render/ImageRenderer.cpp $FONT/src/TtfFont.cpp $BOOK/src/render/PageRenderer.cpp"
-CORE_SRCS="$ROOT/sim/core/host_storage.cpp $ROOT/sim/core/png.cpp $ROOT/sim/core/reader.cpp $ROOT/sim/core/panel.cpp $ROOT/engine/font/CpFont.cpp"
+CORE_SRCS="$ROOT/sim/core/host_storage.cpp $ROOT/sim/core/png.cpp $ROOT/sim/core/reader.cpp $ROOT/sim/core/panel.cpp $ROOT/sim/core/book_index.cpp $ROOT/engine/font/CpFont.cpp"
 CXX_FLAGS="$OPT -std=c++17 -Wall -Wextra $PROFILE_FLAG ${XO_EXTRA_FLAGS:-} $INCLUDES"
 
 OBJS=""

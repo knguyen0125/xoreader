@@ -35,12 +35,8 @@ BookStatus parseContainer(BookSource& source, const ZipEntry& entry, Arena& book
 
 // Reads the OPF package. `opfDir` is the directory of the OPF inside the
 // container ("" for root); manifest hrefs are resolved against it.
-// XOReader: with `names`, the manifest keeps only the spine's items and the CSS
-// files (Book::Parts::Reading): empty ids, no other media type than text/css,
-// and hrefs that point to the names in that ZIP list.
 BookStatus parsePackage(BookSource& source, const ZipEntry& entry, const char* opfDir,
-                        Arena& bookArena, Arena& scratch, PackageResult* out,
-                        const ZipCatalog* names = nullptr);
+                        Arena& bookArena, Arena& scratch, PackageResult* out);
 
 // Reads a table of contents into arena-owned entries. `docDir` is the
 // directory of the TOC document; hrefs are resolved against it.
@@ -50,6 +46,19 @@ BookStatus parseNavToc(BookSource& source, const ZipEntry& entry, const char* do
 BookStatus parseNcxToc(BookSource& source, const ZipEntry& entry, const char* docDir,
                        Arena& bookArena, Arena& scratch, TocEntry** entriesOut,
                        size_t* countOut);
+
+// XOReader: what reading needs of a book, for an index file: the files of the
+// reading order and the CSS files, as ZipCatalog::hashPath of their names. No
+// manifest and no table of contents. Checks for encryption, as Book::open.
+struct ReadingOrder {
+  BookMetadata metadata;
+  uint32_t* spine = nullptr;
+  size_t spineCount = 0;
+  uint32_t* css = nullptr;  // in the order of the manifest
+  size_t cssCount = 0;
+};
+BookStatus readReadingOrder(BookSource& source, const ZipCatalog& zip, Arena& bookArena, Arena& scratch,
+                            ReadingOrder* out);
 
 // Path helpers shared by the parsers (exposed for tests).
 //

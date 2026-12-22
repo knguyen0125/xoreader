@@ -3,14 +3,14 @@
 endnotes file and a table of contents with long titles. On the X4, the lists
 of such a book once took 60 KB: notes did not open and layouts were slow.
 
-    make.py OUT.epub
+    make.py OUT.epub [CHAPTERS IMAGES]     (default: 130 240)
 
 The same bytes each time. The text is generated: short words with Vietnamese
 letters, so that a page has many runs and much page data.
 """
 import random, struct, sys, zipfile, zlib
 
-CHAPTERS, IMAGES = 130, 240
+CHAPTERS, IMAGES = (int(n) for n in sys.argv[2:4]) if len(sys.argv) > 3 else (130, 240)
 WORDS = "một người đường trời những được Đông tướng quân nghĩa thành nước việc không rằng cũng với trước ngựa đến".split()
 rnd = random.Random(7)
 

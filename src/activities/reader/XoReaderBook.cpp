@@ -375,10 +375,9 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
   // while a page is drawn, the page index and the XML parser during a
   // layout. The book data and the stylesheet (20-35 KB, sized to the book)
   // live only during an open, a layout or an image decode.
-  budget.book = 0;
   budget.layout = 0;
   budget.render = 24 * 1024;
-  budget.sheet = 32 * 1024;  // a cap: the sheet goes into the book block when it fits
+  budget.sheet = 32 * 1024;  // a cap
   budget.index = 8 * 1024;   // the page index of one chapter being laid out: 768 pages
   budget.glyph = 0;
   reader_->setBudget(budget);

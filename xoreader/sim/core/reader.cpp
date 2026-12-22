@@ -156,7 +156,7 @@ bool Reader::extractEntry(const ZipEntry& entry, ChapterScan* scan) {
 
 // Extracts the chapter, then each compressed image it refers to, so that
 // layout (and later drawing) reads them with no inflate state.
-void Reader::extractChapterFiles(ChapterInfo& info, const ZipEntry& entry) {
+void Reader::extractChapterFiles(ChapterInfo& info, const char* href, const ZipEntry& entry) {
   constexpr uint8_t kDeflate = 8;
   // What the chapter contains: found while it is unzipped, else in one pass.
   ChapterScan scan;
@@ -189,12 +189,12 @@ void Reader::extractChapterFiles(ChapterInfo& info, const ZipEntry& entry) {
   {
     ScanPool pool(layoutArena_, inflated);
     ChapterLayout::collectImages(
-        *src_, entry, info.href, layoutArena_,
+        *src_, entry, href, layoutArena_,
         [](uint32_t hash, void* user) { static_cast<std::vector<uint32_t>*>(user)->push_back(hash); }, &hashes);
   }
   layoutArena_.reset();
   for (uint32_t h : hashes) {
-    const ZipEntry* image = book_.zip().findByHash(h);
+    const ZipEntry* image = book_.findByHash(h);
     if (image != nullptr && image->method == kDeflate && !isExtracted(*image)) extractEntry(*image);
   }
 }
@@ -257,10 +257,8 @@ bool Reader::reserveWorkBlock() {
 }
 
 void Reader::addBookSheets(CssStylesheetBuilder& b, bool count) {
-  for (size_t m = 0; m < book_.manifestCount(); ++m) {
-    const ManifestItem* item = book_.manifestItem(m);
-    if (strcmp(item->mediaType, "text/css") != 0) continue;
-    const ZipEntry* entry = book_.zip().find(item->href);
+  for (size_t i = 0; i < book_.cssCount(); ++i) {
+    const ZipEntry* entry = book_.cssEntry(i);
     if (entry == nullptr) continue;
     b.addSheet(*src_, *entry, layoutArena_);
     layoutArena_.reset();
@@ -273,10 +271,8 @@ void Reader::addBookSheets(CssStylesheetBuilder& b, bool count) {
 size_t Reader::countSheet() {
   // Extract compressed CSS files first: parsing one through the inflater
   // needs the 43 KB inflate state on top of the parse scratch.
-  for (size_t m = 0; m < book_.manifestCount(); ++m) {
-    const ManifestItem* item = book_.manifestItem(m);
-    if (strcmp(item->mediaType, "text/css") != 0) continue;
-    const ZipEntry* entry = book_.zip().find(item->href);
+  for (size_t i = 0; i < book_.cssCount(); ++i) {
+    const ZipEntry* entry = book_.cssEntry(i);
     if (entry != nullptr && entry->method == 8 && !isExtracted(*entry)) extractEntry(*entry);
   }
   initLayoutArena();
@@ -324,7 +320,6 @@ bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& op
     return false;
   }
   indexArena_.init(indexBuf_.data(), indexBuf_.size());
-  bookSize_ = budget_.book;
   sheetNeed_ = 0;
   bookLoaded_ = false;
   if (!loadBook(error)) return false;
@@ -348,7 +343,7 @@ bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& op
   // alignment comes from the user stylesheet.
   params_.defaultAlign = TextAlign::Left;
   params_.fine = family_->fine();
-  language_ = book_.metadata().language[0] != '\0' ? book_.metadata().language : "en";
+  language_ = book_.language()[0] != '\0' ? book_.language() : "en";
   params_.language = language_.c_str();
   if (hyphenator_.ready()) params_.hyphenator = &hyphenator_;
 
@@ -362,7 +357,6 @@ bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& op
     return false;
   }
   chapters_.resize(book_.spineCount());
-  for (size_t s = 0; s < chapters_.size(); ++s) chapters_[s].href = book_.spineItem(s)->href;
   loadReadyFile();
   return true;
 }
@@ -425,11 +419,9 @@ void Reader::releaseBook() {
   if (!bookLoaded_) return;
   bookLoaded_ = false;
   sheetReleased_ = false;
-  for (ChapterInfo& c : chapters_) c.href = "";
-  book_ = Book{};
+  book_.close();
   sheet_ = CssStylesheet{};
   userSheet_ = CssStylesheet{};
-  bookBuf_.release();
   sheetBuf_.release();
   indexBuf_.release();
   std::vector<Extracted>().swap(extracted_);
@@ -437,7 +429,7 @@ void Reader::releaseBook() {
 
 // Only when the stylesheet has a block of its own.
 void Reader::releaseSheet() {
-  if (!bookLoaded_ || sheetInBook_ != 0 || sheetBuf_.size() == 0) return;
+  if (!bookLoaded_ || sheetBuf_.size() == 0) return;
   sheet_ = CssStylesheet{};
   userSheet_ = CssStylesheet{};
   sheetBuf_.release();
@@ -448,36 +440,11 @@ bool Reader::loadBook(std::string* error, bool withSheet) {
   if (bookLoaded_ && (!sheetReleased_ || !withSheet)) return true;
   releaseBook();
   initLayoutArena();
-  // The book block (container, OPF, TOC). With an unknown size and layout
-  // scratch: read the book into a block that is large enough (most books
-  // need 4-15 KB), then give the rest back. The next loads know the size.
-  const bool measure = bookSize_ == 0 && layoutScratch_ != nullptr;
-  size_t size = bookSize_ != 0 ? bookSize_ : 32 * 1024;
-  BookStatus status = BookStatus::OutOfMemory;
-  for (;; size *= 2) {
-    if (!fits(size) || !bookBuf_.allocate(size)) break;
-    bookArena_.init(bookBuf_.data(), bookBuf_.size());
-    status = book_.open(*src_, bookArena_, layoutArena_, freeink::book::Book::Parts::Reading);
-    layoutArena_.reset();
-    if (status != BookStatus::OutOfMemory || !measure || size >= 256 * 1024) break;
-    bookBuf_.release();
-  }
-  if (status == BookStatus::Ok && measure) {
-    const size_t used = bookArena_.mark();
-    // A path is built at the end of the block before it is looked up.
-    bookSize_ = std::max(used, bookArena_.highWater()) + 64;
-    const bool same = bookBuf_.shrink(bookSize_);
-    bookArena_.init(bookBuf_.data(), bookBuf_.size());  // the arena must end where the block ends now
-    if (same) {
-      bookArena_.alloc(used, 1);
-    } else {  // moved: read again at the new address
-      status = book_.open(*src_, bookArena_, layoutArena_, freeink::book::Book::Parts::Reading);
-      layoutArena_.reset();
-    }
-  }
+  const BookStatus status = book_.open(*src_, *store_, layoutArena_, allocCheck_);
+  layoutArena_.reset();
+  bookBytes_ = book_.bytes();
   if (status != BookStatus::Ok) {
-    bookBuf_.release();
-    book_ = Book{};
+    book_.close();
     *error = std::string("book open: ") + bookStatusName(status);
     return false;
   }
@@ -488,23 +455,12 @@ bool Reader::loadBook(std::string* error, bool withSheet) {
   // (capped by budget_.sheet).
   cssSheets_ = 0;
   if (sheetNeed_ == 0) sheetNeed_ = countSheet();
-  // The sheet goes into the free part of the book block when it fits (one
-  // block less to place in a fragmented heap); else into its own block.
-  void* inBook = bookArena_.alloc(sheetNeed_, alignof(max_align_t));
-  if (inBook != nullptr) {
-    sheetBuf_.release();
-    sheetInBook_ = sheetNeed_;
-    sheetArena_.init(inBook, sheetNeed_);
-  } else {
-    sheetInBook_ = 0;
-    if (!fits(sheetNeed_) || !sheetBuf_.allocate(sheetNeed_)) {
-      bookBuf_.release();
-      book_ = Book{};
-      *error = "not enough memory for the stylesheet block (" + std::to_string(sheetNeed_) + " B)";
-      return false;
-    }
-    sheetArena_.init(sheetBuf_.data(), sheetBuf_.size());
+  if (!fits(sheetNeed_) || !sheetBuf_.allocate(sheetNeed_)) {
+    book_.close();
+    *error = "not enough memory for the stylesheet block (" + std::to_string(sheetNeed_) + " B)";
+    return false;
   }
+  sheetArena_.init(sheetBuf_.data(), sheetBuf_.size());
   const SheetCount& c = sheetCount_;
   CssStylesheetBuilder builder;
   builder.begin(sheetArena_, CssOrigin::Book, static_cast<uint16_t>(c.rules > 0 ? c.rules : 1),
@@ -522,7 +478,6 @@ bool Reader::loadBook(std::string* error, bool withSheet) {
       params_.userStylesheet = &userSheet_;
     }
   }
-  for (size_t s = 0; s < chapters_.size() && s < book_.spineCount(); ++s) chapters_[s].href = book_.spineItem(s)->href;
   bookLoaded_ = true;
   return true;
 }
@@ -796,6 +751,8 @@ const ChapterInfo& Reader::layoutChapter(size_t index) { return buildChapter(ind
 // Everything of one chapter's layout that must outlive a pause.
 struct Reader::Build {
   size_t index = 0;
+  std::string href;       // the chapter's file, and its entry in the book
+  ZipEntry entry;
   std::string target;     // the page file's name
   bool second = false;
   bool hasImages = false;
@@ -880,14 +837,18 @@ bool Reader::startBuild(size_t index) {
     if (pollInterrupt()) return false;
   }
   stats_.loadMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tl).count();
-  const ZipEntry* entry = book_.zip().find(info.href);
-  if (entry == nullptr) {
+  const ZipEntry* found = book_.spineEntry(index);
+  if (found == nullptr) {
     info.partial = false;
     return fail(BookStatus::NotFound);
   }
+  // Copies: the index keeps an entry for a few lookups only.
+  std::string href = found->name;
+  ZipEntry entry = *found;
+  entry.name = href.c_str();
   const auto tx = std::chrono::steady_clock::now();
   guardReads_ = true;
-  extractChapterFiles(info, *entry);
+  extractChapterFiles(info, href.c_str(), entry);
   guardReads_ = false;
   if (interrupted_) return false;
   stats_.extractMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tx).count();
@@ -897,6 +858,9 @@ bool Reader::startBuild(size_t index) {
   if (build_ == nullptr) return fail(BookStatus::OutOfMemory);
   Build& b = *build_;
   b.index = index;
+  b.href = std::move(href);
+  b.entry = entry;
+  b.entry.name = b.href.c_str();
   b.hasImages = (params_.chapterFlags & ChapterScan::kImages) != 0;
   // Build into the name that does not hold the current pages, so they stay
   // readable until the new file is better.
@@ -938,7 +902,7 @@ bool Reader::startBuild(size_t index) {
   }
   b.beforeBuffers = renderArena_.mark();
   guardReads_ = true;  // the search for images reads the whole chapter
-  BookStatus status = b.session.begin(*src_, &book_.zip(), *src_, *entry, info.href, params_, layoutArena_, b.writer,
+  BookStatus status = b.session.begin(*src_, &book_, *src_, b.entry, b.href.c_str(), params_, layoutArena_, b.writer,
                                       nullptr, nullptr,
                                       layoutScratch_ != nullptr && !options_.leanMemory ? &renderArena_ : nullptr);
   if (status == BookStatus::OutOfMemory && options_.leanMemory && fits(kLayoutBufferReserve) &&
@@ -946,7 +910,7 @@ bool Reader::startBuild(size_t index) {
     b.session.abort();
     initLayoutArena();
     b.ownArena.init(b.ownBuffers.data(), b.ownBuffers.size());
-    status = b.session.begin(*src_, &book_.zip(), *src_, *entry, info.href, params_, layoutArena_, b.writer, nullptr,
+    status = b.session.begin(*src_, &book_, *src_, b.entry, b.href.c_str(), params_, layoutArena_, b.writer, nullptr,
                              nullptr, &b.ownArena);
   }
   guardReads_ = false;
@@ -1202,12 +1166,20 @@ int Reader::chapterIndexOf(const char* path) {
   std::string error;
   int found = -1;
   if (loadBook(&error)) {
-    for (size_t i = 0; i < chapters_.size() && found < 0; ++i) {
-      if (chapters_[i].href != nullptr && strcmp(chapters_[i].href, path) == 0) found = static_cast<int>(i);
-    }
+    found = book_.spineIndexOf(path);
   }
   if (!loaded && options_.leanMemory) releaseBook();
   return found;
+}
+
+std::string Reader::chapterHref(size_t index) {
+  const bool loaded = bookLoaded_;
+  std::string error, href;
+  if (index < chapters_.size() && loadBook(&error)) {
+    if (const ZipEntry* entry = book_.spineEntry(index)) href = entry->name;
+  }
+  if (!loaded && options_.leanMemory) releaseBook();
+  return href;
 }
 
 int32_t Reader::pageForAnchor(size_t chapterIndex, const char* id) {
@@ -1314,7 +1286,7 @@ bool Reader::ensureImageLevels(const PageImage& image) {
   }
   memset(w.err, 0, (image.width + 2u) * sizeof(int16_t));
   // (The book data was loaded before the arena was set up: see beginPage.)
-  const BookStatus st = ImageRenderer::render(*src_, book_.zip(), image, arena, LevelWriter::onRow, &w);
+  const BookStatus st = ImageRenderer::render(*src_, book_, image, arena, LevelWriter::onRow, &w);
 #if !defined(ARDUINO)
   if (getenv("XO_IMAGE_TRACE") != nullptr) {
     fprintf(stderr, "[image] %s %ux%u: %s, %u rows, scratch %zu B, refused %zu B\n", image.href, image.width, image.height,

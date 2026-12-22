@@ -1,18 +1,20 @@
 // XOReader simulator core: FreeInkBook and FreeInkFont, run on a computer
 // with Xteink X4 settings. Both front ends (xo-render and xo-sim) use it.
 //
-// Flow, as on a device: open the EPUB (container, OPF, TOC) and its CSS,
+// Flow, as on a device: open the EPUB (its index, see book_index.h) and its CSS,
 // lay out a chapter once into a page cache file, then read and render pages
 // from that cache.
 #pragma once
 
-#include <FreeInkBook.h>
 #include <render/TtfFont.h>  // profile glyph-cache sizes, then FreeInkFont
 #include <cache/PageCache.h>
 #include <css/Css.h>
 #include <layout/ChapterLayout.h>
 #include <render/PageRenderer.h>
 #include <text/Hyphenator.h>
+
+#include "book_index.h"
+#include "mem_block.h"
 
 #include <functional>
 #include <memory>
@@ -69,7 +71,7 @@ struct Options {
   // pass: no draw list (no AA gray passes from it). 0: a store per page and
   // a draw list (the spike, host tools).
   size_t keptGlyphStore = 0;
-  // Keep the book data (container, OPF, TOC), the stylesheet and the page
+  // Keep the book data (BookIndex), the stylesheet and the page
   // index block only while a chapter is laid out or an image is decoded;
   // showing cached pages needs none of them. Needs setLayoutScratch() around
   // layoutChapter() and beginPage(). For CrossPoint on the X4.
@@ -87,7 +89,6 @@ void setTextOptions(const Options& options, freeink::book::LayoutParams* params)
 
 // One chapter (spine item). Small: a long book has hundreds.
 struct ChapterInfo {
-  const char* href = "";  // in the book block; "" while the book data is released (Options::leanMemory)
   uint32_t pages = 0;
   BookStatus status = BookStatus::Ok;
   bool laidOut = false;
@@ -118,45 +119,7 @@ struct Image {
   std::vector<uint8_t> gray;  // 0 = black, 255 = white
 };
 
-// One heap block for an arena. A failed allocation is an empty block (a
-// std::vector would abort a firmware built without exceptions).
-class MemBlock {
- public:
-  MemBlock() = default;
-  ~MemBlock() { release(); }
-  MemBlock(const MemBlock&) = delete;
-  MemBlock& operator=(const MemBlock&) = delete;
-  bool allocate(size_t n) {
-    release();
-    p_ = static_cast<uint8_t*>(calloc(1, n));
-    size_ = p_ != nullptr ? n : 0;
-    return p_ != nullptr;
-  }
-  // Gives the end of the block back. False when the block had to move (what
-  // points into it is then wrong).
-  bool shrink(size_t n) {
-    auto* q = static_cast<uint8_t*>(realloc(p_, n));
-    if (q == nullptr) return true;  // still the old, larger block
-    const bool same = q == p_;
-    p_ = q;
-    size_ = n;
-    return same;
-  }
-  void release() {
-    free(p_);
-    p_ = nullptr;
-    size_ = 0;
-  }
-  uint8_t* data() const { return p_; }
-  size_t size() const { return size_; }
-
- private:
-  uint8_t* p_ = nullptr;
-  size_t size_ = 0;
-};
-
 struct ArenaBudget {
-  size_t book = 256 * 1024;     // container, OPF, TOC: retained while the book is open; 0 = sized to the book (needs setLayoutScratch)
   size_t layout = 192 * 1024;   // one chapter layout
   size_t render = 128 * 1024;   // one page read + images; shares the layout block (the larger size wins)
   size_t sheet = 128 * 1024;    // book stylesheet (XOReader rules and compound selectors)
@@ -309,10 +272,12 @@ class Reader {
   void savePageGlyphs();
   size_t layoutArenaHighWater() const { return layoutArena_.highWater(); }
   size_t sheetArenaHighWater() const { return sheetArena_.highWater(); }
-  size_t sheetBytes() const { return sheetInBook_ > 0 ? 0 : sheetBuf_.size(); }  // 0: inside the book block
+  size_t sheetBytes() const { return sheetBuf_.size(); }
   size_t indexArenaHighWater() const { return indexArena_.highWater(); }
 
-  const freeink::book::BookMetadata& metadata() const { return book_.metadata(); }
+  // The index of the book: its title is "" while the book data is released (Options::leanMemory).
+  const BookIndex& book() const { return book_; }
+  std::string chapterHref(size_t index);  // its file in the book, "" when it is missing
   size_t chapterCount() const { return chapters_.size(); }
   const ChapterInfo& chapter(size_t index) const { return chapters_[index]; }
   const LayoutStats& layoutStats() const { return stats_; }
@@ -387,7 +352,7 @@ class Reader {
   const std::string& userCss() const { return userCss_; }
   uint32_t cssSheets() const { return cssSheets_; }
   uint32_t cssSkipped() const { return cssSkipped_; }
-  size_t bookArenaHighWater() const { return bookArena_.highWater(); }
+  size_t bookBytes() const { return bookBytes_; }
   size_t renderArenaHighWater() const { return renderArena_.highWater(); }
   const ArenaBudget& budget() const { return budget_; }
   const Options& options() const { return options_; }
@@ -399,13 +364,13 @@ class Reader {
 
  private:
   bool loadFonts(std::string* error);
-  // The book data and the stylesheet: loadBook reads them (the first time it
-  // also measures them), releaseBook frees them (Options::leanMemory).
+  // The book data and the stylesheet: loadBook reads them, releaseBook frees
+  // them (Options::leanMemory).
   bool loadBook(std::string* error, bool withSheet = true);
   void releaseBook();
   void endLean();  // the book data and the font tables of a layout go
   bool bookLoaded_ = false;
-  size_t bookSize_ = 0;   // the measured size of the book block (0: not measured)
+  size_t bookBytes_ = 0;  // of the book data
   size_t sheetNeed_ = 0;  // the measured size of the stylesheet block
   std::string language_;  // a copy: LayoutParams::language must outlive the book data
   std::string cacheName(size_t index, bool second) const;
@@ -507,7 +472,7 @@ class Reader {
   void extractName(const freeink::book::ZipEntry& entry, char* out, size_t cap) const;
   bool isExtracted(const freeink::book::ZipEntry& entry);
   bool extractEntry(const freeink::book::ZipEntry& entry, freeink::book::ChapterScan* scan = nullptr);
-  void extractChapterFiles(ChapterInfo& info, const freeink::book::ZipEntry& entry);
+  void extractChapterFiles(ChapterInfo& info, const char* href, const freeink::book::ZipEntry& entry);
   struct PanelSource;
   void noteIndexName(const char* path, char* out, size_t cap) const;
   bool ensureNoteIndex(const freeink::book::ZipEntry& entry, const char* index);
@@ -530,9 +495,8 @@ class Reader {
   Options options_;
   ArenaBudget budget_;
   std::vector<uint8_t> layoutBuf_;
-  MemBlock bookBuf_, sheetBuf_, indexBuf_;
+  MemBlock sheetBuf_, indexBuf_;
   uint8_t indexSmall_[64];  // leanMemory: the lazy index reader keeps only a file name
-  size_t sheetInBook_ = 0;  // bytes of the book block that hold the stylesheet
   Page openPage_{};
   size_t openMark_ = 0;
   bool (*allocCheck_)(size_t) = nullptr;
@@ -573,7 +537,7 @@ class Reader {
   bool imageLevelsReady(const freeink::book::PageImage& image);
   bool ensureImageLevels(const freeink::book::PageImage& image);
   void drawImageLevels(const freeink::book::PageImage& image, const freeink::book::FrameTarget& target);
-  freeink::book::Arena bookArena_, layoutArena_, renderArena_, sheetArena_, indexArena_;
+  freeink::book::Arena layoutArena_, renderArena_, sheetArena_, indexArena_;
 
 #if !defined(ARDUINO)
   HostFileSource hostSource_;
@@ -581,7 +545,7 @@ class Reader {
 #endif
   freeink::book::BookSource* src_ = nullptr;
   freeink::book::CacheStorage* store_ = nullptr;
-  freeink::book::Book book_;
+  BookIndex book_;
   freeink::book::CssStylesheet sheet_;
   freeink::book::CssStylesheet userSheet_;
   std::string userCss_;
