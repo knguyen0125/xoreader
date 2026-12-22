@@ -1,3 +1,6 @@
+#if XO_ENGINE
+#include "reader/XoReaderBook.h"
+#endif
 #include "ActivityManager.h"
 
 #include <BlePageTurner.h>
@@ -233,6 +236,9 @@ void ActivityManager::loop() {
           stackActivities.pop_back();
         }
       } else if (pendingAction == PendingAction::Push) {
+#if XO_ENGINE
+        XoReaderBook::freeForOthers();
+#endif
         // Move current activity to stack
         stackActivities.push_back(std::move(currentActivity));
         // The parent's header back rect must not route taps on the pushed

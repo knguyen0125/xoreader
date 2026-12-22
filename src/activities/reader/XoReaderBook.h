@@ -41,6 +41,9 @@ class XoReaderBook {
   static XoReaderBook* get(const std::string& epubPath, const Layout& layout, GfxRenderer& renderer);
   // The open book, or nullptr.
   static XoReaderBook* current();
+  // Another screen opens over the reader and needs memory: a paused layout
+  // ends (about 55 KB). Its pages so far stay. Call with the RenderLock.
+  static void freeForOthers();
   // Frees the open book (leaving the reader).
   static void close();
   // Closes the book and deletes the engine's cache folder for `epubPath`

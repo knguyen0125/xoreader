@@ -37,7 +37,7 @@ struct IoStat {
   uint32_t us = 0;
 };
 struct IoStats {
-  IoStat font, book, cacheRead, cacheWrite;
+  IoStat font, book, cacheRead, cacheWrite, swapOut, swapIn;
 };
 IoStats gIo;
 
@@ -185,8 +185,26 @@ class SdCacheStorage : public CacheStorage {
     writeFile_.seekSet(end);
     return n;
   }
+  // A paused layout (xo::Reader): its page file is cut back to go on, and its
+  // memory waits in one file for all books. The file keeps its size, so later
+  // swaps write over it without new FAT entries.
+  bool rewindWrite(uint32_t size) override {
+    return writeFile_ && writeFile_.truncate(size) && writeFile_.seekSet(size);
+  }
+  bool swapOut(uint32_t offset, const void* data, uint32_t len) override {
+    IoTimer t(gIo.swapOut);
+    return openSwap() && swapFile_.seekSet(offset) && swapFile_.write(data, len) == len;
+  }
+  bool swapIn(uint32_t offset, void* dst, uint32_t len) override {
+    IoTimer t(gIo.swapIn);
+    return openSwap() && swapFile_.seekSet(offset) && swapFile_.read(dst, len) == static_cast<int>(len);
+  }
 
  private:
+  bool openSwap() {
+    if (!swapFile_) swapFile_ = Storage.open((std::string(kCacheRoot) + "/swap.bin").c_str(), O_RDWR | O_CREAT);
+    return static_cast<bool>(swapFile_);
+  }
   std::string path(const char* name) const { return dir_ + "/" + name; }
   // HalFile asserts on close() when it was never opened.
   void closeRead() {
@@ -199,6 +217,7 @@ class SdCacheStorage : public CacheStorage {
   const char* tmpName_ = "";
   HalFile readFile_;
   HalFile writeFile_;
+  HalFile swapFile_;
 };
 
 std::unique_ptr<XoReaderBook> gBook;
@@ -260,6 +279,13 @@ void XoReaderBook::close() { gBook.reset(); }
 
 XoReaderBook* XoReaderBook::current() { return gBook.get(); }
 
+void XoReaderBook::freeForOthers() {
+  if (gBook && gBook->reader_ && gBook->reader_->paused()) {
+    gBook->reader_->dropPaused();
+    logHeap("paused layout dropped");
+  }
+}
+
 void XoReaderBook::deleteCache(const std::string& epubPath) {
   if (gBook) gBook->cacheDeleted_ = true;
   gBook.reset();  // its files are open
@@ -271,7 +297,9 @@ void XoReaderBook::deleteCache(const std::string& epubPath) {
 
 XoReaderBook::~XoReaderBook() {
   // The next start draws its first page without reading the font files.
-  if (reader_ && !cacheDeleted_) reader_->savePageGlyphs();
+  if (!reader_) return;
+  reader_->dropPaused();
+  if (!cacheDeleted_) reader_->savePageGlyphs();
 }
 
 bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRenderer& renderer) {
@@ -417,6 +445,9 @@ constexpr size_t kLayoutMinFree = 48 * 1024;
 // A layout that takes longer than this ends as soon as the page to show
 // exists; the rest is laid out while the reader reads.
 constexpr uint32_t kEnoughMs = 800;
+// The same when a paused layout goes on because the reader is faster: about
+// 10 pages, so the next turns do not wait.
+constexpr uint32_t kMoreMs = 450;
 // About the time of a page and of the start of a layout, to know before a
 // layout that it takes too long.
 constexpr uint32_t kPageMs = 40;
@@ -434,14 +465,17 @@ bool XoReaderBook::openChapter(GfxRenderer& renderer, const size_t index, const 
   };
   if (have()) return true;
   const bool toPage = !want.all && want.id.empty();
-  if (limitMs > 0 && toPage && kStartMs + want.page * kPageMs > limitMs) return false;
-  if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < kLayoutMinFree) trimMemory();
+  const bool goesOn = reader_->paused() && reader_->chapter(index).partial;
+  const uint32_t made = goesOn ? reader_->chapter(index).pages : 0;
+  const uint32_t missing = want.page > made ? want.page - made : 0;
+  if (limitMs > 0 && toPage && (goesOn ? 0 : kStartMs) + missing * kPageMs > limitMs) return false;
+  if (!reader_->paused() && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < kLayoutMinFree) trimMemory();
   const uint32_t t0 = millis();
   const IoStats io0 = gIo;
   const xo::CpFamily::Stats fs0 = fonts_->stats();
   reader_->setInterrupt([&] {
     const uint32_t ms = millis() - t0;
-    return (limitMs > 0 && ms > limitMs) || (toPage && ms > kEnoughMs && reader_->buildingPages() > want.page + 1);
+    return (limitMs > 0 && ms > limitMs) || (toPage && ms > (goesOn ? kMoreMs : kEnoughMs) && reader_->buildingPages() > want.page + 1);
   });
   withFrameBufferScratch(renderer, *reader_, [&] {
     if (toPage || want.all) {
@@ -461,11 +495,12 @@ bool XoReaderBook::prepareChapter(GfxRenderer& renderer, const size_t index, con
   reader_->findChapter(index);
   if (reader_->prepared(index)) return true;
   if (!preparing_) {
-    if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < kLayoutMinFree) trimMemory();
+    if (!reader_->paused() && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < kLayoutMinFree) trimMemory();
     reader_->beginPrepare();
     preparing_ = true;
   }
   const uint32_t t0 = millis();
+  const IoStats io0 = gIo;
   uint32_t asked = 0;  // the time of the first "yes": how long the work takes to end
   bool done = true;
   withFrameBufferScratch(renderer, *reader_, [&] {
@@ -475,7 +510,15 @@ bool XoReaderBook::prepareChapter(GfxRenderer& renderer, const size_t index, con
     }) != xo::Reader::Prepared::Stopped;
   });
   logLayout("PREP", index, t0);
-  if (!done) LOG_INF("XO", "[PREP] stopped %u ms after the question", static_cast<unsigned>(millis() - asked));
+  if (gIo.swapIn.count + gIo.swapOut.count > io0.swapIn.count + io0.swapOut.count) {
+    LOG_INF("XO", "[PREP] pause: memory back in %u ms, saved in %u ms",
+            static_cast<unsigned>((gIo.swapIn.us - io0.swapIn.us) / 1000),
+            static_cast<unsigned>((gIo.swapOut.us - io0.swapOut.us) / 1000));
+  }
+  if (!done) {
+    LOG_INF("XO", "[PREP] %s %u ms after the question", reader_->paused() ? "paused" : "stopped",
+            static_cast<unsigned>(millis() - asked));
+  }
   return done;
 }
 
