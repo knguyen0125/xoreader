@@ -224,7 +224,7 @@ for size in 14 16 12; do
   build/xo/bin/xo-render --crosspoint --interrupt 3 --no-png --size $size --out "$OUT/settings/out" \
     --cache "$OUT/settings/cache" "$FEATURE" >"$OUT/settings-$size.txt" 2>&1 || fail=1
 done
-generations="$(find "$OUT/settings/cache" -name 's0*.fib*' | sed -E 's/.*-([0-9a-f]{8})\..*/\1/' | sort -u | wc -l | tr -d ' ')"
+generations="$(find "$OUT/settings/cache" -name '[0-9]*.p*' | sed -E 's|.*/([0-9a-f]{8})/[^/]*$|\1|' | sort -u | wc -l | tr -d ' ')"
 if [ "$generations" = 1 ]; then
   echo "   old settings: their pages are deleted"
 else
@@ -334,7 +334,7 @@ else:
     del data[len(data) // 2:]
 open(name, "wb").write(data)
 PY
-  find "$MANY/$1-cache" -name 's0*' -delete
+  find "$MANY/$1-cache" -name '[0-9]*.p*' -delete
   index "$1" 65535 many-files
 }
 index files-all 65535 3500-files &
@@ -344,16 +344,18 @@ damage zip-place zip.bin 1004 &
 damage zip-cut zip.bin "" &
 damage book-hash book.bin 100 &
 damage book-cut book.bin "" &
+damage css-rule css.bin 100 &
+damage css-cut css.bin "" &
 wait
 for name in files-all files-parts; do
   grep -q '^861 chapters (861 ok, 0 failed)' "$MANY/$name.txt" || { echo "   $name: $(cat "$MANY/$name.txt")"; fail=1; }
 done
 cmp "$(find "$MANY/files-all-cache" -name zip.bin)" "$(find "$MANY/files-parts-cache" -name zip.bin)" || fail=1
-for name in zip-hash zip-place zip-cut book-hash book-cut; do
+for name in zip-hash zip-place zip-cut book-hash book-cut css-rule css-cut; do
   grep -q '^131 chapters (131 ok, 0 failed)' "$MANY/$name.txt" || { echo "   $name: $(cat "$MANY/$name.txt")"; fail=1; }
 done
-echo "   index: 3,500 files, 5 kinds of damage"
-grep -q '(0 ok, 131 failed)' "$MANY/no-table.txt" && [ -z "$(find "$MANY/no-table-cache" -name 's0*')" ] ||
+echo "   index and stylesheet: 3,500 files, 7 kinds of damage"
+grep -q '(0 ok, 131 failed)' "$MANY/no-table.txt" && [ -z "$(find "$MANY/no-table-cache" -name '[0-9]*.p*')" ] ||
   { echo "   pages without kerning were saved"; fail=1; }
 
 if [ "$fail" = 0 ]; then

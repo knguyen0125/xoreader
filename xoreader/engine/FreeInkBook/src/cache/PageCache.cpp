@@ -75,6 +75,8 @@ constexpr uint32_t kLayoutRevision = 1032;  // 1001: XOReader CSS cascade, inset
                                           //  6: focus reading + non-ASCII hyphenation,
                                           //  5: Korean/CJ punct, 4: Arabic, 3: bidi, 2: ligatures)
 
+uint32_t layoutRevision() { return kLayoutRevision; }
+
 uint32_t layoutGenerationHash(const LayoutParams& params, uint32_t fontFingerprint) {
   uint32_t hash = 2166136261u;
   hash = hashMix(hash, kFormatVersion);

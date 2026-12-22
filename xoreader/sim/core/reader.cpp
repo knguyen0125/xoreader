@@ -321,6 +321,7 @@ bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& op
   }
   indexArena_.init(indexBuf_.data(), indexBuf_.size());
   sheetNeed_ = 0;
+  sheetCount_ = SheetCount{};
   bookLoaded_ = false;
   if (!loadBook(error)) return false;
   initRenderArena(false);
@@ -436,6 +437,91 @@ void Reader::releaseSheet() {
   sheetReleased_ = true;
 }
 
+namespace {
+constexpr const char* kSheetFile = "css.bin";
+}
+
+struct Reader::SheetFile {
+  char magic[4];
+  uint32_t revision;  // of the layout and the CSS parser
+  uint32_t book;      // BookIndex::fingerprint
+  uint32_t cap;       // budget_.sheet: a smaller one drops rules
+  uint32_t sizes;     // of the records
+  uint32_t contentHash;
+  uint32_t rules, compounds, declBytes, userBytes, sheets;
+  uint32_t sum;       // of the data after this header
+};
+
+Reader::SheetFile Reader::sheetFile() const {
+  SheetFile h{};
+  memcpy(h.magic, "XOCS", 4);
+  h.revision = freeink::book::layoutRevision();
+  h.book = book_.fingerprint();
+  h.cap = static_cast<uint32_t>(budget_.sheet);
+  h.sizes = static_cast<uint32_t>(sizeof(CssRule) << 16 | sizeof(CssCompound));
+  return h;
+}
+
+bool Reader::loadSheet() {
+  const SheetFile want = sheetFile();
+  SheetFile h;
+  if (store_->readAt(kSheetFile, 0, &h, sizeof(h)) != static_cast<int32_t>(sizeof(h)) ||
+      memcmp(&h, &want, offsetof(SheetFile, contentHash)) != 0 || h.rules > 0xFFFF || h.compounds > 0xFFFF ||
+      h.declBytes > 0xFFFF || h.userBytes > 0xFFFF) {
+    return false;
+  }
+  const uint32_t ruleBytes = h.rules * sizeof(CssRule), compoundBytes = h.compounds * sizeof(CssCompound);
+  if (store_->fileSize(kSheetFile) != static_cast<int64_t>(sizeof(h) + ruleBytes + compoundBytes + h.declBytes)) return false;
+  const size_t need = ruleBytes + compoundBytes + h.declBytes + 96 + h.userBytes;
+  if (!fits(need) || !sheetBuf_.allocate(need)) return false;
+  sheetArena_.init(sheetBuf_.data(), sheetBuf_.size());
+  auto* rules = sheetArena_.allocArray<CssRule>(h.rules + 1);
+  auto* compounds = sheetArena_.allocArray<CssCompound>(h.compounds);
+  auto* decls = static_cast<uint8_t*>(sheetArena_.alloc(h.declBytes + 1, 1));
+  uint32_t at = sizeof(h), sum = 2166136261u;
+  const auto get = [&](void* p, uint32_t n) {
+    if (p == nullptr || (n > 0 && store_->readAt(kSheetFile, at, p, n) != static_cast<int32_t>(n))) return false;
+    at += n;
+    sum = fnv1a(p, n, sum);
+    return true;
+  };
+  if (!get(rules, ruleBytes) || (h.compounds > 0 && !get(compounds, compoundBytes)) || !get(decls, h.declBytes) || sum != h.sum) {
+    sheetBuf_.release();
+    return false;
+  }
+  sheet_ = CssStylesheet{};
+  sheet_.rules = rules;
+  sheet_.ruleCount = static_cast<uint16_t>(h.rules);
+  sheet_.compounds = compounds;
+  sheet_.compoundCount = static_cast<uint16_t>(h.compounds);
+  sheet_.decls = decls;
+  sheet_.declBytes = h.declBytes;
+  sheet_.origin = CssOrigin::Book;
+  sheet_.contentHash = h.contentHash;
+  cssSheets_ = h.sheets;
+  cssSkipped_ = 0;
+  return true;
+}
+
+void Reader::saveSheet() {
+  if (cssSkipped_ > 0 || interrupted_) return;  // a file could not be read: try again the next time
+  SheetFile h = sheetFile();
+  h.contentHash = sheet_.contentHash;
+  h.rules = sheet_.ruleCount;
+  h.compounds = sheet_.compoundCount;
+  h.declBytes = sheet_.declBytes;
+  h.userBytes = static_cast<uint32_t>(sheetCount_.userBytes);
+  h.sheets = cssSheets_;
+  const uint32_t ruleBytes = h.rules * sizeof(CssRule), compoundBytes = h.compounds * sizeof(CssCompound);
+  h.sum = fnv1a(sheet_.decls, h.declBytes, fnv1a(sheet_.compounds, compoundBytes, fnv1a(sheet_.rules, ruleBytes)));
+  if (!store_->beginWrite(kSheetFile)) return;
+  bool ok = store_->write(&h, sizeof(h));
+  ok = ok && (ruleBytes == 0 || store_->write(sheet_.rules, ruleBytes));
+  ok = ok && (compoundBytes == 0 || store_->write(sheet_.compounds, compoundBytes));
+  ok = ok && (h.declBytes == 0 || store_->write(sheet_.decls, h.declBytes));
+  if (!store_->endWrite() || !ok) store_->remove(kSheetFile);
+}
+
 bool Reader::loadBook(std::string* error, bool withSheet) {
   if (bookLoaded_ && (!sheetReleased_ || !withSheet)) return true;
   releaseBook();
@@ -453,21 +539,24 @@ bool Reader::loadBook(std::string* error, bool withSheet) {
   // first counts the rules and compound selectors (countSheet, only once
   // per book), the second stores them in a block of exactly that size
   // (capped by budget_.sheet).
-  cssSheets_ = 0;
-  if (sheetNeed_ == 0) sheetNeed_ = countSheet();
-  if (!fits(sheetNeed_) || !sheetBuf_.allocate(sheetNeed_)) {
-    book_.close();
-    *error = "not enough memory for the stylesheet block (" + std::to_string(sheetNeed_) + " B)";
-    return false;
+  if (!loadSheet()) {
+    cssSheets_ = 0;
+    if (sheetCount_.bookBytes == 0) sheetNeed_ = countSheet();  // also when an earlier load came from css.bin
+    if (!fits(sheetNeed_) || !sheetBuf_.allocate(sheetNeed_)) {
+      book_.close();
+      *error = "not enough memory for the stylesheet block (" + std::to_string(sheetNeed_) + " B)";
+      return false;
+    }
+    sheetArena_.init(sheetBuf_.data(), sheetBuf_.size());
+    const SheetCount& c = sheetCount_;
+    CssStylesheetBuilder builder;
+    builder.begin(sheetArena_, CssOrigin::Book, static_cast<uint16_t>(c.rules > 0 ? c.rules : 1),
+                  static_cast<uint16_t>(c.compounds > 0 ? c.compounds : 1), c.declBytes > 0 ? c.declBytes : 1);
+    addBookSheets(builder, false);
+    sheet_ = builder.finish();
+    cssSkipped_ = builder.skippedSheets();
+    saveSheet();
   }
-  sheetArena_.init(sheetBuf_.data(), sheetBuf_.size());
-  const SheetCount& c = sheetCount_;
-  CssStylesheetBuilder builder;
-  builder.begin(sheetArena_, CssOrigin::Book, static_cast<uint16_t>(c.rules > 0 ? c.rules : 1),
-                static_cast<uint16_t>(c.compounds > 0 ? c.compounds : 1), c.declBytes > 0 ? c.declBytes : 1);
-  addBookSheets(builder, false);
-  sheet_ = builder.finish();
-  cssSkipped_ = builder.skippedSheets();
   userCss_ = userStylesheetText(options_);
   if (!userCss_.empty()) {
     CssStylesheetBuilder userBuilder;

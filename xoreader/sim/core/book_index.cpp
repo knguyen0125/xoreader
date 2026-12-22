@@ -113,6 +113,7 @@ BookStatus BookIndex::open(BookSource& source, CacheStorage& store, Arena& scrat
   store_ = &store;
   uint32_t fingerprint = 0;
   if (!fingerprintOf(source, &fingerprint)) return BookStatus::IoError;
+  fingerprint_ = fingerprint;
   BookStatus status = load(fingerprint, fits);
   if (status != BookStatus::Stale) return status;
   const size_t mark = scratch.mark();

@@ -37,6 +37,8 @@ namespace book {
 // Hash of everything that must invalidate cached layout when it changes.
 // `fontFingerprint` identifies the font set (bump it when registered fonts
 // change); the engine's layout version is mixed in automatically.
+// XOReader: changes with each change of the layout or of the CSS parser.
+uint32_t layoutRevision();
 uint32_t layoutGenerationHash(const LayoutParams& params, uint32_t fontFingerprint);
 
 // Builds "s<spineIndex>-<hash8>.fibp" into `out`. Returns false if it does
