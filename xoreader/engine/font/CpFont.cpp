@@ -81,14 +81,23 @@ struct CpFamily::LayoutTables {
     if (cp - kPunct0 < kPunctN) return static_cast<int32_t>(kDense + kVietN + cp - kPunct0);
     return -1;
   }
-  uint8_t left[kCount];
-  uint8_t right[kCount];
   // Advances (1/16 px) of the dense codepoints, filled on first use, so
   // layout needs no glyph record for Latin and Vietnamese text.
   // kNoAdvance: not looked up yet; kMissing: no glyph.
   static constexpr int16_t kNoAdvance = INT16_MIN;
   static constexpr int16_t kMissing = INT16_MIN + 1;
   int16_t advances[kCount];
+  ClassTables* classes;  // shared with the other sizes of the style
+};
+
+// The kerning classes. All sizes of a style have the same ones, so a layout
+// with many sizes holds them once (1.5 KB for each style).
+struct CpFamily::ClassTables {
+  uint32_t hash;  // of the tables in the file
+  uint16_t refs;
+  bool written;   // saveLayoutCaches
+  uint8_t left[LayoutTables::kCount];
+  uint8_t right[LayoutTables::kCount];
   // The first codepoint of each kClassStep entries of the class tables in
   // the file: a class that is not dense takes one read.
   static constexpr uint32_t kClassStep = 168;  // 504 bytes
@@ -109,7 +118,9 @@ struct CpFamily::Style {
   uint32_t lastUse = 0;
   uint32_t tablesHash = 0;  // of the character and ligature tables, once read
   SharedTables* tables = nullptr;          // shared with the sizes that have the same tables
-  std::unique_ptr<LayoutTables> layout;    // kerning classes and advances
+  std::unique_ptr<LayoutTables> layout;    // advances, and the kerning classes
+  uint32_t classHash = 0;                  // of the kerning classes, once read
+  bool classHashed = false;
   uint16_t intervalCount = 0;
   uint16_t kernLeftCount = 0;
   uint16_t kernRightCount = 0;
@@ -241,7 +252,7 @@ void CpFamily::releaseStyles() {
   for (auto& f : files_) {
     for (auto& s : f->styles) {
       releaseTables(s);
-      s.layout.reset();
+      dropLayout(s);
     }
   }
 }
@@ -255,7 +266,7 @@ void CpFamily::beginLayout() {
 void CpFamily::endLayout() {
   drawOnly_ = true;
   for (auto& f : files_) {
-    for (auto& s : f->styles) s.layout.reset();
+    for (auto& s : f->styles) dropLayout(s);
   }
   std::vector<GlyphSlot>().swap(glyphCache_);
   std::vector<KernSlot>().swap(kernCache_);
@@ -275,7 +286,7 @@ uint32_t tablesThatFit() {
   return UINT32_MAX;
 }
 
-constexpr uint32_t kCachesVersion = 2;
+constexpr uint32_t kCachesVersion = 3;
 
 struct CachesHeader {
   char magic[4];
@@ -287,6 +298,8 @@ struct CachesHeader {
 
 struct TablesHeader {
   uint32_t file, style;
+  uint32_t classHash;
+  uint32_t hasClasses;  // the classes follow; else an earlier style of the file has them
 };
 }  // namespace
 
@@ -296,7 +309,7 @@ bool CpFamily::saveLayoutCaches(const WriteFn& write) {
   h.sizes[0] = static_cast<uint32_t>(glyphCache_.size() * sizeof(GlyphSlot));
   h.sizes[1] = static_cast<uint32_t>(kernCache_.size() * sizeof(KernSlot));
   h.sizes[2] = static_cast<uint32_t>(classCache_.size() * sizeof(ClassSlot));
-  h.sizes[3] = sizeof(LayoutTables);
+  h.sizes[3] = sizeof(LayoutTables::advances) + sizeof(ClassTables);
   for (const auto& f : files_) {
     for (const Style& s : f->styles) h.count += s.layout ? 1 : 0;
   }
@@ -305,10 +318,14 @@ bool CpFamily::saveLayoutCaches(const WriteFn& write) {
   for (const auto& f : files_) {
     for (uint32_t k = 0; k < 4; ++k) {
       if (!ok || !f->styles[k].layout) continue;
-      const TablesHeader t{f->id, k};
-      ok = write(&t, sizeof(t)) && write(f->styles[k].layout.get(), sizeof(LayoutTables));
+      const LayoutTables& l = *f->styles[k].layout;
+      const TablesHeader t{f->id, k, l.classes->hash, l.classes->written ? 0u : 1u};
+      ok = write(&t, sizeof(t)) && write(l.advances, sizeof(l.advances));
+      if (ok && t.hasClasses) ok = write(l.classes, sizeof(ClassTables));
+      l.classes->written = true;
     }
   }
+  for (ClassTables* c : classTables_) c->written = false;
   if (ok) layoutReadsKept_ = layoutReads();
   return ok;
 }
@@ -319,7 +336,7 @@ bool CpFamily::loadLayoutCaches(const ReadFn& read) {
   if (!read(0, &h, sizeof(h)) || memcmp(h.magic, "XOFC", 4) != 0 || h.version != kCachesVersion ||
       h.fonts != fingerprint_ || h.sizes[0] != kGlyphCacheSlots * sizeof(GlyphSlot) ||
       h.sizes[1] != kKernCacheSlots * sizeof(KernSlot) || h.sizes[2] != kClassCacheSlots * sizeof(ClassSlot) ||
-      h.sizes[3] != sizeof(LayoutTables) || h.count > kMaxLoadedStyles) {
+      h.sizes[3] != sizeof(LayoutTables::advances) + sizeof(ClassTables) || h.count > kMaxLoadedStyles) {
     return false;
   }
   glyphCache_.resize(kGlyphCacheSlots);
@@ -333,20 +350,42 @@ bool CpFamily::loadLayoutCaches(const ReadFn& read) {
     TablesHeader t;
     ok = read(at, &t, sizeof(t)) && t.file < files_.size() && t.style < 4;
     if (!ok) break;
+    if (k >= tablesThatFit() || !roomForTables(k)) break;  // short of memory: this style loads when it is needed
     std::unique_ptr<LayoutTables> tables(new (std::nothrow) LayoutTables);
-    if (!tables || k >= tablesThatFit()) break;  // short of memory: this style loads when it is needed
-    ok = read(at + sizeof(t), tables.get(), sizeof(LayoutTables));
-    if (ok) files_[t.file]->styles[t.style].layout = std::move(tables);
-    at += sizeof(t) + sizeof(LayoutTables);
+    if (!tables) break;
+    ok = read(at + sizeof(t), tables->advances, sizeof(tables->advances));
+    at += sizeof(t) + sizeof(tables->advances);
+    ClassTables* classes = nullptr;
+    if (t.hasClasses != 0) {
+      classes = new (std::nothrow) ClassTables;
+      if (classes == nullptr) break;
+      ok = ok && read(at, classes, sizeof(ClassTables)) && classes->hash == t.classHash;
+      at += sizeof(ClassTables);
+      classes->refs = 0;
+      classes->written = false;
+      classTables_.push_back(classes);
+    } else {
+      for (ClassTables* c : classTables_) classes = c->hash == t.classHash ? c : classes;
+      ok = ok && classes != nullptr;
+    }
+    if (!ok) break;
+    ++classes->refs;
+    tables->classes = classes;
+    Style& s = files_[t.file]->styles[t.style];
+    dropLayout(s);
+    s.layout = std::move(tables);
+    s.classHash = t.classHash;
+    s.classHashed = true;
   }
   if (!ok) {  // a damaged file: start with empty caches
     std::vector<GlyphSlot>().swap(glyphCache_);
     std::vector<KernSlot>().swap(kernCache_);
     std::vector<ClassSlot>().swap(classCache_);
     for (auto& f : files_) {
-      for (auto& s : f->styles) s.layout.reset();
+      for (auto& s : f->styles) dropLayout(s);
     }
   }
+  freeUnusedClasses();
   return ok;
 }
 
@@ -473,57 +512,70 @@ CpFamily::Style* CpFamily::styleTables(const SizeFile& f, uint8_t style) {
   return &s;
 }
 
-// The style with its kerning classes and advances (layout only). At most
-// kMaxLoadedStyles have them at a time; the least recently used one goes.
-CpFamily::Style* CpFamily::layoutTables(const SizeFile& f, uint8_t style) {
-  Style* s = styleTables(f, style);
-  if (s == nullptr || s->failed) return nullptr;
-  s->lastUse = ++useClock_;
-  if (s->layout) return s;
-  uint32_t loaded = 0;
-  Style* oldest = nullptr;
-  for (auto& file : files_) {
-    for (auto& other : file->styles) {
-      if (!other.layout) continue;
-      ++loaded;
-      if (oldest == nullptr || other.lastUse < oldest->lastUse) oldest = &other;
-    }
+void CpFamily::dropLayout(Style& s) {
+  if (!s.layout) return;
+  --s.layout->classes->refs;
+  s.layout.reset();
+  freeUnusedClasses();
+}
+
+void CpFamily::freeUnusedClasses() {
+  for (size_t k = classTables_.size(); k-- > 0;) {
+    if (classTables_[k]->refs > 0) continue;
+    delete classTables_[k];
+    classTables_.erase(classTables_.begin() + static_cast<std::ptrdiff_t>(k));
   }
-  if (loaded >= kMaxLoadedStyles && oldest != nullptr) {
-    s->layout = std::move(oldest->layout);  // use its memory
-  } else {
-    if (loaded < tablesThatFit()) s->layout.reset(new (std::nothrow) LayoutTables);
-    if (!s->layout && oldest != nullptr) s->layout = std::move(oldest->layout);  // short of memory: slower, but correct
-    if (!s->layout) {
-      tablesMissing_ = true;
-      return nullptr;
+}
+
+// The first tables always; more of them only while enough memory is left.
+bool CpFamily::roomForTables(uint32_t loaded) const {
+  return loaded < kAlwaysLoadedStyles || (loaded < kMaxLoadedStyles && (memoryLeft_ == nullptr || memoryLeft_() > kMemoryForTables));
+}
+
+// The kerning classes of a style: those of another size when they are equal
+// (the hash tells; it is read once per style), else from the file.
+CpFamily::ClassTables* CpFamily::classesOf(const SizeFile& f, Style& s) {
+  const auto equal = [&]() -> ClassTables* {
+    for (ClassTables* c : classTables_) {
+      if (c->hash == s.classHash) return c;
     }
+    return nullptr;
+  };
+  if (s.classHashed) {
+    if (ClassTables* c = equal()) return c;
   }
-  ++stats_.layoutLoads;
-  LayoutTables& l = *s->layout;
-  memset(l.left, 0, sizeof(l.left));
-  memset(l.right, 0, sizeof(l.right));
-  for (int16_t& a : l.advances) a = LayoutTables::kNoAdvance;
+  auto* c = new (std::nothrow) ClassTables;
+  if (c == nullptr) return nullptr;
+  memset(c, 0, sizeof(*c));
+  uint32_t hash = 2166136261u;
+  const auto add = [&hash](const uint8_t* bytes, uint32_t n) {
+    for (uint32_t k = 0; k < n; ++k) hash = (hash ^ bytes[k]) * 16777619u;
+  };
+  bool ok = true;
   // Read each class table in chunks, keep the dense codepoints.
   uint8_t chunk[504];  // 168 entries
   for (int side = 0; side < 2; ++side) {
-    const uint32_t at = side == 0 ? s->kernLeftAt() : s->kernRightAt();
-    const uint32_t count = side == 0 ? s->kernLeftCount : s->kernRightCount;
-    uint8_t* dense = side == 0 ? l.left : l.right;
-    static_assert(sizeof(chunk) == LayoutTables::kClassStep * 3, "one step per read");
-    for (uint16_t& first : l.firstOf[side]) first = 0xFFFF;
-    l.gapFrom[side] = l.gapTo[side] = 0;
+    const uint32_t at = side == 0 ? s.kernLeftAt() : s.kernRightAt();
+    const uint32_t count = side == 0 ? s.kernLeftCount : s.kernRightCount;
+    add(reinterpret_cast<const uint8_t*>(&count), sizeof(count));
+    uint8_t* dense = side == 0 ? c->left : c->right;
+    static_assert(sizeof(chunk) == ClassTables::kClassStep * 3, "one step per read");
+    for (uint16_t& first : c->firstOf[side]) first = 0xFFFF;
     uint16_t before = 0;
     for (uint32_t i = 0; i < count; i += sizeof(chunk) / 3) {
       const uint32_t n = count - i < sizeof(chunk) / 3 ? count - i : static_cast<uint32_t>(sizeof(chunk) / 3);
-      if (!read(f, at + i * 3, chunk, n * 3)) break;  // no kerning for the rest
-      const uint32_t step = i / LayoutTables::kClassStep;
-      if (step < LayoutTables::kClassSteps) l.firstOf[side][step] = rd16(chunk);
+      if (!read(f, at + i * 3, chunk, n * 3)) {
+        ok = false;  // no kerning for the rest
+        break;
+      }
+      add(chunk, n * 3);
+      const uint32_t step = i / ClassTables::kClassStep;
+      if (step < ClassTables::kClassSteps) c->firstOf[side][step] = rd16(chunk);
       for (uint32_t k = 0; k < n; ++k) {
         const uint16_t cp = rd16(chunk + k * 3);  // the table is sorted
-        if (cp - before > l.gapTo[side] - l.gapFrom[side]) {
-          l.gapFrom[side] = before;
-          l.gapTo[side] = cp;
+        if (cp - before > c->gapTo[side] - c->gapFrom[side]) {
+          c->gapFrom[side] = before;
+          c->gapTo[side] = cp;
         }
         before = cp;
         if (cp >= LayoutTables::kLast) continue;
@@ -532,6 +584,61 @@ CpFamily::Style* CpFamily::layoutTables(const SizeFile& f, uint8_t style) {
       }
     }
   }
+  s.classHash = hash;
+  s.classHashed = ok;
+  if (ClassTables* other = ok ? equal() : nullptr) {
+    delete c;
+    return other;
+  }
+  c->hash = hash;
+  classTables_.push_back(c);
+  return c;
+}
+
+// The style with its kerning classes and advances (layout only). At most
+// kMaxLoadedStyles have them at a time; the least recently used one goes.
+CpFamily::Style* CpFamily::layoutTables(const SizeFile& f, uint8_t style) {
+  Style* s = styleTables(f, style);
+  if (s == nullptr || s->failed) return nullptr;
+  s->lastUse = ++useClock_;
+  if (s->layout) return s;
+  uint32_t loaded = 0;
+  const auto oldest = [&]() -> Style* {
+    Style* found = nullptr;
+    loaded = 0;
+    for (auto& file : files_) {
+      for (auto& other : file->styles) {
+        if (!other.layout) continue;
+        ++loaded;
+        if (found == nullptr || other.lastUse < found->lastUse) found = &other;
+      }
+    }
+    return found;
+  };
+  Style* last = oldest();
+  if (!roomForTables(loaded) && last != nullptr) dropLayout(*last);
+  // Short of memory: another style goes, which is slower, but correct.
+  ClassTables* classes = nullptr;
+  for (;;) {
+    last = oldest();
+    if (loaded < tablesThatFit()) {
+      s->layout.reset(new (std::nothrow) LayoutTables);
+      if (s->layout) {
+        classes = classesOf(f, *s);
+        if (classes != nullptr) break;
+        s->layout.reset();
+      }
+    }
+    if (last == nullptr) {
+      tablesMissing_ = true;
+      return nullptr;
+    }
+    dropLayout(*last);
+  }
+  ++classes->refs;
+  s->layout->classes = classes;
+  for (int16_t& a : s->layout->advances) a = LayoutTables::kNoAdvance;
+  ++stats_.layoutLoads;
   return s;
 }
 
@@ -667,9 +774,9 @@ int8_t CpFamily::kern(const SizeFile& f, uint8_t style, uint32_t left, uint32_t 
 // binary search in the file for the others (3-byte entries, sorted).
 uint8_t CpFamily::kernClass(const SizeFile& f, const Style& s, bool left, uint32_t cp) {
   const int32_t dense = LayoutTables::denseIndex(cp);
-  if (dense >= 0) return (left ? s.layout->left : s.layout->right)[dense];
+  if (dense >= 0) return (left ? s.layout->classes->left : s.layout->classes->right)[dense];
   if (cp > 0xFFFF) return 0;
-  if (cp > s.layout->gapFrom[left ? 0 : 1] && cp < s.layout->gapTo[left ? 0 : 1]) return 0;
+  if (cp > s.layout->classes->gapFrom[left ? 0 : 1] && cp < s.layout->classes->gapTo[left ? 0 : 1]) return 0;
   if (classCache_.empty()) classCache_.assign(kClassCacheSlots, ClassSlot{0, 0, 0, 0, 0, 0});
   const uint32_t file = f.id, style = static_cast<uint32_t>(&s - f.styles), side = left ? 1 : 0;
   const uint32_t key = file << 26 | style << 24 | side << 23 | cp;
@@ -689,14 +796,14 @@ uint8_t CpFamily::kernClass(const SizeFile& f, const Style& s, bool left, uint32
   const uint32_t at = left ? s.kernLeftAt() : s.kernRightAt();
   uint32_t lo = 0, hi = left ? s.kernLeftCount : s.kernRightCount;
   uint8_t e[504];  // 168 entries: the last part of the search in one read
-  if (hi <= LayoutTables::kClassStep * LayoutTables::kClassSteps) {
-    const uint16_t* firstOf = s.layout->firstOf[left ? 0 : 1];
-    const uint32_t steps = (hi + LayoutTables::kClassStep - 1) / LayoutTables::kClassStep;
+  if (hi <= ClassTables::kClassStep * ClassTables::kClassSteps) {
+    const uint16_t* firstOf = s.layout->classes->firstOf[left ? 0 : 1];
+    const uint32_t steps = (hi + ClassTables::kClassStep - 1) / ClassTables::kClassStep;
     uint32_t step = 0;
     while (step + 1 < steps && firstOf[step + 1] <= cp) ++step;
     if (steps == 0 || cp < firstOf[step]) return 0;
-    lo = step * LayoutTables::kClassStep;
-    hi = std::min(hi, lo + LayoutTables::kClassStep);
+    lo = step * ClassTables::kClassStep;
+    hi = std::min(hi, lo + ClassTables::kClassStep);
   }
   while (hi - lo > sizeof(e) / 3) {
     const uint32_t mid = (lo + hi) / 2;
@@ -1155,7 +1262,9 @@ class CpFamily::Fine : public freeink::book::FineMetrics {
 };
 
 CpFamily::CpFamily() = default;  // each cache is made on its first use
-CpFamily::~CpFamily() = default;
+CpFamily::~CpFamily() {
+  for (ClassTables* c : classTables_) delete c;
+}
 
 bool CpFamily::addFile(const std::string& name, std::unique_ptr<FontFileSource> file) {
   if (file == nullptr || files_.size() >= 32) return false;
@@ -1309,6 +1418,7 @@ size_t CpFamily::memoryBytes() const {
     n += sizeof(SizeFile);
     for (const auto& s : f->styles) n += s.layout ? sizeof(LayoutTables) : 0;
   }
+  n += classTables_.size() * sizeof(ClassTables);
   for (const auto& t : shared_) n += sizeof(SharedTables) + t->intervals.capacity() + t->ligatures.capacity();
   return n;
 }

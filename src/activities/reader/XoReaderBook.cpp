@@ -638,6 +638,7 @@ bool XoReaderBook::prepareChapter(GfxRenderer& renderer, const size_t index, con
   const LowestFree lowest;
   const uint32_t t0 = millis();
   const IoStats io0 = gIo;
+  const xo::CpFamily::Stats fs0 = fonts_->stats();
   uint32_t asked = 0;  // the time of the first "yes": how long the work takes to end
   bool done = true;
   withFrameBufferScratch(renderer, *reader_, [&] {

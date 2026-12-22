@@ -380,6 +380,7 @@ constexpr uint32_t kSaveAfterGlyphs = 24;
 }  // namespace
 
 void Reader::loadLayoutFonts() {
+  family_->setMemoryLeft(memoryLeft_);
   family_->beginLayout();
   if (store_->exists(kLayoutFontsFile)) {
     family_->loadLayoutCaches([this](uint32_t at, void* dst, uint32_t len) {

@@ -144,6 +144,7 @@ class CpFamily {
   bool packedMode_ = false;
 
   struct LayoutTables;
+  struct ClassTables;
   struct Style;
   struct SizeFile;
   const SizeFile* pick(uint16_t sizePx) const;
@@ -162,6 +163,8 @@ class CpFamily {
   uint8_t kernClass(const SizeFile& f, const Style& s, bool left, uint32_t cp);
   Style* styleTables(const SizeFile& f, uint8_t style);
   Style* layoutTables(const SizeFile& f, uint8_t style);
+  // The free memory (Reader::setMemoryLeft): more tables only when there is enough.
+  void setMemoryLeft(size_t (*left)()) { memoryLeft_ = left; }
 
  private:
   class Face;
@@ -324,10 +327,18 @@ class CpFamily {
 #ifdef XO_MAX_STYLES
   static constexpr uint32_t kMaxLoadedStyles = XO_MAX_STYLES;
 #elif defined(XO_SMALL_FONT_CACHE)
-  static constexpr uint32_t kMaxLoadedStyles = 4;
+  static constexpr uint32_t kMaxLoadedStyles = 12;
 #else
-  static constexpr uint32_t kMaxLoadedStyles = 6;
+  static constexpr uint32_t kMaxLoadedStyles = 16;
 #endif
+  static constexpr uint32_t kAlwaysLoadedStyles = 4;
+  static constexpr size_t kMemoryForTables = 32 * 1024;
+  size_t (*memoryLeft_)() = nullptr;
+  std::vector<ClassTables*> classTables_;
+  ClassTables* classesOf(const SizeFile& f, Style& s);
+  void dropLayout(Style& s);
+  void freeUnusedClasses();
+  bool roomForTables(uint32_t loaded) const;
   uint32_t useClock_ = 0;
 };
 
