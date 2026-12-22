@@ -6,7 +6,7 @@ This file tells a new agent (or person) what XOReader is, what is done, how to b
 
 **Rule: keep this file current.** When a change adds a feature, a measurement, a pitfall or an open task, update the matching section in the same commit. Update the "Last updated" line.
 
-Last updated: 2026-12-22 (books with many files, Prepare Book makes the text first).
+Last updated: 2026-12-23 (faster preparation of images).
 
 ## 1. What XOReader is
 
@@ -184,7 +184,7 @@ The X4 runs the firmware for books with many files of 2026-12-22 (copy: `out/x4-
 New after the night of 2026-12-22:
 
 - **The lowest free memory during a layout** had a short dip of 11-20 KB below the known blocks (34-43 KB free). Not seen in the preparation runs (50.5 KB at the lowest). Measure again, then find the block or remove this item.
-- **Images in Prepare Book: about 7 of 17.8 minutes are not decoding** (Book Q). `prepareImages` opens the page file again for each page, and a file takes longer to find as the cache folder grows (per chapter 4 s at first, 6 s at the end). Ideas: remember which pages have images, or keep the page file open.
+- **The cache folder of a book is one folder for all files.** With 750 files, each search by name reads the whole folder: 70-170 ms on the X4. A note of Book Q takes 1.5 s there (0.7 s when the folder was small), and each new image needs about 5 searches. Idea: some folders for each book, with a plan for the files that exist.
 - **Books that still have too much book data** (estimate for a library of 632 books: 4 do not open, 4 can fail to show notes, 14 lose their progress at each press). Cause: the ZIP list (28 B and the name for each file) or a stylesheet near the 32 KB cap. Idea: the ZIP list in a cache file (`BookCatalog` of FreeInkBook does this).
 - **Chapters that are not well-formed XML do not open** (5 of these 632 books; in two of them, nearly every chapter). In 2 more books, a file is missing.
 - **Measure Book E again** (103 chapters, 256 TOC entries, 28 KB stylesheet block): 11.9 KB free at the lowest during a layout, before the book data lost its table of contents. If it is still low: keep less of the stylesheet.
@@ -323,6 +323,8 @@ These numbers come from the "spike", with another memory set-up. Section 2 has t
 44. **A layout without font tables has no kerning, and nobody sees an error.** `CpFamily::layoutTables` now takes the tables of another style when memory is short. When there are none, `tablesMissing()` ends the layout, and its pages are not kept. Host test: `XO_FONT_TABLES=N`.
 45. **"glyph store 0/0 B" in a `[PAGE]` line means a slow page** (0.5 s more, and 1.2 s more with smooth text): its data did not fit in the front of the work block. The page block (`pageBuf_`) prevents it. Look for it with a Vietnamese book: short words make many runs.
 46. **After a deletion of the cache, give the place in the text to `saveProgress`**, not only the page number: the new pages can be different ones.
+47. **A file that is open costs nothing; a search by name costs 100 ms.** `SdCacheStorage` keeps the last 3 files open and asks an open file for its size. Before, each page asked for the size by name, and the search for images in Book Q took 3.5-5 s for each chapter (now 0.3-0.8 s; the whole book 100 s, before about 520 s with the writes of the images). Count the `reading NAME` lines in the log.
+48. **The reader menu keeps its last row while the book is open.** The second `CONFIRM NEXT CONFIRM` opens another entry than the first one: it set a bookmark on 2026-12-23.
 
 ## 7. Working agreements with the user
 

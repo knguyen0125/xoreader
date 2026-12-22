@@ -1292,7 +1292,7 @@ struct LevelWriter {
 bool Reader::imageLevelsReady(const PageImage& image) {
   char name[48];
   imageLevelsName(image, name, sizeof(name));
-  return store_->exists(name) && store_->fileSize(name) == static_cast<int64_t>((image.width + 3u) / 4u) * image.height;
+  return store_->fileSize(name) == static_cast<int64_t>((image.width + 3u) / 4u) * image.height;
 }
 
 bool Reader::ensureImageLevels(const PageImage& image) {
