@@ -65,7 +65,7 @@ Build: `~/.platformio/penv/bin/pio run -e xoreader` in the repository folder. Pl
 | Work block, 24 KB | page data (up to 6 KB; more gets a 12 KB block of its own while the page is drawn) + glyph store (14 KB of records and packed images, kept from page to page) | page index 8 KB + XML parser |
 | CrossPoint's 48,000 B frame buffer, lent | - (it shows the page) | layout engine 15.3 KB + its buffers 25.9 KB, and up to 6 KB for tables, images, `:has()` and `<style>` of the chapter; also book open, unzip and image decode |
 | Book data (`BookIndex`: hashes of the chapters, the CSS files and each 64th file; the lists are in `zip.bin` and `book.bin` in the cache folder), 0.5-4 KB, and stylesheet, up to 32 KB | - | yes, sized to the book |
-| Font tables: kerning, records, for each style its kerning classes (1.5 KB), for each size and style the advances (1.4 KB, 12 at most, more than 4 only while 32 KB are free): 20-35 KB | - (the page file holds the kerning, the glyph store the records) | yes (`CpFamily::beginLayout`/`endLayout`) |
+| Font tables: kerning, records, for each style its kerning classes (1.5 KB), for each size and style the advances (1.4 KB, 12 at most, more than 4 only while 36 KB are free): 20-35 KB | - (the page file holds the kerning, the glyph store the records) | yes (`CpFamily::beginLayout`/`endLayout`) |
 
 | Measured on the X4 (2026-12-22, Book V, 467-page endnote chapter, empty cache) | Before the night | Now |
 |---|---|---|

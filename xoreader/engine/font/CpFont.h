@@ -332,7 +332,7 @@ class CpFamily {
   static constexpr uint32_t kMaxLoadedStyles = 16;
 #endif
   static constexpr uint32_t kAlwaysLoadedStyles = 4;
-  static constexpr size_t kMemoryForTables = 32 * 1024;
+  static constexpr size_t kMemoryForTables = 36 * 1024;
   size_t (*memoryLeft_)() = nullptr;
   std::vector<ClassTables*> classTables_;
   ClassTables* classesOf(const SizeFile& f, Style& s);
