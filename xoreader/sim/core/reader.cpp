@@ -457,20 +457,21 @@ bool Reader::loadBook(std::string* error, bool withSheet) {
   for (;; size *= 2) {
     if (!fits(size) || !bookBuf_.allocate(size)) break;
     bookArena_.init(bookBuf_.data(), bookBuf_.size());
-    status = book_.open(*src_, bookArena_, layoutArena_);
+    status = book_.open(*src_, bookArena_, layoutArena_, freeink::book::Book::Parts::Reading);
     layoutArena_.reset();
     if (status != BookStatus::OutOfMemory || !measure || size >= 256 * 1024) break;
     bookBuf_.release();
   }
   if (status == BookStatus::Ok && measure) {
     const size_t used = bookArena_.mark();
-    bookSize_ = used + 64;
+    // A path is built at the end of the block before it is looked up.
+    bookSize_ = std::max(used, bookArena_.highWater()) + 64;
     const bool same = bookBuf_.shrink(bookSize_);
     bookArena_.init(bookBuf_.data(), bookBuf_.size());  // the arena must end where the block ends now
     if (same) {
       bookArena_.alloc(used, 1);
     } else {  // moved: read again at the new address
-      status = book_.open(*src_, bookArena_, layoutArena_);
+      status = book_.open(*src_, bookArena_, layoutArena_, freeink::book::Book::Parts::Reading);
       layoutArena_.reset();
     }
   }
@@ -632,9 +633,9 @@ const ChapterInfo& Reader::buildToChar(size_t index, uint32_t at, uint32_t moreP
   return info;
 }
 
-Reader::Prepared Reader::prepareChapter(size_t index, const std::function<bool()>& stop) {
+Reader::Prepared Reader::prepareChapter(size_t index, const std::function<bool()>& stop, bool images) {
   ChapterInfo& info = chapters_[index];
-  if (prepared(index)) return Prepared::Done;
+  if (images ? prepared(index) : textPrepared(index)) return Prepared::Done;
   interrupt_ = stop;
   Prepared result = Prepared::Done;
   buildChapter(index, UINT32_MAX, {});
@@ -650,11 +651,11 @@ Reader::Prepared Reader::prepareChapter(size_t index, const std::function<bool()
       info.imagesReady = true;
     }
     result = Prepared::Failed;
-  } else if (!info.imagesReady) {
+  } else if (images && !info.imagesReady) {
     result = prepareImages(index);
   }
   interrupt_ = nullptr;
-  if (result == Prepared::Done && !readyBit(index) && index / 8 < readyBits_.size()) {
+  if (result == Prepared::Done && info.imagesReady && !readyBit(index) && index / 8 < readyBits_.size()) {
     readyBits_[index / 8] |= static_cast<uint8_t>(1u << (index % 8));
     readyChanged_ = true;
   }
@@ -891,6 +892,7 @@ bool Reader::startBuild(size_t index) {
   if (interrupted_) return false;
   stats_.extractMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tx).count();
 
+  family_->forgetTablesMissing();
   build_.reset(new (std::nothrow) Build());
   if (build_ == nullptr) return fail(BookStatus::OutOfMemory);
   Build& b = *build_;
@@ -964,6 +966,7 @@ void Reader::runBuild(uint32_t untilPages, const std::function<bool()>& stop) {
   bool stopped = false;
   while (status == BookStatus::Ok && !b.session.done()) {
     status = b.session.step(1);
+    if (family_->tablesMissing()) status = BookStatus::OutOfMemory;  // text without kerning: not kept
     if (status != BookStatus::Ok || b.session.done()) break;
     if (b.session.pagesEmitted() >= untilPages && stop && stop()) {
       stopped = true;
@@ -1354,9 +1357,17 @@ bool Reader::beginPage(size_t chapterIndex, uint32_t pageIndex) {
   if (options_.keptGlyphStore > 0) initRenderArena(false);
   bool opened = openPage(chapterIndex, pageIndex, &openPage_, &openMark_);
   bool wholeBlock = false;
+  if (!opened && workFront() < layoutBuf_.size() && layoutScratch_ != nullptr && fits(2 * workFront()) &&
+      pageBuf_.allocate(2 * workFront())) {
+    // A page larger than the front of the block gets a block of its own, so
+    // the kept glyphs stay (without them, a page takes 0.5 s more on the X4).
+    renderArena_.init(pageBuf_.data(), pageBuf_.size());
+    opened = openPage(chapterIndex, pageIndex, &openPage_, &openMark_);
+    if (!opened) pageBuf_.release();
+  }
   if (!opened && workFront() < layoutBuf_.size()) {
-    // A page larger than the front of the block: use the whole block, as a
-    // page without kept glyphs.
+    // Larger still, or no memory: use the whole block, as a page without
+    // kept glyphs.
     initRenderArena(true);
     wholeBlock = true;
     opened = openPage(chapterIndex, pageIndex, &openPage_, &openMark_);
@@ -1364,7 +1375,10 @@ bool Reader::beginPage(size_t chapterIndex, uint32_t pageIndex) {
   if (!opened) return false;
   pageOpen_ = true;
 #if !defined(ARDUINO)
-  if (getenv("XO_PAGE_TRACE") != nullptr) fprintf(stderr, "[page] data %zu B\n", renderArena_.mark() - openMark_);
+  if (getenv("XO_PAGE_TRACE") != nullptr) {
+    fprintf(stderr, "[page] data %zu B, in %s\n", renderArena_.mark() - openMark_,
+            wholeBlock ? "the whole block" : pageBuf_.size() > 0 ? "its own block" : "the front");
+  }
 #endif
   if (options_.keptGlyphStore > 0 && !wholeBlock && layoutScratch_ == nullptr && openPageHasImages()) {
     // The decode needs the whole work block: drop the kept glyphs and keep
@@ -1475,6 +1489,10 @@ void Reader::endPage() {
   if (!pageOpen_) return;
   if (family_ != nullptr) family_->endPageGlyphs();
   renderArena_.release(openMark_);
+  if (pageBuf_.size() > 0) {
+    initRenderArena(false);
+    pageBuf_.release();
+  }
   pageOpen_ = false;
 }
 

@@ -283,6 +283,39 @@ elif ! diff "$GOLD/panel.sha256" "$P/text.sha256" >/dev/null; then
   fail=1
 fi
 
+# A book with many files (tests/many-files): its lists must stay small, its
+# notes must open, large pages must keep the glyph store, and with little
+# memory for font tables the pages are the same or are not made at all.
+echo "== book with many files"
+MANY="$OUT/many"
+mkdir -p "$MANY"
+python3 -I tests/many-files/make.py "$MANY/many-files.epub"
+many() {  # NAME TABLES [options]
+  name="$1"
+  tables="$2"
+  shift 2
+  XO_PAGE_TRACE=1 XO_FONT_TABLES="$tables" build/xo/bin/xo-render "$@" --size 9 --pages 3 --out "$MANY/$name" \
+    --cache "$MANY/$name-cache" "$MANY/many-files.epub" >"$MANY/$name.txt" 2>&1 || true
+}
+many normal 99 --work 64 &
+many lean 99 --crosspoint &
+many one-table 1 --crosspoint &
+many no-table 0 --crosspoint &
+build/xo/bin/xo-panel --notes --out "$MANY/notes" "$MANY/many-files.epub" >"$MANY/notes.txt" 2>&1 &
+wait
+book="$(grep -o 'book [0-9]*' "$MANY/lean.txt" | head -1 | cut -d' ' -f2)"
+own="$(grep -c 'in its own block' "$MANY/lean.txt" || true)"
+echo "   book data ${book:-unknown} B, $own large pages, $(sed 's/.*: //' "$MANY/notes.txt" | tail -1)"
+[ "${book:-99999}" -lt 34000 ] || { echo "   the book data is too large (limit 34000 B)"; fail=1; }
+[ "$own" -gt 0 ] && ! grep -q 'in the whole block' "$MANY/lean.txt" || { echo "   large pages lose the glyph store"; fail=1; }
+grep -q '130 notes opened.* 0 failed' "$MANY/notes.txt" || { echo "   notes do not open"; fail=1; }
+for name in lean one-table; do
+  diff -rq "$MANY/normal" "$MANY/$name" 2>&1 | grep '\.png' | head -3 >"$MANY/$name-diff.txt" || true
+  [ -s "$MANY/$name-diff.txt" ] && { echo "   $name: pages differ"; cat "$MANY/$name-diff.txt"; fail=1; }
+done
+grep -q '(0 ok, 131 failed)' "$MANY/no-table.txt" && [ -z "$(find "$MANY/no-table-cache" -name 's0*')" ] ||
+  { echo "   pages without kerning were saved"; fail=1; }
+
 if [ "$fail" = 0 ]; then
   echo "== PASS"
 else

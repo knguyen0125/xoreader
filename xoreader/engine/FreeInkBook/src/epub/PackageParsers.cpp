@@ -146,7 +146,7 @@ namespace {
 
 class PackageHandler : public XmlHandler {
  public:
-  enum class Mode { Count, Fill };
+  enum class Mode { Count, Spine, Fill };
 
   PackageHandler(Mode mode, Arena& bookArena, const char* opfDir)
       : mode_(mode), arena_(bookArena), opfDir_(opfDir) {}
@@ -195,7 +195,10 @@ class PackageHandler : public XmlHandler {
     } else if (inManifest_ > 0 && localIs(name, "item")) {
       if (mode_ == Mode::Count) {
         ++manifestCount;
-      } else if (manifestUsed < manifestCap) {
+        if (isCss(atts)) ++cssCount;
+      } else if (mode_ == Mode::Fill && names != nullptr) {
+        keepForReading(atts);
+      } else if (mode_ == Mode::Fill && manifestUsed < manifestCap) {
         ManifestItem& item = manifest[manifestUsed];
         const char* id = attrLocal(atts, "id");
         const char* href = attrLocal(atts, "href");
@@ -218,7 +221,7 @@ class PackageHandler : public XmlHandler {
     } else if (inSpine_ > 0 && localIs(name, "itemref")) {
       if (mode_ == Mode::Count) {
         ++spineCount;
-      } else if (spineUsed < spineCap) {
+      } else if ((mode_ == Mode::Spine || names == nullptr) && spineUsed < spineCap) {
         const char* idref = attrLocal(atts, "idref");
         if (idref != nullptr) spineIdHashes[spineUsed++] = ZipCatalog::hashPath(idref);
       }
@@ -259,6 +262,7 @@ class PackageHandler : public XmlHandler {
 
   // Count-pass results.
   size_t manifestCount = 0;
+  size_t cssCount = 0;
   size_t spineCount = 0;
   BookMetadata metadata;
   const char* tocId = nullptr;
@@ -274,7 +278,44 @@ class PackageHandler : public XmlHandler {
   bool outOfMemory = false;
   uint32_t coverIdHash = 0;  // from <meta name="cover">, 0 = none
 
+  // Book::Parts::Reading: the ZIP list; the spine's hashes are known before the fill pass.
+  const ZipCatalog* names = nullptr;
+
  private:
+  static bool isCss(const char** atts) {
+    const char* mediaType = attrLocal(atts, "media-type");
+    return mediaType != nullptr && strcmp(mediaType, "text/css") == 0;
+  }
+
+  void keepForReading(const char** atts) {
+    const char* id = attrLocal(atts, "id");
+    const char* href = attrLocal(atts, "href");
+    if (id == nullptr || href == nullptr) return;
+    const uint32_t idHash = ZipCatalog::hashPath(id);
+    const bool css = isCss(atts);
+    bool keep = css;
+    for (size_t s = 0; s < spineUsed && !keep; ++s) keep = spineIdHashes[s] == idHash;
+    // The spine takes the first item with an id. Without this check, items
+    // with the same id could fill the places of others.
+    for (size_t m = 0; m < manifestUsed && keep && !css; ++m) keep = manifest[m].idHash != idHash;
+    if (!keep || manifestUsed >= manifestCap) return;
+    const size_t mark = arena_.mark();
+    const char* path = resolveHref(arena_, opfDir_, href, nullptr);
+    if (path == nullptr) {
+      outOfMemory = true;
+      return;
+    }
+    if (const ZipEntry* entry = names->find(path)) {
+      path = entry->name;
+      arena_.release(mark);
+    }  // else a file that is missing: its chapter keeps its place in the spine
+    ManifestItem& item = manifest[manifestUsed++];
+    item.id = "";
+    item.idHash = idHash;
+    item.href = path;
+    item.mediaType = css ? "text/css" : "";
+  }
+
   enum class MetaField { None, Title, Author, Language, Identifier };
 
   Mode mode_;
@@ -290,7 +331,7 @@ class PackageHandler : public XmlHandler {
 }  // namespace
 
 BookStatus parsePackage(BookSource& source, const ZipEntry& entry, const char* opfDir,
-                        Arena& bookArena, Arena& scratch, PackageResult* out) {
+                        Arena& bookArena, Arena& scratch, PackageResult* out, const ZipCatalog* names) {
   PackageHandler counter(PackageHandler::Mode::Count, bookArena, opfDir);
   BookStatus status = XmlSax::parseEntry(source, entry, scratch, counter);
   if (status != BookStatus::Ok) return status;
@@ -298,7 +339,8 @@ BookStatus parsePackage(BookSource& source, const ZipEntry& entry, const char* o
   if (counter.manifestCount == 0 || counter.spineCount == 0) return BookStatus::NotEpub;
 
   const size_t scratchMark = scratch.mark();
-  ManifestItem* manifest = bookArena.allocArray<ManifestItem>(counter.manifestCount);
+  const size_t manifestCap = names != nullptr ? counter.spineCount + counter.cssCount : counter.manifestCount;
+  ManifestItem* manifest = bookArena.allocArray<ManifestItem>(manifestCap);
   uint32_t* spineIdHashes = scratch.allocArray<uint32_t>(counter.spineCount);
   if (manifest == nullptr || spineIdHashes == nullptr) {
     scratch.release(scratchMark);
@@ -307,9 +349,21 @@ BookStatus parsePackage(BookSource& source, const ZipEntry& entry, const char* o
 
   PackageHandler filler(PackageHandler::Mode::Fill, bookArena, opfDir);
   filler.manifest = manifest;
-  filler.manifestCap = counter.manifestCount;
+  filler.manifestCap = manifestCap;
   filler.spineIdHashes = spineIdHashes;
   filler.spineCap = counter.spineCount;
+  if (names != nullptr) {  // the spine first: it says which items to keep
+    PackageHandler order(PackageHandler::Mode::Spine, bookArena, opfDir);
+    order.spineIdHashes = spineIdHashes;
+    order.spineCap = counter.spineCount;
+    status = XmlSax::parseEntry(source, entry, scratch, order);
+    if (status != BookStatus::Ok) {
+      scratch.release(scratchMark);
+      return status;
+    }
+    filler.spineUsed = order.spineUsed;
+    filler.names = names;
+  }
   status = XmlSax::parseEntry(source, entry, scratch, filler);
   if (status != BookStatus::Ok || filler.outOfMemory) {
     scratch.release(scratchMark);
@@ -319,7 +373,7 @@ BookStatus parsePackage(BookSource& source, const ZipEntry& entry, const char* o
   // EPUB 2 books declare the cover via metadata rather than a manifest
   // property; promote the referenced item so consumers see one flag.
   if (filler.coverIdHash != 0) {
-    for (size_t i = 0; i < counter.manifestCount; ++i) {
+    for (size_t i = 0; i < filler.manifestUsed; ++i) {
       if (manifest[i].idHash == filler.coverIdHash) {
         manifest[i].isCoverImage = true;
         break;

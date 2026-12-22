@@ -247,6 +247,7 @@ void CpFamily::releaseStyles() {
 
 void CpFamily::beginLayout() {
   drawOnly_ = false;
+  tablesMissing_ = false;
   std::vector<GlyphSlot>().swap(glyphCache_);  // the next lookup makes the full cache
 }
 
@@ -265,6 +266,14 @@ void CpFamily::endLayout() {
 }
 
 namespace {
+// Host tests: XO_FONT_TABLES=N acts as a device with memory for N tables.
+uint32_t tablesThatFit() {
+#if !defined(ARDUINO)
+  if (const char* n = getenv("XO_FONT_TABLES")) return static_cast<uint32_t>(atoi(n));
+#endif
+  return UINT32_MAX;
+}
+
 constexpr uint32_t kCachesVersion = 2;
 
 struct CachesHeader {
@@ -324,7 +333,7 @@ bool CpFamily::loadLayoutCaches(const ReadFn& read) {
     ok = read(at, &t, sizeof(t)) && t.file < files_.size() && t.style < 4;
     if (!ok) break;
     std::unique_ptr<LayoutTables> tables(new (std::nothrow) LayoutTables);
-    if (!tables) break;  // short of memory: this style loads when it is needed
+    if (!tables || k >= tablesThatFit()) break;  // short of memory: this style loads when it is needed
     ok = read(at + sizeof(t), tables.get(), sizeof(LayoutTables));
     if (ok) files_[t.file]->styles[t.style].layout = std::move(tables);
     at += sizeof(t) + sizeof(LayoutTables);
@@ -482,8 +491,12 @@ CpFamily::Style* CpFamily::layoutTables(const SizeFile& f, uint8_t style) {
   if (loaded >= kMaxLoadedStyles && oldest != nullptr) {
     s->layout = std::move(oldest->layout);  // use its memory
   } else {
-    s->layout.reset(new (std::nothrow) LayoutTables);
-    if (!s->layout) return nullptr;
+    if (loaded < tablesThatFit()) s->layout.reset(new (std::nothrow) LayoutTables);
+    if (!s->layout && oldest != nullptr) s->layout = std::move(oldest->layout);  // short of memory: slower, but correct
+    if (!s->layout) {
+      tablesMissing_ = true;
+      return nullptr;
+    }
   }
   ++stats_.layoutLoads;
   LayoutTables& l = *s->layout;

@@ -33,7 +33,13 @@ class Book {
   // Parses the container structure (ZIP directory, OPF package, TOC). The
   // source must outlive the Book; the book arena must stay live and unreset
   // for as long as the returned data is used.
-  BookStatus open(BookSource& source, Arena& bookArena, Arena& scratch);
+  //
+  // XOReader: Parts::Reading keeps only what a layout needs: the ZIP list, the
+  // spine and the CSS files. No table of contents, no other manifest items, no
+  // ids, and the hrefs are the names in the ZIP list. A book with 384 files
+  // needs 24 KB instead of 60 KB on the X4.
+  enum class Parts : uint8_t { All, Reading };
+  BookStatus open(BookSource& source, Arena& bookArena, Arena& scratch, Parts parts = Parts::All);
 
   const BookMetadata& metadata() const { return metadata_; }
 

@@ -543,6 +543,7 @@ bool Reader::layoutPanel(PanelSource& source, const char* href, bool bookStyle, 
     status = session.begin(*src_, zip, source, entry, href, params, layoutArena_, writer, nullptr, nullptr, &ownArena);
   }
   while (status == BookStatus::Ok && !session.done()) status = session.step(8);
+  if (family_->tablesMissing()) status = BookStatus::OutOfMemory;
   const uint32_t pages = session.pagesEmitted();
   writer.setTotalChars(session.totalChars());
   bool ok = status == BookStatus::Ok && pages > 0;

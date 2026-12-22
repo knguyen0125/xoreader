@@ -54,6 +54,10 @@ class CpFamily {
   // everything it used.
   void beginLayout();
   void endLayout();
+  // True when a layout since beginLayout() asked for tables that did not fit
+  // in memory: its text has no kerning, so its pages must not be kept.
+  bool tablesMissing() const { return tablesMissing_; }
+  void forgetTablesMissing() { tablesMissing_ = false; }  // the next chapter tries again
   // True between beginLayout() and endLayout() when a layout filled the caches.
   bool layoutCachesInUse() const {
     return !drawOnly_ && !glyphCache_.empty() && !kernCache_.empty() && !classCache_.empty();
@@ -295,6 +299,7 @@ class CpFamily {
   uint32_t lastKey_ = 0;  // the glyph rasterized last, and its advance
   int16_t lastAdvance_ = 0;
   std::vector<uint8_t> pixels_;  // one glyph as 8-bit coverage (not in packed mode)
+  bool tablesMissing_ = false;
   bool drawOnly_ = false;        // between endLayout() and beginLayout()
 
   Stats stats_{};

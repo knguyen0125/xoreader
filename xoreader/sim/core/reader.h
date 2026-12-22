@@ -361,14 +361,16 @@ class Reader {
   // first chapter to endPrepare(): draw no page in between. prepareChapter()
   // lays the whole chapter out and decodes the images of its pages; it needs
   // setLayoutScratch() around it, as layoutChapter() does. Stopped: call it
-  // again later, it goes on with what is missing.
+  // again later, it goes on with what is missing. images = false: only the
+  // text, so that all chapters of a book can be read before the images.
   enum class Prepared : uint8_t { Done, Stopped, Failed };
   void beginPrepare() { preparing_ = true; }
-  Prepared prepareChapter(size_t index, const std::function<bool()>& stop);
+  Prepared prepareChapter(size_t index, const std::function<bool()>& stop, bool images = true);
   void endPrepare();
-  bool prepared(size_t index) const {
+  bool prepared(size_t index) const { return textPrepared(index) && chapters_[index].imagesReady; }
+  bool textPrepared(size_t index) const {
     const ChapterInfo& c = chapters_[index];
-    return c.laidOut && c.imagesReady && (!c.partial || c.status != BookStatus::Ok);  // a failed one: no second try
+    return c.laidOut && (!c.partial || c.status != BookStatus::Ok);  // a failed one: no second try
   }
   // True when layoutChapter(index) needs no layout: done, or a cache file exists.
   bool chapterReady(size_t index) {
@@ -535,6 +537,7 @@ class Reader {
   size_t openMark_ = 0;
   bool (*allocCheck_)(size_t) = nullptr;
   size_t (*memoryLeft_)() = nullptr;
+  MemBlock pageBuf_;  // the open page's data, when it does not fit in the front of the work block
   bool memoryBelow(size_t bytes) const { return memoryLeft_ != nullptr && memoryLeft_() < bytes; }
   // The PNG decoder takes about 45 KB of heap next to the lent block.
   static constexpr size_t kDecodeMemory = 72 * 1024;

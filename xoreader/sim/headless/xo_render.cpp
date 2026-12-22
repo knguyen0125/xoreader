@@ -217,11 +217,16 @@ int main(int argc, char** argv) {
       // when it is.
       std::vector<std::pair<uint32_t, std::vector<uint8_t>>> early;
       uint32_t most = 4;
+      bool images = rand() % 2 == 0;
       reader.beginPrepare();
       for (int tries = 0; tries < 4000; ++tries) {
         uint32_t left = 1 + static_cast<uint32_t>(rand()) % most;
-        const auto r = reader.prepareChapter(c, [&left] { return --left == 0; });
-        if (r != xo::Reader::Prepared::Stopped) break;
+        const auto r = reader.prepareChapter(c, [&left] { return --left == 0; }, images);
+        if (r != xo::Reader::Prepared::Stopped) {
+          if (images) break;
+          images = true;  // the text is ready: now the images, as Prepare Book does
+          continue;
+        }
         ++interrupts;
         if (reader.paused()) {
           ++pauses;

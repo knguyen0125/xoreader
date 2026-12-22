@@ -60,6 +60,7 @@ class XoPrepareActivity final : public Activity {
   size_t worked_ = 0;     // books that were not ready
   bool working_ = false;  // the open book is one of them
   int chapter_ = 0;
+  bool images_ = false;  // first the text of all chapters, then their images
   uint32_t drawnMs_ = 0;
   bool drawn_ = false;
   std::atomic<bool> stop_{false};

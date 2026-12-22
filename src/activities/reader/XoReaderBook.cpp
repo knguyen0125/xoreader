@@ -559,9 +559,10 @@ int32_t XoReaderBook::pageForText(const size_t index, const Want& want) {
   return page < 0 && c.laidOut && !c.partial ? static_cast<int32_t>(c.pages) - 1 : page;
 }
 
-bool XoReaderBook::prepareChapter(GfxRenderer& renderer, const size_t index, const std::function<bool()>& stop) {
+bool XoReaderBook::prepareChapter(GfxRenderer& renderer, const size_t index, const std::function<bool()>& stop,
+                                  const bool images) {
   reader_->findChapter(index);
-  if (reader_->prepared(index)) return true;
+  if (images ? reader_->prepared(index) : reader_->textPrepared(index)) return true;
   if (!preparing_) {
     releaseUiGlyphs(renderer);
     if (!reader_->paused() && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < kLayoutMinFree) trimMemory();
@@ -574,10 +575,13 @@ bool XoReaderBook::prepareChapter(GfxRenderer& renderer, const size_t index, con
   uint32_t asked = 0;  // the time of the first "yes": how long the work takes to end
   bool done = true;
   withFrameBufferScratch(renderer, *reader_, [&] {
-    done = reader_->prepareChapter(index, [&] {
-      if (asked == 0 && stop()) asked = millis();
-      return asked != 0;
-    }) != xo::Reader::Prepared::Stopped;
+    done = reader_->prepareChapter(
+               index,
+               [&] {
+                 if (asked == 0 && stop()) asked = millis();
+                 return asked != 0;
+               },
+               images) != xo::Reader::Prepared::Stopped;
   });
   logLayout("PREP", index, t0);
   if (gIo.swapIn.count + gIo.swapOut.count > io0.swapIn.count + io0.swapOut.count) {

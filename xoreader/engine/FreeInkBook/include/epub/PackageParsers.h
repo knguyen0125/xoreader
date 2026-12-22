@@ -35,8 +35,12 @@ BookStatus parseContainer(BookSource& source, const ZipEntry& entry, Arena& book
 
 // Reads the OPF package. `opfDir` is the directory of the OPF inside the
 // container ("" for root); manifest hrefs are resolved against it.
+// XOReader: with `names`, the manifest keeps only the spine's items and the CSS
+// files (Book::Parts::Reading): empty ids, no other media type than text/css,
+// and hrefs that point to the names in that ZIP list.
 BookStatus parsePackage(BookSource& source, const ZipEntry& entry, const char* opfDir,
-                        Arena& bookArena, Arena& scratch, PackageResult* out);
+                        Arena& bookArena, Arena& scratch, PackageResult* out,
+                        const ZipCatalog* names = nullptr);
 
 // Reads a table of contents into arena-owned entries. `docDir` is the
 // directory of the TOC document; hrefs are resolved against it.

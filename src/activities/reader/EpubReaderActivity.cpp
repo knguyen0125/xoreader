@@ -1556,7 +1556,14 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
           // The XOReader engine's layouts and unzipped files too.
           XoReaderBook::deleteCache(epub->getPath());
 #endif
-          if (!saveProgress(backupSpine, backupPage, backupPageCount)) {
+#if XO_ENGINE
+          // With the place in the text: the new pages can be different ones.
+          const bool saved = EpubReaderUtils::saveProgress(*epub, backupSpine, backupPage, backupPageCount,
+                                                           currentPageVisibleOffset);
+#else
+          const bool saved = saveProgress(backupSpine, backupPage, backupPageCount);
+#endif
+          if (!saved) {
             LOG_ERR("ERS", "Failed to save progress before cache clear");
           }
         }
