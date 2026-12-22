@@ -4,7 +4,7 @@ This file tells a new agent (or person) what XOReader is, what is done, how to b
 
 **Rule: keep this file current.** When a change adds a feature, a measurement, a pitfall or an open task, update the matching section in the same commit. Update the "Last updated" line.
 
-Last updated: 2026-12-22, 05:15 (endnotes, dictionary, few font reads, memory table).
+Last updated: 2026-12-22 (final read counts, lowest free memory corrected).
 
 ## 1. What XOReader is
 
@@ -20,6 +20,7 @@ XOReader is a custom firmware for Xteink-class e-readers that focuses on typogra
 | X4 test firmware (the "spike") | `device/x4-spike/` |
 | Decisions (ADRs) | `decisions/` |
 | POC report | `poc/README.md` |
+| Report of the night of 2026-12-22 (memory, speed, endnotes, dictionary), for people | (private page) |
 | Test books | `tests/se-probe/` (28 CSS checks), `tests/se-features/` (feature book with a checklist) |
 | X4 flash backups and device logs | `out/x4-backup/` (not in git) |
 
@@ -61,7 +62,9 @@ XOReader is a custom firmware for Xteink-class e-readers that focuses on typogra
 | a note panel shows | 103,400 |
 | words are selected | 108,800 (Book N) |
 | a definition panel shows | 105,100 |
-| a chapter layout runs (lowest moment, short) | 43,300; once 34,200 with six font styles |
+| a chapter layout runs (lowest moment, short) | 34,200 to 43,400 (290-page note chapter: 34,160) |
+| a note is laid out (lowest moment, short) | 40,300 |
+| an image is decoded (lowest moment, short) | 34,400 |
 
 Page draw: median about 60 ms, 30-55 ms for text pages with warm glyphs. An image page takes 2.5 s the first time.
 
@@ -82,8 +85,8 @@ Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the no
 
 | Font reads (host, X4 cache sizes) | Before | Now |
 |---|---|---|
-| Book V, layout / layout and 40 pages per chapter | 21,845 / 52,024 | 5,657 / 16,717 |
-| Book N, the same | 27,000 / 37,215 | 3,847 / 7,257 |
+| Book V, layout / layout and 40 pages per chapter | 21,845 / 52,024 | 2,818 / 13,878 |
+| Book N, the same | 27,000 / 37,215 | 2,326 / 5,736 |
 
 Testing on the X4: start each run with reader menu -> Delete Book Cache (it deletes CrossPoint's and the engine's cache), so results are not from warm caches. The sleep timer is off on the user's X4 (Settings -> Display).
 
@@ -97,7 +100,7 @@ The X4 runs the CrossPoint POC (`xoreader-firmware`, `pio run -e xoreader`, comm
 
 New after the night of 2026-12-22:
 
-- **The lowest free memory during a layout** has a short dip of 11-20 KB below the known blocks (43 KB, once 34 KB). Find the block.
+- **The lowest free memory during a layout** has a short dip of 11-20 KB below the known blocks (34-43 KB free). Find the block. An image decode also falls to 34 KB.
 - **"Book data" costs 200-350 ms before each new chapter** (OPF, TOC, ZIP list and stylesheet are read again). Idea: keep the parsed stylesheet in a cache file.
 - **Test Up and Down in the word selection by hand.** The serial test keys have only Next and Previous.
 - **The menu shows "Create Clipping", which does nothing with the engine yet.**
