@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""XOReader: run crosspoint-reader's convert_smallcaps.py and also add figure
+"""Runs the converter with the small caps of small_caps.py, and also adds figure
 blocks to each .cpfont.
 
 A .cpfont holds only glyphs that have a codepoint. Old-style figures and the
 numerator and denominator figures of a font are reached through OpenType
 features (onum, numr, dnom), so the normal build leaves them out. This script
-maps them to Private Use codepoints, the same way convert_smallcaps.py maps
+maps them to Private Use codepoints, the same way small_caps.py maps
 small caps to U+E800 + index:
 
     U+EB00 + d   old-style figure d (onum)
@@ -20,8 +20,7 @@ The header flags get FIGURE_FLAG. A face without a feature gets no glyphs for
 that range; the engine then keeps the normal digit (it checks coverage).
 The block must stay in step with engine/FreeInkBook/include/text/FigureBlock.h.
 
-Usage: figure_blocks.py <fonts dir with convert_smallcaps.py> [--recentre]
-       <path/to/fontconvert_sdcard.py> [converter args...]
+Usage: figures.py [--recentre] <path/to/fontconvert_sdcard.py> [converter args...]
 """
 import importlib.util
 import os
@@ -73,18 +72,9 @@ def liga_glyphs(tt, cmap):
     return out
 
 
-def load_smallcaps(fonts_dir):
-    sys.path.insert(0, str(fonts_dir))
-    spec = importlib.util.spec_from_file_location("convert_smallcaps", Path(fonts_dir) / "convert_smallcaps.py")
-    sc = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(sc)  # installs its FreeType and fontTools patches
-    return sc
-
-
 def main():
-    fonts_dir = Path(sys.argv[1]).resolve()
-    args = sys.argv[2:]
-    sc = load_smallcaps(fonts_dir)
+    args = sys.argv[1:]
+    import small_caps as sc  # installs its FreeType and fontTools patches
     import freetype
     from fontTools.ttLib import TTFont
 
@@ -141,9 +131,8 @@ def main():
 
     TTFont.getBestCmap = best_cmap
 
-    recentre = bool(args) and args[0] == "--recentre"
-    if recentre:
-        import convert_recentred  # noqa: F401  (installs its load_glyph patch)
+    if args and args[0] == "--recentre":
+        import recentre  # noqa: F401  (installs its load_glyph patch)
         args = args[1:]
     converter = Path(args[0]).resolve()
     sys.path.insert(0, str(converter.parent))

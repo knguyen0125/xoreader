@@ -1,0 +1,102 @@
+# The fonts of XOReader: where the source files come from, and how each
+# family is built. build.py reads this file; a new family needs no code.
+#
+# The URLs are fixed versions, and each download is checked with its SHA-256.
+# All sources have the SIL Open Font License 1.1.
+
+# Point sizes at 150 DPI. A page uses the text size, and other sizes for
+# headings (up to 2 em), notes, small caps and drop caps.
+sizes = [6, 7, 8, 10, 12, 14, 16, 18, 20, 22, 24, 27]
+
+# --- Sources ----------------------------------------------------------------
+
+[sources.bitter]
+url = "https://raw.githubusercontent.com/google/fonts/1179807583d5/ofl/bitter/Bitter%5Bwght%5D.ttf"
+sha256 = "ef2b9a711fb02f1e5823b34da1b7450e0fc76793b7d733a8b41006e24916d4a7"
+
+[sources.bitter-italic]
+url = "https://raw.githubusercontent.com/google/fonts/1179807583d5/ofl/bitter/Bitter-Italic%5Bwght%5D.ttf"
+sha256 = "5e6e0af503171c9d7b4be7a22c16f474d7a638cf83a80051d825bcc58d664bc3"
+
+[sources.noto-serif]
+url = "https://raw.githubusercontent.com/google/fonts/1179807583d5/ofl/notoserif/NotoSerif%5Bwdth,wght%5D.ttf"
+sha256 = "4d8e6761424656867019081a1a01336f3cb086982682698714054fc33f782713"
+
+[sources.noto-serif-italic]
+url = "https://raw.githubusercontent.com/google/fonts/1179807583d5/ofl/notoserif/NotoSerif-Italic%5Bwdth,wght%5D.ttf"
+sha256 = "e87acbc6c0efd0d9a20d6a8cbbda2b266c14be3a3a6f5af8ec9d7b2460570ad1"
+
+[sources.wenkai-regular]
+url = "https://github.com/lxgw/LxgwWenKai/releases/download/v1.530/LXGWWenKai-Regular.ttf"
+sha256 = "2d73eea94ad808999d90c0000c239a84a33b09d4bc6ab6c5b8bbf1eda8a7fc8b"
+
+[sources.wenkai-medium]
+url = "https://github.com/lxgw/LxgwWenKai/releases/download/v1.530/LXGWWenKai-Medium.ttf"
+sha256 = "f4b8a34d1f838fe411540cb7c97b1c384ac9738a876c4104500bc42508b2312a"
+
+# --- Fallbacks --------------------------------------------------------------
+# For characters that neither the family nor its gap fonts have, in this
+# order. The files are the ones of crosspoint-tools (its SOURCES.md).
+
+[fallbacks]
+base = "https://raw.githubusercontent.com/crosspoint-reader/crosspoint-tools/a7ae0fa67e506ed53938c5879947206e8f9b0ed1/scripts/font-builder/default-fallback-fonts/"
+latin = ["NotoSans-Regular.ttf", "NotoSansSymbols-Regular.ttf", "NotoSansSymbols2-Regular.ttf"]
+cjk = ["NotoSans-Regular.ttf", "NotoSansHebrew-Regular.ttf", "NotoSansArmenian-Regular.ttf", "NotoSansGeorgian-Regular.ttf", "NotoSansEthiopic-Regular.ttf", "NotoSansCherokee-Regular.ttf", "NotoSansTifinagh-Regular.ttf", "NotoSansCoptic-Regular.ttf", "NotoSansMath-Regular.ttf", "NotoSansSymbols-Regular.ttf", "NotoSansSymbols2-Regular.ttf", "NotoEmoji-Regular.ttf", "NotoSansCJKtc-Regular.otf", "NotoSansCJKsc-Regular.otf"]
+
+[fallbacks.sha256]
+"NotoEmoji-Regular.ttf" = "575bc0aa43e620a0c440a07010c30f3b3b70148bd89679162040bfda08fe3856"
+"NotoSansCJKsc-Regular.otf" = "2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b"
+"NotoSansCJKtc-Regular.otf" = "dce08bd4fd91aa8aa76ed8fea4b694c2dfb8550f67871e326843212ddbeb88b4"
+"NotoSans-Regular.ttf" = "b85c38ecea8a7cfb39c24e395a4007474fa5a4fc864f6ee33309eb4948d232d5"
+"NotoSansArmenian-Regular.ttf" = "c3332abfe298018517d7f5b687a9c0f5c92f163ea9258f23934eaa7a9378f40e"
+"NotoSansCherokee-Regular.ttf" = "b1fc4e947c0647dc79e88a6583c3b50d81d533732cd9be821d4d4999def842cd"
+"NotoSansCoptic-Regular.ttf" = "7f3e5f77493cdcd27ac58a5a647572e59fd1b62496d7b998b0101846a20b727a"
+"NotoSansEthiopic-Regular.ttf" = "e3a81ca66eb6d6b1a50a287c1dba18195541f69e0986f8b49a42658aa592ff0d"
+"NotoSansGeorgian-Regular.ttf" = "b36ab61cbdd820ffd32f957f704f5bf0c53655e820b7a64001091058919a11a6"
+"NotoSansHebrew-Regular.ttf" = "a7fa16fffb27bedb060a0866267c29e9859aeb9c21cc33f5b3aaf6eb062eca85"
+"NotoSansMath-Regular.ttf" = "80b61fd613d3519197e64fff6f7e71fdc7f3e6526440ea4115b554ef7fd59af7"
+"NotoSansSymbols-Regular.ttf" = "8f02f31959bbdf6061547a188248e13f84dc5fdd940326ec494675f453f072bb"
+"NotoSansSymbols2-Regular.ttf" = "630846d528dbe4c4981370a4d0a9475a1fd1491a129bb411f8e157cdb5de13c6"
+"NotoSansTifinagh-Regular.ttf" = "72066fbbf300dc08644b1f1a30fa25b205c9c15c82e1566d1f4aae2ebf00659c"
+
+# --- Gap fonts --------------------------------------------------------------
+# Noto Serif in the same style supplies letters that a family does not have
+# (Greek, combining marks, rare Latin). A CJK family gets LXGW WenKai too.
+
+[gap.regular]
+source = "noto-serif"
+axes = { wght = 500, wdth = 100 }
+cjk = "wenkai-regular"
+[gap.italic]
+source = "noto-serif-italic"
+axes = { wght = 500, wdth = 100 }
+cjk = "wenkai-regular"
+[gap.bold]
+source = "noto-serif"
+axes = { wght = 700, wdth = 100 }
+cjk = "wenkai-medium"
+[gap.bolditalic]
+source = "noto-serif-italic"
+axes = { wght = 700, wdth = 100 }
+cjk = "wenkai-medium"
+
+# --- Families ---------------------------------------------------------------
+# Every family gets small caps, old-style and fraction figures and the ff
+# ligatures (small_caps.py, figures.py).
+#   darken    darker edges of the letters: hinted stems otherwise look thin
+#   recentre  hinted letters move back to their place: even spaces
+#   cjk       adds Chinese, Japanese, Korean, Hebrew and emoji
+
+[families.XO-Bitter]
+description = "Bitter Medium: a slab serif for screens"
+darken = true
+recentre = true
+regular = { source = "bitter", axes = { wght = 500 } }
+bold = { source = "bitter", axes = { wght = 700 } }
+italic = { source = "bitter-italic", axes = { wght = 500 } }
+bolditalic = { source = "bitter-italic", axes = { wght = 700 } }
+
+[families.XO-Bitter-CJK]
+description = "Bitter Medium with Chinese, Japanese and Korean"
+like = "XO-Bitter"
+cjk = true

@@ -17,7 +17,7 @@ The simulator runs XOReader's book engine (from FreeInkBook) and the FreeInk SDK
 ```sh
 git submodule update --init
 scripts/build.sh                 # needs C++17; xo-sim needs SDL2
-scripts/build-cpfonts.sh         # .cpfont fonts for the XOReader build (needs the crosspoint-reader font pipeline)
+fonts/build.sh                   # the .cpfont fonts (downloads the source fonts once; see fonts/README.md)
 scripts/run-sim.sh --size 14 book.epub   # body size in pt (default 14); hyphenation off (--hyphenate); black and white (--aa: 4 gray levels)
 tests/se-features/build.sh               # SE feature test book: lint, build, render (needs the se toolkit)
 scripts/render-corpus.sh         # a report over a folder of EPUBs

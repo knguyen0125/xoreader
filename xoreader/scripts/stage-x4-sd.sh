@@ -1,22 +1,22 @@
 #!/bin/sh
-# Builds the /xo folder for the X4 spike in out/sd/xo, ready to copy to the
-# root of the SD card.
+# Builds the folders for the X4's SD card in out/sd: the fonts (/fonts) and
+# the sample book (/xo/book.epub: the text settings use it for their sample).
 #
 #   scripts/stage-x4-sd.sh                 # the SE feature test book
 #   scripts/stage-x4-sd.sh path/to.epub    # another book
-#   CJK=1 scripts/stage-x4-sd.sh           # with the CJK font family (about 530 MB)
+#   CJK=1 scripts/stage-x4-sd.sh           # with the CJK font family (556 MB)
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BOOK="${1:-$ROOT/build/se-features/test-author_xoreader-feature-test.epub}"
-OUT="$ROOT/out/sd/xo"
+OUT="$ROOT/out/sd"
 [ -f "$BOOK" ] || { echo "no book at $BOOK (run tests/se-features/build.sh, or give a path)" >&2; exit 1; }
-FAMILY=ND_Bitter_M_SC
-[ -n "$CJK" ] && FAMILY=ND_Bitter_M_SC_CJK
-ls "$ROOT"/out/fonts/$FAMILY/*.cpfont >/dev/null 2>&1 || "$ROOT/scripts/build-cpfonts.sh"
+FAMILY=XO-Bitter
+[ -n "$CJK" ] && FAMILY=XO-Bitter-CJK
+"$ROOT/fonts/build.sh" $FAMILY  # only the sizes that are missing
 rm -rf "$OUT"
-mkdir -p "$OUT/fonts"
-cp "$ROOT"/out/fonts/$FAMILY/*.cpfont "$OUT/fonts/"
-cp "$BOOK" "$OUT/book.epub"
+mkdir -p "$OUT/fonts/$FAMILY" "$OUT/xo"
+cp "$ROOT"/out/fonts/$FAMILY/*.cpfont "$OUT/fonts/$FAMILY/"
+cp "$BOOK" "$OUT/xo/book.epub"
 echo "staged $OUT:"
-du -sh "$OUT/fonts" "$OUT/book.epub"
-echo "copy the folder to the SD card root:  cp -R \"$OUT\" /Volumes/<SD>/"
+du -sh "$OUT/fonts" "$OUT/xo/book.epub"
+echo "copy both folders to the SD card root:  cp -R \"$OUT\"/* /Volumes/<SD>/"

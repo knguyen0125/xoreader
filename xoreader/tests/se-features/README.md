@@ -94,7 +94,7 @@ Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or 
 
 ### Scripts and font features
 
-| Test | Expected | `ND_Bitter_M_SC` | `ND_Bitter_M_SC_CJK` |
+| Test | Expected | `XO-Bitter` | `XO-Bitter-CJK` |
 |---|---|---|---|
 | Vietnamese text and small caps | All diacritics; small caps with diacritics | **Pass** | **Pass** |
 | Latin Extended | All glyphs | **Pass** | **Pass** |
@@ -146,13 +146,13 @@ Status: **Pass**, **Partial** (the main point is correct, a detail is wrong) or 
 
 | Finding | Effect | Where to look |
 |---|---|---|
-| Fixed: ff, ffi and ffl ligatures | Bitter's ligature glyphs have no codepoint, so the `.cpfont` build left them out. `scripts/figure_blocks.py` now maps them to U+FB00, U+FB03 and U+FB04; the converter then writes the chained pairs (f+f, ﬀ+i, ﬀ+l). | `scripts/figure_blocks.py` |
+| Fixed: ff, ffi and ffl ligatures | Bitter's ligature glyphs have no codepoint, so the `.cpfont` build left them out. `fonts/figures.py` now maps them to U+FB00, U+FB03 and U+FB04; the converter then writes the chained pairs (f+f, ﬀ+i, ﬀ+l). | `fonts/figures.py` |
 | Fixed: whole tables and rows, repeated headers | The table pre-pass also estimates each table's height. A table that fits on one page but not in the space left starts on the next page; a row that does not fit starts on the next page. `<thead>` rows (up to 32 runs, 1 KB of text) repeat at the top of each continued page; the reader option `--no-repeat-thead` turns this off. | `tableStart`, `theadEnd`, `tableRepeatHeader` in `ChapterLayout.cpp` |
 | Fixed: table borders | `border` and `border-top/right/bottom/left` (solid lines, collapsed) on `table`, `tr`, `td` and `th` draw as filled boxes, like the `hr` rule. A table split across pages gets its lines on both pages. The page image limit is 32 higher for these lines. | `tableStart`, `tableEnd`, `tablePageBreak` in `ChapterLayout.cpp` |
 | Fixed: list markers and table columns | Lists get hanging markers from `list-style-type`. A pre-pass over chapters with `<table` measures each column (widest word and widest cell, with the font, small caps included). Cells then sit side by side, sized as a browser's automatic table layout does; a cell that runs past the page continues on the next page in its column. No `colspan` or `rowspan`. | `listStart`, `tableStart`, `TableCollector` in `ChapterLayout.cpp` |
 | Fixed: right margins, centered blocks, top margins | The engine had only a left inset. It now has a right inset, centers blocks with a % `width` or `max-width` and auto side margins (`display: inline-block` counts as a block), keeps the CSS top margin of the first block of a chapter file, and reads a % `margin-top` as a share of the text width. | `pushState` and `latchParagraph` in `ChapterLayout.cpp` |
-| Fixed: old-style figures and fractions | The `.cpfont` build leaves out glyphs without a codepoint. `scripts/figure_blocks.py` adds Bitter's `onum`, `numr` and `dnom` digits at U+EB00–U+EB29. The engine reads `font-variant-numeric`, and maps digits around U+2044 to numerators and denominators. | `text/FigureBlock.h`, `scripts/figure_blocks.py` |
+| Fixed: old-style figures and fractions | The `.cpfont` build leaves out glyphs without a codepoint. `fonts/figures.py` adds Bitter's `onum`, `numr` and `dnom` digits at U+EB00–U+EB29. The engine reads `font-variant-numeric`, and maps digits around U+2044 to numerators and denominators. | `text/FigureBlock.h`, `fonts/figures.py` |
 | Fixed: all small caps and `sup` | `se build` writes `all-small-caps` as `small-caps` + `text-transform: lowercase`. The engine now reads `text-transform`. The superscript raise is now a third of the paragraph size, not of the superscript size. | `text/CaseMap.h`, `ChapterLayout.cpp` |
 | Baseline hides almost all text | The SDK matcher uses only the last part of a selector, so `se.css`'s title-page rule (`... p { position: absolute; left: -999em }`) hides every `p` | SDK FreeInkBook (the reason for ADR 0003) |
-| Missing glyphs | Only Arabic (needs shaping) in `ND_Bitter_M_SC_CJK`; the plain family also lacks Hebrew, CJK, ↩ and emoji. A missing glyph now shows as a box. | `CJK=1 scripts/build-cpfonts.sh` (about 530 MB, 12 sizes) |
+| Missing glyphs | Only Arabic (needs shaping) in `XO-Bitter-CJK`; the plain family also lacks Hebrew, CJK, ↩ and emoji. A missing glyph now shows as a box. | `CJK=1 scripts/build-cpfonts.sh` (about 530 MB, 12 sizes) |
 | Fixed: JPEG white dots | TJpgDec stored unclipped 16-bit gray values; black wrapped to white | `third_party/tjpgd/tjpgd.c` (BYTECLIP) |

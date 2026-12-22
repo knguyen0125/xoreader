@@ -1,4 +1,4 @@
-// XOReader: figure glyph blocks in .cpfont files (scripts/figure_blocks.py).
+// XOReader: figure glyph blocks in .cpfont files (fonts/figures.py).
 //
 // A .cpfont holds only glyphs that have a codepoint, so OpenType figure
 // variants are stored at Private Use codepoints. The font build must use

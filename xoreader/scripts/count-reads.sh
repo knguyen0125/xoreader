@@ -10,7 +10,7 @@ n=0
 for book in "$@"; do
   n=$((n + 1))
   for pages in 0 40; do
-    ( "$ROOT/build/xo-x4/bin/xo-render" --crosspoint --pages $pages --cpfont "${XO_FONT:-$ROOT/out/fonts/ND_Bitter_M_SC_CJK}" \
+    ( "$ROOT/build/xo-x4/bin/xo-render" --crosspoint --pages $pages --cpfont "${XO_FONT:-$ROOT/out/fonts/XO-Bitter-CJK}" \
         --out "$T/$n-$pages" --cache "$T/c$n-$pages" "$book" 2>&1 |
       grep -o "[0-9]* file reads ([^)]*)" | sed "s/^/pages $pages: /; s|\$|  $(basename "$book" | cut -c1-40)|" >"$T/$n-$pages.txt" ) &
   done

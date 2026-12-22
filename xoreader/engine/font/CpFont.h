@@ -74,7 +74,7 @@ class CpFamily {
   uint32_t newPageGlyphs() const { return keptBuf_ != nullptr ? newPageGlyphs_ : 0; }
   bool hasPageGlyphs() const { return keptBuf_ != nullptr; }
 
-  // Adds one size file; the name gives its point size ("ND_Bitter_M_SC_14.cpfont").
+  // Adds one size file; the name gives its point size ("XO-Bitter_14.cpfont").
   bool addFile(const std::string& name, std::unique_ptr<FontFileSource> file);
   // Host helper: adds every *.cpfont file in `dir`, then finish().
   bool loadDir(const std::string& dir, std::string* error);
