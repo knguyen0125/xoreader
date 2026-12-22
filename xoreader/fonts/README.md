@@ -4,9 +4,24 @@ This folder builds the reading fonts of XOReader: `.cpfont` files, one for each 
 
 The source fonts are not in git. The builder downloads them once, from fixed versions, and checks each file with its SHA-256. The downloads go to `../out/font-sources`, the built fonts to `../out/fonts`.
 
-## Build
+## The page
 
-The command line needs Node 24 or newer, and no packages.
+```sh
+fonts/page.sh
+```
+
+This opens the font builder in the browser: select a family or own font files, look at book pages, build, and save to the SD card or as a ZIP file. The first start installs Vite and compiles the engine for the preview (Docker, about 10 s). The font files stay on the computer.
+
+| Topic | How it works |
+|---|---|
+| Preview | The pages come from XOReader's engine, so their pixels are the pixels of the X4. It also shows own text or an EPUB file. |
+| Advanced | Weight of variable fonts, fit to the pixels, darker edges, even spaces, small caps, figures, fallback fonts for each style, more characters. |
+| Save these settings | A `.json` file for the page and for `fonts/build.sh --recipe`. |
+| Save to the SD card | Chrome and Edge only. Other browsers download a ZIP file. |
+
+## The command line
+
+It needs Node 24 or newer, and no packages.
 
 ```sh
 fonts/build.sh                 # every family without CJK (about 10 s)
@@ -49,7 +64,10 @@ The file format is the same (`.cpfont` version 4), so XOReader also reads the fo
 | `src/core/kerning.ts`, `cpfont.ts` | kerning classes, and the file format |
 | `src/core/blocks.ts` | the private characters; they must agree with `SmallCapsBlock.h` and `FigureBlock.h` of the engine |
 | `wasm/` | FreeType and HarfBuzz as WebAssembly: draws the letters, and fixes the weight of a variable font. `wasm/build.sh` needs Docker; its result is in git |
+| `src/core/sample.ts`, `zip.ts` | the sample book of the preview, ZIP files |
 | `src/cli.ts`, `src/node/` | the command line |
+| `index.html`, `src/page/`, `vite.config.ts` | the page. `build.worker.ts` builds, `preview.worker.ts` draws the pages |
+| `../sim/web/`, `../scripts/build-web.sh` | the engine for the browser |
 | `tests/` | `node --test fonts/tests/` |
 
 `../tests/golden/fonts.sha256` has the SHA-256 of each file of XO-Bitter and XO-NotoSans. `test.sh` builds some of them again and compares.

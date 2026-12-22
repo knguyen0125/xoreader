@@ -1,7 +1,7 @@
 // A recipe says everything about a family: its font files, fallback fonts,
 // characters, sizes and options. The page and the command line make recipes,
 // and buildRecipe turns one into .cpfont files, one size at a time.
-import { type DrawOptions, type StyleSources, buildSize } from './build.ts'
+import { type BuildCalls, type DrawOptions, type StyleSources, buildSize } from './build.ts'
 import { instance } from './ft.ts'
 import { fontRanges, parseRanges } from './ranges.ts'
 import { FontSource } from './source.ts'
@@ -82,8 +82,15 @@ export class OpenRecipe {
     }
   }
 
-  build(size: number, log?: (line: string) => void, progress?: (done: number) => void): Uint8Array {
-    return buildSize(this.styles, size, fontRanges(this.recipe.characters), this.recipe.options, log, progress)
+  build(size: number, calls?: BuildCalls): Uint8Array<ArrayBuffer> {
+    return buildSize(this.styles, size, fontRanges(this.recipe.characters), this.recipe.options, calls)
+  }
+
+  /** The characters of `text` that the regular style will not have, without the private ones. */
+  missing(text: Set<number>): number[] {
+    const ranges = fontRanges(this.recipe.characters)
+    return [...text].filter((cp) => cp > 0x20 && !(cp >= 0xe000 && cp <= 0xf8ff) && !(cp >= 0xfb00 && cp <= 0xfb06) &&
+      cp !== 0xad && !(ranges.some(([s, e]) => cp >= s && cp <= e) && this.styles[0].sources.some((f) => f.glyphs.has(cp))))
   }
 
   free(): void {

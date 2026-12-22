@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>XOReader font builder</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6'/><text x='16' y='23' font-family='Georgia' font-size='21' fill='white' text-anchor='middle'>x</text></svg>" />
+    <link rel="stylesheet" href="/src/page/style.css" />
+  </head>
+  <body>
+    <header>
+      <h1>XOReader font builder</h1>
+      <p>Makes <code>.cpfont</code> files for the X4 from TTF and OTF fonts. The font files stay on this computer.</p>
+    </header>
+    <main>
+      <form id="form" novalidate aria-label="Font family">
+        <section aria-labelledby="h-font">
+          <h2 id="h-font">Font</h2>
+          <fieldset id="start"><legend>Start from</legend></fieldset>
+          <div id="drop">
+            <label for="files" class="button">Choose font files</label>
+            <input id="files" type="file" multiple accept=".ttf,.otf" class="visually-hidden" />
+            <span>or drop them here. Regular, bold and italic are found from the names in the files.</span>
+          </div>
+          <p id="files-error" class="error" role="alert"></p>
+          <div id="styles"></div>
+          <div class="field">
+            <label for="name">Name on the X4</label>
+            <input id="name" name="name" type="text" required maxlength="31" autocomplete="off" spellcheck="false" aria-describedby="name-error" />
+            <p id="name-error" class="error" role="alert"></p>
+          </div>
+        </section>
+
+        <section aria-labelledby="h-characters">
+          <h2 id="h-characters">Characters and sizes</h2>
+          <fieldset id="groups">
+            <legend>Languages</legend>
+            <p class="hint">Always included: Latin with Vietnamese, Greek, Cyrillic, punctuation and signs.</p>
+          </fieldset>
+          <fieldset id="sizes">
+            <legend>Sizes in pt</legend>
+            <p class="hint">XOReader uses other sizes than the text size for headings, notes and drop caps. All 12 sizes give the best pages.</p>
+          </fieldset>
+        </section>
+
+        <details id="advanced">
+          <summary>Advanced</summary>
+          <fieldset id="axes"><legend>Weight</legend></fieldset>
+          <fieldset id="letters">
+            <legend>Letters</legend>
+            <div class="field">
+              <label for="hinting">Fit to the pixels</label>
+              <select id="hinting">
+                <option value="auto">Automatic: straight, even stems</option>
+                <option value="font">As the font says</option>
+                <option value="none">Off: exact shapes, softer edges</option>
+              </select>
+            </div>
+            <div class="check"><input id="darken" type="checkbox" /><label for="darken">Darker edges</label></div>
+            <div class="check"><input id="recentre" type="checkbox" /><label for="recentre">Even spaces between fitted letters</label></div>
+          </fieldset>
+          <fieldset id="features">
+            <legend>Small caps and figures</legend>
+            <div class="field">
+              <label for="smallCaps">Small caps</label>
+              <select id="smallCaps">
+                <option value="font">Of the font, else resized capitals</option>
+                <option value="resized">Always resized capitals</option>
+                <option value="none">None</option>
+              </select>
+            </div>
+            <div class="check"><input id="figures" type="checkbox" /><label for="figures">Old-style figures and fractions, when the font has them</label></div>
+          </fieldset>
+          <fieldset id="fallback">
+            <legend>Fallback fonts</legend>
+            <p class="hint">They supply the characters that the font does not have. The first font with the character is used: the fonts of the style, then the ones of regular, then the ones for all styles.</p>
+            <div id="fallback-lists"></div>
+          </fieldset>
+          <div class="field">
+            <label for="more">More characters</label>
+            <input id="more" type="text" autocomplete="off" spellcheck="false" aria-describedby="more-hint more-error" />
+            <p id="more-hint" class="hint">Numbers of characters or ranges, for example 0x2C60-0x2C7F, 0xA7FF</p>
+            <p id="more-error" class="error" role="alert"></p>
+          </div>
+          <div class="row">
+            <button type="button" id="save-recipe">Save these settings</button>
+            <label for="load-recipe" class="button">Load settings</label>
+            <input id="load-recipe" type="file" accept=".json" class="visually-hidden" />
+          </div>
+        </details>
+
+        <section aria-labelledby="h-build">
+          <h2 id="h-build">Build</h2>
+          <button type="submit" id="build" class="primary">Build fonts</button>
+          <button type="button" id="cancel" hidden>Cancel</button>
+          <div id="progress" hidden>
+            <label for="bar" id="bar-label"></label>
+            <progress id="bar" max="1"></progress>
+          </div>
+          <p id="status" role="status"></p>
+          <div id="result" hidden>
+            <ul id="files-made"></ul>
+            <div class="row">
+              <button type="button" id="to-folder" class="primary">Save to the SD card or a folder</button>
+              <button type="button" id="to-zip">Download as ZIP</button>
+            </div>
+            <ol class="steps">
+              <li>Put the family folder in <code>/fonts</code> on the SD card. When the root of the card is selected, the page does this.</li>
+              <li>On the X4, open Settings, Reader, Text Settings, and select the family.</li>
+            </ol>
+          </div>
+        </section>
+      </form>
+
+      <section id="preview" aria-labelledby="h-preview">
+        <h2 id="h-preview">Preview</h2>
+        <div class="row" id="view">
+          <div class="inline"><label for="size">Text</label><select id="size"></select></div>
+          <div class="check"><input id="smooth" type="checkbox" /><label for="smooth">Smooth text</label></div>
+          <span class="turn">
+            <button type="button" id="previous" aria-label="Previous page">‹</button>
+            <span id="where"></span>
+            <button type="button" id="next" aria-label="Next page">›</button>
+          </span>
+        </div>
+        <div id="device"><canvas id="page" width="480" height="800" role="img" aria-label="A book page with this font"></canvas></div>
+        <p id="preview-note" role="status"></p>
+        <details>
+          <summary>Other text</summary>
+          <div class="field">
+            <label for="text">Own text</label>
+            <textarea id="text" rows="4"></textarea>
+          </div>
+          <div class="row">
+            <label for="book" class="button">Open an EPUB book</label>
+            <input id="book" type="file" accept=".epub" class="visually-hidden" />
+            <button type="button" id="sample" hidden>Back to the sample</button>
+          </div>
+        </details>
+      </section>
+    </main>
+    <script type="module" src="/src/page/main.ts"></script>
+  </body>
+</html>

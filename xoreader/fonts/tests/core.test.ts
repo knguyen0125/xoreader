@@ -9,6 +9,8 @@ import { loadFontCore } from '../src/core/ft.ts'
 import { kernClasses } from '../src/core/kerning.ts'
 import { fontRanges, parseRanges, without } from '../src/core/ranges.ts'
 import { readCpfont } from '../src/core/read.ts'
+import { bookCharacters, charactersOf, sampleBook } from '../src/core/sample.ts'
+import { unzipText } from '../src/core/zip.ts'
 import { OpenRecipe, type Recipe, checkName, fontsOf } from '../src/core/recipe.ts'
 import { ROOT, sourceFile } from '../src/node/files.ts'
 
@@ -128,6 +130,40 @@ test('a font that supplies only some characters', () => {
     styles: { regular: { font: 'bitter.ttf', only: '0x41-0x43' } }, fallback: {}, common: [], characters: '0x41-0x5A',
   }, { smallCaps: 'none', figures: false })
   assert.deepEqual(styles[0].ranges, [[0x41, 0x43]])
+})
+
+test('figures never come from a fallback font', () => {
+  // Noto Sans Symbols2 has digits, but no old-style ones. Noto Serif has both.
+  const fallback = { regular: [{ font: 'noto-serif.ttf', axes: { wght: 500 } }] }
+  const figure = (font: string, only?: string) =>
+    build({ styles: { regular: { font, only } }, fallback, common: [], characters: '0x20-0x7E' }, {}).styles[0].glyph(0xeb03)
+  assert.equal(figure('NotoSansSymbols2-Regular.ttf'), null)
+  assert.ok(figure('bitter.ttf'))
+  assert.ok(figure('bitter.ttf', '0x41-0x5A'), 'the font of the digits supplies them')
+})
+
+test('a build for a preview has the same letters', () => {
+  const recipe = FAMILIES[0].recipe
+  const fonts = new OpenRecipe(recipe, (font) => bytes[font])
+  const only = charactersOf(['Office <i>12</i> &#8212; Việt'])
+  const small = readCpfont(fonts.build(12, { only }))
+  const full = readCpfont(fonts.build(12))
+  fonts.free()
+  for (const c of [...'OfficeVệt12—', smallCap('f'), 0xeb01, 0xfb00]) {
+    const cp = typeof c === 'number' ? c : c.codePointAt(0)!
+    small.styles.forEach((style, i) => assert.deepEqual(style.glyph(cp), full.styles[i].glyph(cp), `U+${cp.toString(16)}`))
+  }
+  assert.equal(small.styles[0].glyph('Q'.charCodeAt(0)), null)
+})
+
+test('ZIP: the sample book can be read back, also a compressed one', async () => {
+  const [text, languages] = await unzipText(sampleBook(), /p\d\.xhtml$/)
+  assert.match(text, /The Lamp Room/)
+  assert.match(languages, /Tiếng Việt/)
+  assert.match((await unzipText(sampleBook('a < b & c\n\nnew'), /xhtml/))[0], /a &#60; b &#38; c<\/p>\n<p>new/)
+  const book = readFileSync(`${ROOT}/build/se-probe.epub`)
+  assert.ok((await bookCharacters(book)).size > 60)
+  await assert.rejects(unzipText(new Uint8Array(50), /x/), /Not an EPUB/)
 })
 
 test('wrong files and names', () => {

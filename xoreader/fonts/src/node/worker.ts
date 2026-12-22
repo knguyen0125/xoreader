@@ -22,7 +22,7 @@ parentPort!.on('message', ({ recipe, size, dir }: Job) => {
     open = { name: recipe.name, fonts: new OpenRecipe(recipe, (font) => readFileSync(paths[font])) }
   }
   const notes = new Set<string>()
-  const data = open.fonts.build(size, (line) => notes.add(line))
+  const data = open.fonts.build(size, { log: (line) => notes.add(line) })
   mkdirSync(dir, { recursive: true })
   writeWhole(join(dir, fileName(recipe, size)), data)
   parentPort!.postMessage({ bytes: data.length, notes: [...notes] })

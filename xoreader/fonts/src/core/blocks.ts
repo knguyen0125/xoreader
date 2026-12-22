@@ -62,4 +62,6 @@ export const SMALL_CAPS_END = SMALL_CAPS + LETTERS.length - 1
 
 export const isSmallCap = (cp: number) => cp >= SMALL_CAPS && cp <= SMALL_CAPS_END
 export const isFigure = (cp: number) => cp >= FIGURES_START && cp <= FIGURES_END
-export const isFLigature = (cp: number) => cp === 0xfb00 || cp === 0xfb03 || cp === 0xfb04
+
+/** The normal digit of an old-style or fraction figure; undefined for other characters. */
+export const digitOf = (cp: number) => (isFigure(cp) && (cp & 15) < 10 ? 0x30 + (cp & 15) : undefined)

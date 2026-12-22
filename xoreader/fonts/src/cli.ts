@@ -4,7 +4,7 @@
 //   fonts/build.sh XO-Bitter-CJK        one family of src/core/families.ts
 //   fonts/build.sh --sizes 14 XO-Bitter only some sizes
 //   fonts/build.sh --list
-//   fonts/build.sh --recipe my.json     a recipe that the page saved
+//   fonts/build.sh --recipe my.json     settings that the page saved, with the font files next to it
 //   fonts/build.sh --name MyFont --regular a.ttf [--bold b.ttf] [--italic c.ttf] [--bolditalic d.ttf] [--cjk]
 //                                       a family from any TTF or OTF files
 //
@@ -12,7 +12,7 @@
 // /fonts on the SD card. Files that exist are not built again.
 import { existsSync, readFileSync } from 'node:fs'
 import { availableParallelism, totalmem } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { Worker } from 'node:worker_threads'
 import { COMMON, COMMON_CJK, CJK, FAMILIES, LATIN, SERIF_FALLBACK, SIZES, SOURCES, withCjk } from './core/families.ts'
@@ -42,7 +42,13 @@ if (args.list) {
 const isCjk = (recipe: Recipe) => recipe.characters.includes('cjk-')
 
 function recipes(): Recipe[] {
-  if (args.recipe) return [JSON.parse(readFileSync(args.recipe, 'utf8')) as Recipe]
+  if (args.recipe) {
+    // Own font files are next to the recipe.
+    const recipe = JSON.parse(readFileSync(args.recipe, 'utf8')) as Recipe
+    const refs = [...Object.values(recipe.styles), ...Object.values(recipe.fallback).flat(), ...recipe.common]
+    for (const ref of refs) if (!SOURCES[ref.font]) ref.font = resolve(dirname(args.recipe), ref.font)
+    return [recipe]
+  }
   if (args.name) {
     if (!args.regular || positionals.length) fail('--name needs --regular, and no family of the list')
     const styles = Object.fromEntries(STYLES.filter((s) => args[s]).map((s) => [s, { font: resolve(args[s]!) }]))

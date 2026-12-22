@@ -1,6 +1,6 @@
 # Render text with a hybrid glyph path
 
-* Status: proposed
+* Status: superseded by [ADR 0004](0004-build-fonts-with-one-typescript-program.md) (2026-12-22): the `.cpfont` format stays, without a shaper on the X4. The measurements and the comparison of the options stay valid.
 * Deciders: XOReader project owner
 * Date: 2026-12-20
 

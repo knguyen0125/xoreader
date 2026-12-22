@@ -92,7 +92,7 @@ export const SERIF_FALLBACK: Recipe['fallback'] = {
 }
 
 /** LXGW WenKai for Chinese: only these characters, or it would also supply Latin letters. */
-const WENKAI: Record<'regular' | 'medium', FontRef> = {
+export const WENKAI: Record<'regular' | 'medium', FontRef> = {
   regular: { font: 'wenkai-regular.ttf', only: 'cjk-sc, cjk-tc' },
   medium: { font: 'wenkai-medium.ttf', only: 'cjk-sc, cjk-tc' },
 }
@@ -107,6 +107,9 @@ export function withCjk(fallback: Recipe['fallback']): Recipe['fallback'] {
 
 const refs = (...fonts: string[]): FontRef[] => fonts.map((font) => ({ font }))
 export const COMMON = refs('NotoSans-Regular.ttf', 'NotoSansSymbols-Regular.ttf', 'NotoSansSymbols2-Regular.ttf')
+/** Also mathematical signs, which Noto Sans does not have. Noto Serif has them. */
+export const COMMON_MATH = refs(
+  'NotoSans-Regular.ttf', 'NotoSansMath-Regular.ttf', 'NotoSansSymbols-Regular.ttf', 'NotoSansSymbols2-Regular.ttf')
 export const COMMON_CJK = refs(...Object.keys(FALLBACKS))
 
 const bitter: Recipe = {
@@ -143,6 +146,7 @@ export const FAMILIES: { recipe: Recipe; about: string }[] = [
         bolditalic: { font: 'noto-sans-italic.ttf', axes: { wght: 700 } },
       },
       fallback: {},
+      common: COMMON_MATH,
     },
     about: 'Noto Sans: the default font, with small caps, old-style figures and all sizes',
   },

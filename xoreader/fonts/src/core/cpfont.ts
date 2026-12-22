@@ -35,7 +35,7 @@ const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every(
  * of its own style and cannot be negative, so an image is stored with the last
  * style that uses it. Readers that check only the end of the file accept this.
  */
-export function writeCpfont(styles: StyleData[], flags: number, share: boolean): Uint8Array {
+export function writeCpfont(styles: StyleData[], flags: number, share: boolean): Uint8Array<ArrayBuffer> {
   // The image that stands for each glyph's image, and the last style that uses it.
   const owner = new Map<Uint8Array, number>()
   const images = styles.map((style) => style.glyphs.map((g) => g.data))

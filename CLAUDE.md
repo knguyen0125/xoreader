@@ -6,7 +6,7 @@ This file tells a new agent (or person) what XOReader is, what is done, how to b
 
 **Rule: keep this file current.** When a change adds a feature, a measurement, a pitfall or an open task, update the matching section in the same commit. Update the "Last updated" line.
 
-Last updated: 2026-12-22 (source positions, clippings, landscape, Noto Sans as the default font, text files).
+Last updated: 2026-12-22 (font builder with a page, smaller CJK fonts, XO-NotoSans).
 
 ## 1. What XOReader is
 
@@ -33,7 +33,8 @@ Paths below are relative to `xoreader/`, but `src/...`, `lib/...` and `platformi
 | Reader core (book open, layout cache, page drawing) | `sim/core/reader.{h,cpp}` |
 | Host tools: `xo-render`, `xo-sim`, `se-probe` | `sim/` |
 | Firmware part | `src/activities/reader/Xo*.{h,cpp}`, `EpubReaderActivity.cpp` (`renderBookXo`, `prepareXo`), `env:xoreader` in `platformio.ini` |
-| Font build (scripts only; it downloads the sources) | `fonts/` (`fonts/README.md`) |
+| Font builder (TypeScript: a page with a preview, and a command line; it downloads the sources) | `fonts/` (`fonts/README.md`) |
+| The engine for a browser (the preview of the font builder) | `sim/web/`, `scripts/build-web.sh` |
 | Decisions (ADRs) | `decisions/` |
 | Report of the night of 2026-12-22 (memory, speed, endnotes, dictionary), for people | link in `xoreader/NOTES.local.md` |
 | Test books | `tests/se-probe/` (28 CSS checks), `tests/se-features/` (feature book with a checklist) |
@@ -47,7 +48,7 @@ Paths below are relative to `xoreader/`, but `src/...`, `lib/...` and `platformi
 |---|---|
 | CSS | Selectors and cascade origins, `:not()`, `:has()` (chapter pre-pass), `[attr^= $= *=]`, `::first-letter` drop caps, `letter-spacing`, `line-height` (book CSS followed; the reader's `--line-height` overrides), % `text-indent`, negative margins, `visibility`. Settings are a user-origin stylesheet. `text-transform`, `sup`/`sub` at 0.75 em, centered blocks, insets, % top margins, lists, tables (borders, whole rows, repeated `thead`), `!important` stored apart. The built-in sheet is in flash (`BuiltInSheet.inc`). |
 | Text | Anti-aliasing is a reader option, **off by default** (`Options.antialias`; host `--aa`; on the X4 in Text Settings). Off: black and white, ink at ≥ 50 % coverage (`FrameFormat::X4Sharp`). On: aa4, 4 gray levels. Size in pt (default 14). Glyph positions in 1/16 px. Hyphenation off by default. |
-| Fonts | `.cpfont` read on demand through small caches. Real small caps, old-style and fraction figures, ff/ffi/ffl ligatures (U+EB00 blocks and U+FB00–FB04 from `fonts/figures.py`). |
+| Fonts | `.cpfont` read on demand through small caches. Real small caps, old-style and fraction figures, ff/ffi/ffl ligatures (U+EB00 blocks and U+FB00–FB04, `fonts/src/core/source.ts`). Families: `XO-Bitter`, `XO-Bitter-CJK` (266 MB, was 556 MB: equal images are stored once), `XO-NotoSans` (Noto Sans with small caps, old-style figures and 12 sizes). |
 
 ### Product POC: CrossPoint with the XOReader engine
 
@@ -195,6 +196,7 @@ New after the night of 2026-12-22:
 - **The families of CrossPoint's Manage Fonts are tested on the Mac only** (Literata, Alegreya, NotoSansSC: 6 sizes from 8 to 18 pt, no small caps).
 - **`xoreader-fonts` on GitHub:** a release with the built fonts and a manifest, for Manage Fonts. Human wants it at the end of this work, after a separate approval.
 - **Side indents of quotes and lists** (2 em and 1.5 em): Human thinks that they are a little too large on the X4, and put this aside for now.
+- **Font builder:** a public website and a release of fonts are not decided. In the family without CJK, 1.2 s from a change to the new preview page (12 sizes are built).
 - **Font file format:** records and images of common letters next to each other would cut the remaining reads of cold pages.
 
 Older items:
@@ -208,7 +210,7 @@ Older items:
 6. **Layout speed.** Cold chapter layout is 0.3–3 s (an advance table is one idea).
 7. (Done: anti-aliasing is in Text Settings.)
 8. (Done or dropped with the POC report.)
-9. **ADR 0001 (accepted): hybrid glyph path with a new `.xofont` format and its own converter.** Production quality, with a local `test.sh`. KOReader-like search is not in scope. The X4 limits it waited for are now known (section 5).
+9. (Done or dropped: ADR 0004 replaces ADR 0001. An own font builder, the `.cpfont` format stays, no shaper on the X4.)
 10. **Later:** reading position saved over restarts, a book block for very long books (the 642-chapter book needs 140 KB), refresh-frequency setting (the user chose a full refresh every 10th page), a reader UI (the spike has none).
 
 ## 3. Build and test (host)
@@ -304,7 +306,7 @@ These numbers come from the "spike", with another memory set-up. Section 2 has t
 32. **Cache files are written under a temporary name and renamed when complete.** On FAT, a file that a power loss cuts off while it is rewritten in place can stay broken for good (CrossPoint issue #2275).
 33. **An empty object file breaks the link, not the build.** A stopped PlatformIO build left 0-byte `.o` files in `.pio` and in `.cache`; the next link reported missing symbols of unrelated code. Delete the 0-byte files in both folders and build again.
 34. **Never write `fonts.bin` or `glyphs.bin` from empty caches.** The writer replaces the file. Check first that the caches are in use (`layoutCachesInUse`).
-35. **Fonts:** `.cpfont` files come from `fonts/build.sh`. Ligatures and figure blocks come from `fonts/figures.py`. The output must stay byte for byte the same for the same sources: the golden pages use it. The fonts use autohinting and `--darken-aa`, so about 84 % of ink pixels are black.
+35. **Fonts:** `.cpfont` files come from `fonts/build.sh` or the page (`fonts/page.sh`): the same code, the same bytes. The output must stay byte for byte the same for the same sources (`tests/golden/fonts.sha256`): the golden pages use it. The fonts use autohinting and darker edges, so about 84 % of ink pixels are black. The pixels depend on the version of FreeType, on HarfBuzz in it, and on `BEZIER_USE_DDA` (`fonts/wasm/build.sh`).
 36. **Never send blind keys to the X4.** Keys sent during a restart got lost, the next ones opened File Transfer and "Join Network", and the X4 tried a saved Wi-Fi network. `x4-drive.py` now asks for the open screen before each key and drops the rest on another screen. Menus remember their last row: take a screenshot before Confirm (`NEXT`, `CONFIRM` without one set a bookmark on 2026-12-22). A screenshot during background work or a page draw is incomplete or cut at the right edge: wait for `[PREP] end`.
 37. **Free the layout's font tables before an image decode.** The decoder takes about 40 KB of heap next to the lent frame buffer. With the tables still loaded, "Prepare Book" left only 17.8 KB free.
 38. **The page index of a layout has 8 KB, and large text needs more.** A chapter with more than 640 pages failed at its end, after the complete layout, and showed "20/0". The writer now moves full index parts into the page file (`PageCacheWriter::spillOldestChunk`). Test layout changes with a large size and line height too, not only at 14 pt.
@@ -312,6 +314,8 @@ These numbers come from the "spike", with another memory set-up. Section 2 has t
 40. **Low memory: the limits.** `Reader::setMemoryLeft` tells the engine the free heap. Below 24 KB a stopped layout ends instead of a pause (its pages stay), below 72 KB an image decode goes without the stylesheet, and below 12 KB no further chapter is laid out ahead (`prepareAhead`). The `[PREP]` and `[LAYOUT]` log lines end with the lowest free memory of that piece of work: look there first. `Min Free` is of the whole time since the start.
 41. **An XML pass outside the layout takes 10 KB of heap.** Give it a pool in the lent block (`ScanPool` in `extractChapterFiles`). The search for images did not, and took Book E down to 4.9 KB.
 42. **On a line, move the pen in 1/16 px and round only the position of a run.** Whole pixels for each word and space added up: with 15 words, a justified line ended 6 px too far to the right (`placeLine`, `emitSeg`).
+47. **A size that a glyph changes must not stay for the next one.** The old Python font build drew small caps from capitals at 83 % of the size, and then "ff" and the figures in italic at the same 83 %. A comparison with a second implementation found it.
+48. **Two sessions of Claude in one folder disturb each other** (2026-12-22: staged files, reference pages, fonts in `out/`). Look at `git status` before each commit. Use `git worktree add .claude/worktrees/NAME` for the second one. It needs the submodule, `out/fonts` and `tests/golden/corpus.local.txt`.
 
 ## 7. Working agreements with the user
 

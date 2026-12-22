@@ -35,6 +35,7 @@ export class FontSource {
   readonly resized = new Set<number>()
   readonly scale: number
   readonly realSmallCaps: number
+  private units: { wanted: string; pairs: PairMap } = { wanted: '', pairs: new Map() }
 
   constructor(bytes: Uint8Array, label: string, options: SourceOptions) {
     this.label = label
@@ -112,7 +113,10 @@ export class FontSource {
     }
     const scale = (points * 150) / 72 / this.tables.unitsPerEm
     const out: PairMap = new Map()
-    for (const [key, units] of this.tables.kerning(new Set(byGlyph.keys()))) {
+    // Every size has the same characters, so the tables are read once.
+    const wanted = [...byGlyph.keys()].join()
+    if (this.units.wanted !== wanted) this.units = { wanted, pairs: this.tables.kerning(new Set(byGlyph.keys())) }
+    for (const [key, units] of this.units.pairs) {
       const value = int8(roundEven(units * scale * 16))
       if (!value) continue
       for (const left of byGlyph.get(Math.floor(key / 65536))!) {

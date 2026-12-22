@@ -2,6 +2,7 @@
 // it, and collects kerning and ligatures.
 import {
   F_LIGATURES, FIGURES_END, FIGURES_FLAG, FIGURES_START, SMALL_CAPS, SMALL_CAPS_END, SMALL_CAPS_FLAG,
+  digitOf,
 } from './blocks.ts'
 import { type StyleData, writeCpfont } from './cpfont.ts'
 import { AUTOHINT, DARKEN, type GlyphImage, NO_HINTING, RECENTRE } from './ft.ts'
@@ -36,10 +37,18 @@ function withBlocks(ranges: Range[], options: DrawOptions): Range[] {
   return out.sort((a, b) => a[0] - b[0])
 }
 
+export interface BuildCalls {
+  log?: (line: string) => void
+  /** 0 to 1 */
+  progress?: (done: number) => void
+  /** For a preview: no other characters, private ones included. */
+  only?: Set<number>
+}
+
 export function buildSize(
   styles: StyleSources[], points: number, ranges: Range[], options: DrawOptions,
-  log: (line: string) => void = () => {}, progress: (done: number) => void = () => {},
-): Uint8Array {
+  { log = () => {}, progress = () => {}, only }: BuildCalls = {},
+): Uint8Array<ArrayBuffer> {
   const flags = (options.hinting === 'auto' ? AUTOHINT : options.hinting === 'none' ? NO_HINTING : 0) |
     (options.recentre ? RECENTRE : 0) | (options.darken ? DARKEN : 0)
   const wanted = withBlocks(ranges, options)
@@ -56,7 +65,14 @@ export function buildSize(
       let open = false
       for (let cp = start; cp <= end; cp++) {
         if (++done % 2048 === 0) progress(done / total)
-        const s = sources.findIndex((source) => source.glyphs.has(cp))
+        if (only && !only.has(cp)) {
+          open = false
+          continue
+        }
+        // Old-style figures come from the font that has the digits, or not at all.
+        const digit = digitOf(cp)
+        const own = digit === undefined ? undefined : sources.find((source) => source.glyphs.has(digit))
+        const s = sources.findIndex((source) => source.glyphs.has(cp) && (!own || source === own))
         if (s < 0) {
           open = false
           continue
