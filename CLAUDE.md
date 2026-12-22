@@ -21,7 +21,7 @@ XOReader is a custom firmware for Xteink-class e-readers that focuses on typogra
 
 `AGENTS.md` is CrossPoint's guide, unchanged. Its technical rules (HAL, activities, memory, translations) are a good reference for work in `src/` and `lib/`. Its process rules (handoff, four reviews, pull requests) are for contributions to CrossPoint, not for XOReader.
 
-The engine was in the repository `crosspoint-plugin` until 2026-12-22. Its history is part of this repository now. Restore points: the tags `v0.1.0-night-100kb` and `before-one-repo` in both old repositories. The old test firmware for the X4 (the "spike"), the baseline build with the unchanged SDK engine and the POC report are only in the history (`git show 5397875:device/x4-spike/README.md`).
+The engine was in the repository `crosspoint-plugin` until 2026-12-22. Its history is part of this repository now. Restore points: the tags `v0.1.0-night-100kb` and `before-one-repo` in both old repositories. The history was cleaned on 2026-12-22 (names of books, private links, pictures of book pages): all commits have new numbers. The old ones are only on Human's Mac, in these tags and in `xoreader/out/git-backup/`. **Never push tags or all branches: push only the branch `xoreader-engine`.** The old test firmware for the X4 (the "spike"), the baseline build with the unchanged SDK engine and the POC report are only in the history (`git show bb3c4100:device/x4-spike/README.md`).
 
 Paths below are relative to `xoreader/`, but `src/...`, `lib/...` and `platformio.ini` are CrossPoint's.
 
@@ -145,7 +145,7 @@ Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the no
 | Background work stops after a press | 0-62 ms, 129 ms at most |
 | Prepare Book, Book N (65 chapters, 11 of them laid out before) | 97 s |
 
-| Pause, measured on the X4 (2026-12-22, Book V, empty cache, commit `3136e4e6`) | Result |
+| Pause, measured on the X4 (2026-12-22, Book V, empty cache, commit `00dcd506`) | Result |
 |---|---|
 | Cost of a pause | load 29-32 ms + save 46-54 ms: median 78 ms, 83 ms at most (22 pauses) |
 | From a press to the end of the background work | 50-60 ms, 88 ms at most |
@@ -173,7 +173,7 @@ Drive the X4 from the Mac: `scripts/x4-drive.py` flashes, records and sends line
 
 ### Device state now
 
-The X4 runs the firmware with clippings, landscape and Noto Sans of 2026-12-22 (copy: `out/x4-backup/xoreader-clippings-landscape.bin`; the one before: `xoreader-text-settings.bin`). It reads its fonts from `/fonts/XO-Bitter-CJK`. Older firmware needs them in `/xo/fonts` with their old names (`ND_Bitter_M_SC_CJK_14.cpfont`...): move them back first (`CMD:MV`). Older versions: `out/x4-backup/xoreader-pause.bin` (commit `3136e4e6`), `xoreader-prepare-ahead.bin` (`efc34f32`), `xoreader-v0.1.0-night-100kb.bin`; CrossPoint 2.1.0: `crosspoint-2.1.0-x3-x4.bin`.
+The X4 runs the firmware with clippings, landscape and Noto Sans of 2026-12-22 (copy: `out/x4-backup/xoreader-clippings-landscape.bin`; the one before: `xoreader-text-settings.bin`). It reads its fonts from `/fonts/XO-Bitter-CJK`. Older firmware needs them in `/xo/fonts` with their old names (`ND_Bitter_M_SC_CJK_14.cpfont`...): move them back first (`CMD:MV`). Older versions: `out/x4-backup/xoreader-pause.bin` (commit `00dcd506`), `xoreader-prepare-ahead.bin` (`7edb8677`), `xoreader-v0.1.0-night-100kb.bin`; CrossPoint 2.1.0: `crosspoint-2.1.0-x3-x4.bin`.
 
 ### To-do (in priority order)
 
