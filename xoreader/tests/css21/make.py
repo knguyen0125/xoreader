@@ -48,6 +48,28 @@ new line</p>
 </div>
 """)
 
+def fill(times):
+    return "<p>" + "This is text that fills the page, so that the next part comes near its end. " * times + "</p>"
+
+
+CHAPTERS["page-breaks"] = ("""
+.new { page-break-before: always } .end { page-break-after: always } .whole { page-break-inside: avoid; margin: 1em 0 }
+.top { page-break-before: always; margin-top: 4em } .near { page-break-before: avoid }
+""", """
+<p class="x">Expected: the heading is on the next page, above its text.</p>""" + fill(6) + """
+<h3>A heading stays with its text</h3>
+<p>The first paragraph below the heading. It is long enough for three lines, so it can be divided.</p>
+<p class="x">Expected: the next block is whole, on one page.</p>""" + fill(3) + """
+<div class="whole"><p>One.</p><p>Two.</p><p>Three.</p><p>Four.</p><p>Five.</p><p>Six, the last line of the block.</p></div>
+<p class="new">Expected: this paragraph starts a page.</p>
+<p class="end">Expected: the page ends here.</p>
+<p>Expected: this paragraph starts a page.</p>
+<h3 class="top">Expected: a new page, with a margin of 4 em at its top</h3>
+<p>Text.</p>""" + fill(6) + """<p>Expected: this line is with the next one.</p><p class="near">Expected: this line is with the one before.</p>
+<h2>Two headings</h2>
+<h3>stay together</h3>
+""" + fill(2))
+
 BASE = """
 body { text-align: justify } p { margin: 0; text-indent: 1em } p.x { margin: 1em 0 .3em 0; text-indent: 0; font-style: italic; text-align: left }
 """

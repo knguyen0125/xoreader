@@ -899,6 +899,7 @@ class LayoutEngine : public XmlHandler {
     root.insetPx = 0;
     root.letterSpacingPct = 0;
     root.whiteSpace = 0;
+    root.orphans = root.widows = 0;
     root.lineHeightPct = 0;
     root.rightInsetPx = 0;
     root.transform = 0;
@@ -1046,7 +1047,11 @@ class LayoutEngine : public XmlHandler {
       }
     } else if (strcmp(local, "hr") == 0) {
       flushParagraph();
-      if (decl.displayNone != 1) placeRule(decl);
+      if (decl.displayNone != 1) {
+        if (decl.breakBefore == 1) forcePageBreak();
+        placeRule(decl);
+        if (decl.breakAfter == 1) forcePageBreak();
+      }
     } else if (strcmp(local, "br") == 0) {
       if (decl.displayNone != 1 && !stack_[stackTop_].displayNone) {
         place_ = sourceChars_;
@@ -1054,6 +1059,7 @@ class LayoutEngine : public XmlHandler {
       }
     } else if (block) {
       flushParagraph();
+      if (tracked) breakStart(decl);
       latchParagraph(local, decl);
     } else {
       noteStyleChange();  // inline element may have changed flags/size
@@ -1094,6 +1100,7 @@ class LayoutEngine : public XmlHandler {
       const int32_t bottom = cssBottomPx_[cssDepth_ - 1];
       if (bottom > carryBeforePx_) carryBeforePx_ = bottom;
     }
+    const uint8_t closing = cssOverflow_ == 0 ? cssDepth_ : 0;
     cssClose();
     if (strcmp(local, "a") == 0 && currentLink_ != 0) {
       currentLink_ = 0;
@@ -1102,6 +1109,7 @@ class LayoutEngine : public XmlHandler {
 
     if (block) {
       flushParagraph();
+      if (closing > 0) breakEnd(static_cast<uint8_t>(closing - 1));
       // Text following the closed block flows in the parent's style with no
       // extra spacing.
       latchParagraphFromStack();
@@ -1272,6 +1280,8 @@ class LayoutEngine : public XmlHandler {
     uint8_t letterSpacingPct;  // XOReader: letter-spacing in % of em (inherited)
     uint16_t lineHeightPct;    // XOReader: CSS line-height in % of the font size; 0 = normal (inherited)
     uint8_t whiteSpace;        // XOReader: CssDecl::whiteSpace (inherited)
+    uint8_t orphans;           // XOReader: 0: LayoutParams (inherited)
+    uint8_t widows;
   };
 
   struct ParaStyle {
@@ -1286,6 +1296,8 @@ class LayoutEngine : public XmlHandler {
     uint16_t spaceAfterPct;
     uint16_t lineHeightPct = 0;  // XOReader: CSS line-height of the paragraph; 0 = normal
     uint8_t gapPct = 0;          // XOReader: LayoutParams::paragraphGapPct, or 0
+    uint8_t orphans = 0;         // XOReader: least lines at a page end and at a page top; 0: LayoutParams
+    uint8_t widows = 0;
     bool preserved = false;      // XOReader: white-space: pre or pre-wrap: no justification, no hyphens
     // XOReader: drop cap (::first-letter with float: left).
     uint16_t dropCapPct = 0;   // its font size in % of the paragraph size; 0 = none
@@ -1322,6 +1334,8 @@ class LayoutEngine : public XmlHandler {
     if (decl.align != TextAlign::Inherit) next.align = decl.align;
     if (decl.textIndentSet) next.textIndentPct = decl.textIndentPct;
     if (decl.letterSpacingPct >= 0) next.letterSpacingPct = static_cast<uint8_t>(decl.letterSpacingPct);
+    if (decl.orphans > 0) next.orphans = static_cast<uint8_t>(decl.orphans);
+    if (decl.widows > 0) next.widows = static_cast<uint8_t>(decl.widows);
     if (decl.whiteSpace >= 0) next.whiteSpace = static_cast<uint8_t>(decl.whiteSpace);
     if (decl.lineHeightPct >= 0) next.lineHeightPct = static_cast<uint16_t>(decl.lineHeightPct);
     if (decl.displayNone == 1) next.displayNone = true;
@@ -1620,6 +1634,8 @@ class LayoutEngine : public XmlHandler {
 
   void latchWhiteSpace(const ElemState& state) {
     preservedLen_ = preservedLines_ = 0;
+    para_.orphans = state.orphans;
+    para_.widows = state.widows;
     para_.preserved = keepsSpaces(state.whiteSpace);
     if (para_.preserved && para_.align == TextAlign::Justify) para_.align = TextAlign::Left;
   }
@@ -1699,7 +1715,9 @@ class LayoutEngine : public XmlHandler {
     // No leading gaps at a page top, except at the start of the chapter
     // file (XOReader): there the CSS top margin places the first block,
     // as SE's chapter titles, dedication and epigraph pages expect.
-    if (pageY_ > params_.marginTop || (pageCount_ == 0 && runCount_ == 0 && imageCount_ == 0)) pageY_ += dy;
+    // Also after a page break that the book asks for (CSS 2.1, 13.3.3).
+    const bool empty = runCount_ == 0 && imageCount_ == 0;
+    if (pageY_ > params_.marginTop || (empty && (pageCount_ == 0 || forcedTop_))) pageY_ += dy;
   }
 
   // --- images ----------------------------------------------------------------
@@ -1794,6 +1812,8 @@ class LayoutEngine : public XmlHandler {
         hasContent) {
       before = 0;
       emitPage();
+      // XOReader: a heading came along, and the image does not fit below it.
+      if (!stopParse && pageY_ > params_.marginTop && pageY_ + h > params_.pageHeight - params_.marginBottom) emitPage(false);
       if (stopParse) {
         scratch_.release(marked);
         return;
@@ -1809,6 +1829,8 @@ class LayoutEngine : public XmlHandler {
     advanceY(static_cast<int16_t>(before));
     carryBeforePx_ = 0;
     para_.spaceBeforePct = 0;  // used
+    noteTop();
+    if (keepDepth_ == 0) keep_.on = false;
     PageImage& img = images_[imageCount_++];
     img.href = hrefCopy;
     img.width = static_cast<uint16_t>(w);
@@ -2157,9 +2179,11 @@ class LayoutEngine : public XmlHandler {
     // font-size styling).
     const int16_t lineHeight = lineHeightFor(sizePx);
     const int32_t before = pendingSpaceBeforePx();
+    lastBlock_ = mark();
     advanceY(static_cast<int16_t>(before > carryBeforePx_ ? before : carryBeforePx_));
     carryBeforePx_ = 0;
     para_.spaceBeforePct = 0;  // used; a following latch must not carry it again
+    noteTop();
 
     // XOReader: a drop cap takes the paragraph's first letter out of the
     // text (the spans after it move back with it).
@@ -2212,8 +2236,10 @@ class LayoutEngine : public XmlHandler {
       // the shrunken share would leave a runt at this page's bottom, push the
       // whole paragraph to the next page instead. (A 3-line paragraph with
       // 2 lines of room goes 0+3, not 2+1 or 1+2.)
-      while (take < remaining && remaining - take < params_.widowLines && take > 1) --take;
-      if (idx == 0 && take < remaining && take < params_.orphanLines && hasContent) {
+      const uint32_t widows = para_.widows > 0 ? para_.widows : params_.widowLines;
+      const uint32_t orphans = para_.orphans > 0 ? para_.orphans : params_.orphanLines;
+      while (take < remaining && remaining - take < widows && take > 1) --take;
+      if (idx == 0 && take < remaining && take < orphans && hasContent && pageY_ > params_.marginTop) {
         emitPage();
         continue;
       }
@@ -2222,6 +2248,7 @@ class LayoutEngine : public XmlHandler {
         placeIdx_ = idx + l;
         placeLine(lines_[idx + l], sizePx, lineHeight, idx + l == 0);
       }
+      if (keepDepth_ == 0) keep_.on = false;  // the block before has its next lines
       idx += take;
       if (idx < lineCount_ && !stopParse) emitPage();
     }
@@ -2461,14 +2488,14 @@ class LayoutEngine : public XmlHandler {
     // byte re-encodes as two bytes.
     const uint32_t copyLen = segLen * 2 + (addHyphen ? 1u : 0u) + 5;  // and a byte for the place steps
     if (runCount_ >= kMaxRunsPerPage) {
-      emitPage();
+      emitPage(false);
       if (stopParse) return false;
       startPage(placeOf(sg.start));
       baselineY = static_cast<int16_t>(pageY_ + baselineOffset(sizePx));
     }
     char* copy = static_cast<char*>(pageArena_.alloc(copyLen, 1));
     if (copy == nullptr) {
-      emitPage();
+      emitPage(false);
       if (stopParse) return false;
       startPage(placeOf(sg.start));
       baselineY = static_cast<int16_t>(pageY_ + baselineOffset(sizePx));
@@ -2591,20 +2618,206 @@ class LayoutEngine : public XmlHandler {
   bool pageStarted_ = false;  // lines and the repeated header of a table do not count
   uint32_t dropCapPlace_ = 0;
 
-  void emitPage() {
+  // --- XOReader: page breaks of CSS 2.1 (13.3) -------------------------------
+  // Text goes to the page at once. A heading that must stay with the next
+  // block, or a block that must not be divided, is known as a mark: where it
+  // starts on this page. When the page ends too early, what comes after the
+  // mark moves to the next page.
+  struct Mark {
+    bool on = false;
+    bool top = false;        // topY is known: something was placed
+    uint32_t page = 0;
+    uint16_t run = 0, image = 0, link = 0;
+    int16_t topY = 0;        // of its first line
+    uint32_t place = 0;      // Page::firstChar of a page that starts here
+    uint32_t placedEnd = 0;
+  };
+  Mark mark() const {
+    Mark m;
+    m.on = true;
+    m.page = pageCount_;
+    m.run = runCount_;
+    m.image = imageCount_;
+    m.link = linkCount_;
+    m.place = sourceChars_;
+    m.placedEnd = placedEnd_;
+    return m;
+  }
+  Mark keep_;       // from here on, content must stay with the next block
+  Mark inside_;     // the outermost open block that must not be divided
+  Mark lastBlock_;  // the last paragraph
+  Mark opened_[4];  // open blocks with break-after: avoid
+  uint8_t openedAt_[4] = {};    // their places in the CSS path, + 1
+  bool breakAfter_[kMaxElemDepth] = {};
+  uint8_t keepDepth_ = 0;       // how many of opened_ are in use
+  uint8_t insideAt_ = 0;        // the place of inside_ in the CSS path, + 1
+  bool forcedTop_ = false;      // this page starts after a break that the book asked for
+
+  template <typename Fn>
+  void eachMark(Fn fn) {
+    fn(keep_);
+    fn(inside_);
+    fn(lastBlock_);
+    for (uint8_t k = 0; k < keepDepth_; ++k) fn(opened_[k]);
+  }
+  // The place of the block's first line, below its margin.
+  void noteTop() {
+    eachMark([&](Mark& m) {
+      if (!m.on || m.top) return;
+      m.top = true;
+      m.topY = pageY_;
+    });
+  }
+  bool inTableRows() const {
+    for (uint8_t d = 0; d < tableDepth_ && d < kMaxTables; ++d) {
+      if (tables_[d].cols > 0 && (tables_[d].inRow || !tables_[d].firstRow)) return true;
+    }
+    return false;
+  }
+
+  void breakStart(const CssDecl& decl) {
+    const uint8_t at = cssDepth_;
+    if (at == 0) return;
+    breakAfter_[at - 1] = decl.breakAfter == 1 && decl.displayNone != 1;
+    if (inTableRows() || decl.displayNone == 1) return;
+    if (decl.breakBefore == 1) forcePageBreak();
+    if (decl.breakBefore == 2 && !(keep_.on && keep_.page == pageCount_) && lastBlock_.on) keep_ = lastBlock_;
+    if (decl.breakInside == 2 && insideAt_ == 0) {
+      insideAt_ = at;
+      inside_ = keep_.on && keep_.page == pageCount_ ? keep_ : mark();
+    }
+    if (decl.breakAfter == 2 && keepDepth_ < 4) {
+      opened_[keepDepth_] = mark();
+      openedAt_[keepDepth_++] = at;
+    }
+  }
+
+  void breakEnd(uint8_t depth) {
+    if (insideAt_ == depth + 1) {
+      insideAt_ = 0;
+      inside_.on = false;
+    }
+    if (keepDepth_ > 0 && openedAt_[keepDepth_ - 1] == depth + 1) {
+      const Mark m = opened_[--keepDepth_];
+      if (!(keep_.on && keep_.page == pageCount_)) keep_ = m;
+    }
+    if (breakAfter_[depth] && !inTableRows()) forcePageBreak();
+    breakAfter_[depth] = false;
+  }
+
+  void forcePageBreak() {
+    if (runCount_ == 0 && imageCount_ == 0) return;
+    keep_.on = false;
+    emitPage(false);
+    carryBeforePx_ = 0;
+    para_.spaceBeforePct = 0;
+    forcedTop_ = true;
+  }
+
+  // What moves to the next page when this page ends now. False: nothing.
+  bool tailMark(Mark* out) const {
+    Mark m = keep_.on && keep_.page == pageCount_ ? keep_ : inside_;
+    if (inside_.on && inside_.page == pageCount_ && inside_.run + inside_.image < m.run + m.image) m = inside_;
+    if (!m.on || !m.top || m.page != pageCount_ || inTableRows()) return false;
+    if (m.run == 0 && m.image == 0) return false;                       // it starts the page
+    if (runCount_ == m.run && imageCount_ == m.image) return false;     // nothing after it
+    // A large block leaves too much of the page empty: divide it.
+    if (pageY_ - m.topY > (params_.pageHeight - params_.marginTop - params_.marginBottom) / 2) return false;
+    *out = m;
+    return true;
+  }
+
+  void emitPage(bool mayMove = true) {
+    Mark tail;
+    const bool moves = mayMove && tailMark(&tail);
     if (tableDepth_ > 0) tablePageBreak();  // XOReader: table lines on this page
     startPage(sourceChars_);
     pageStarted_ = false;
-    Page page{runs_, runCount_, images_, imageCount_, links_, linkCount_, pageCount_,
-              pageCharStart_, pageFirstChar_};
+    const uint32_t firstChar = pageFirstChar_;
+    Page page{runs_, moves ? tail.run : runCount_, images_, moves ? tail.image : imageCount_,
+              links_, moves ? tail.link : linkCount_, pageCount_, pageCharStart_, pageFirstChar_};
     ++pageCount_;
     if (!sink_.onPage(page)) stopParse = true;
-    runCount_ = 0;
-    imageCount_ = 0;
-    linkCount_ = 0;
     pageArena_.reset();
-    pageY_ = params_.marginTop;
-    if (tableDepth_ > 0) tableRepeatHeader();  // XOReader
+    if (moves) {
+      moveTail(tail, firstChar);
+    } else {
+      runCount_ = 0;
+      imageCount_ = 0;
+      linkCount_ = 0;
+      pageY_ = params_.marginTop;
+    }
+    forcedTop_ = false;
+    if (tableDepth_ > 0) {
+      tableRepeatHeader();  // XOReader
+      for (uint8_t d = 0; moves && d < tableDepth_ && d < kMaxTables; ++d) tables_[d].pageTopY = pageY_;
+    }
+  }
+
+  // The runs, images and links after the mark become the first ones of the
+  // new page. Their texts are in the page's arena, which starts again: each
+  // one moves down, in the sequence of their addresses.
+  void moveTail(const Mark& tail, uint32_t oldFirstChar) {
+    const int16_t dy = static_cast<int16_t>(params_.marginTop - tail.topY);
+    uint32_t firstChar = tail.place;
+    for (uint16_t k = tail.run; k < runCount_; ++k) {
+      if (runs_[k].place == PageTextRun::kNoPlace) continue;
+      if (imageCount_ == tail.image) firstChar = oldFirstChar + runs_[k].place;
+      break;
+    }
+    const auto down = [this](const char* text, uint32_t bytes) {
+      auto* to = static_cast<char*>(pageArena_.alloc(bytes, 1));
+      if (to != nullptr) memmove(to, text, bytes);
+      return static_cast<const char*>(to);
+    };
+    uint16_t r = tail.run, i = tail.image, l = tail.link;
+    while (r < runCount_ || i < imageCount_ || l < linkCount_) {
+      const char* run = r < runCount_ ? runs_[r].text : nullptr;
+      const char* image = i < imageCount_ ? images_[i].href : nullptr;
+      const char* link = l < linkCount_ ? links_[l].target : nullptr;
+      if (run != nullptr && (image == nullptr || run < image) && (link == nullptr || run < link)) {
+        PageTextRun& to = runs_[r - tail.run] = runs_[r];
+        to.text = down(run, to.len + 1u + 2u * static_cast<uint8_t>(run[to.len]));
+        to.baselineY = static_cast<int16_t>(to.baselineY + dy);
+        if (to.place != PageTextRun::kNoPlace) {
+          const uint32_t place = oldFirstChar + to.place;
+          to.place = static_cast<uint16_t>(place > firstChar ? place - firstChar : 0);
+        }
+        ++r;
+      } else if (image != nullptr && (link == nullptr || image < link)) {
+        PageImage& to = images_[i - tail.image] = images_[i];
+        to.href = down(image, static_cast<uint32_t>(strlen(image)) + 1);
+        to.y = static_cast<int16_t>(to.y + dy);
+        ++i;
+      } else {
+        PageLink& to = links_[l - tail.link] = links_[l];
+        const char* fragment = to.fragment;
+        to.target = down(link, static_cast<uint32_t>(strlen(link)) + 1);
+        to.fragment = down(fragment, static_cast<uint32_t>(strlen(fragment)) + 1);
+        to.y = static_cast<int16_t>(to.y + dy);
+        ++l;
+      }
+    }
+    runCount_ = static_cast<uint16_t>(runCount_ - tail.run);
+    imageCount_ = static_cast<uint16_t>(imageCount_ - tail.image);
+    linkCount_ = static_cast<uint16_t>(linkCount_ - tail.link);
+    pageY_ = static_cast<int16_t>(pageY_ + dy);
+    if (dropCapBottomY_ >= 0 && dropCapPage_ + 1 == pageCount_ && dropCapBottomY_ > tail.topY) {
+      dropCapBottomY_ += dy;
+      dropCapPage_ = pageCount_;
+    }
+    eachMark([&](Mark& m) {
+      if (!m.on || m.page + 1 != pageCount_ || m.run < tail.run || m.image < tail.image) return;
+      m.page = pageCount_;
+      m.run = static_cast<uint16_t>(m.run - tail.run);
+      m.image = static_cast<uint16_t>(m.image - tail.image);
+      m.link = static_cast<uint16_t>(m.link - tail.link);
+      m.topY = static_cast<int16_t>(m.topY + dy);
+    });
+    // The new page's first character, as startPage does.
+    pageStarted_ = true;
+    pageFirstChar_ = firstChar;
+    pageCharStart_ = tail.placedEnd < firstChar ? tail.placedEnd : firstChar;
   }
 
   BookSource& source_;
@@ -3231,6 +3444,8 @@ class LayoutEngine : public XmlHandler {
       failed_ = name == nullptr;
       return;
     }
+    noteTop();
+    if (keepDepth_ == 0) keep_.on = false;
     PageImage& img = images_[imageCount_++];
     img.href = name;
     img.width = static_cast<uint16_t>(w);

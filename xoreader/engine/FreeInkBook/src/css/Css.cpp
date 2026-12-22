@@ -257,6 +257,22 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
       }
       if (any && i == valueLen) decl->lineHeightPct = clampPct(whole * 100 + frac * 100 / div, 0, 1000);
     }
+  } else if (propIs("page-break-before") || propIs("break-before") || propIs("page-break-after") ||
+             propIs("break-after") || propIs("page-break-inside") || propIs("break-inside")) {
+    int8_t v = -1;
+    if (valueIs("auto")) v = 0;
+    else if (valueIs("always") || valueIs("page") || valueIs("left") || valueIs("right") || valueIs("recto") || valueIs("verso")) v = 1;
+    else if (valueIs("avoid") || valueIs("avoid-page")) v = 2;
+    if (v >= 0) {
+      const char last = prop[propLen - 1];  // befor(e), afte(r), insid(e)
+      if (last == 'r') decl->breakAfter = v;
+      else if (prop[propLen - 2] == 'd') decl->breakInside = v;
+      else decl->breakBefore = v;
+    }
+  } else if (propIs("orphans") || propIs("widows")) {
+    if (valueLen == 1 && value[0] >= '1' && value[0] <= '9') {
+      (propIs("orphans") ? decl->orphans : decl->widows) = static_cast<int8_t>(value[0] - '0');
+    }
   } else if (propIs("white-space")) {
     if (valueIs("normal")) decl->whiteSpace = 0;
     else if (valueIs("pre")) decl->whiteSpace = 1;
@@ -744,6 +760,11 @@ void CssDecl::applyOver(const CssDecl& over) {
   }
   if (over.weightBold >= 0) weightBold = over.weightBold;
   if (over.whiteSpace >= 0) whiteSpace = over.whiteSpace;
+  if (over.breakBefore >= 0) breakBefore = over.breakBefore;
+  if (over.breakAfter >= 0) breakAfter = over.breakAfter;
+  if (over.breakInside >= 0) breakInside = over.breakInside;
+  if (over.orphans >= 0) orphans = over.orphans;
+  if (over.widows >= 0) widows = over.widows;
   if (over.styleItalic >= 0) styleItalic = over.styleItalic;
   if (over.align != TextAlign::Inherit) align = over.align;
   if (over.textIndentSet) {
@@ -1159,6 +1180,7 @@ const char* builtInStylesheet() {
          "sup{font-size:.75em;vertical-align:super}"
          "u,ins{text-decoration:underline}"
          "hr{margin-top:.5em;margin-bottom:.5em}"
+         "h1,h2,h3,h4,h5,h6{page-break-after:avoid;page-break-inside:avoid}"
          "pre{white-space:pre;text-indent:0;margin-top:.8em;margin-bottom:.8em}"
          "head,script,style,title{display:none}";
 }

@@ -82,6 +82,12 @@ struct CssDecl {
   int16_t marginLeftNegPct = -1;  // XOReader: -1 unset; a negative margin-left, its size in % of em
   int16_t lineHeightPct = -1;     // XOReader: -1 unset, 0 normal, else % of the font size (inherited)
   int8_t whiteSpace = -1;         // XOReader: -1 unset, 0 normal, 1 pre, 2 nowrap, 3 pre-wrap, 4 pre-line (inherited)
+  // XOReader: page breaks before, after and inside: -1 unset, 0 auto, 1 always, 2 avoid.
+  int8_t breakBefore = -1;
+  int8_t breakAfter = -1;
+  int8_t breakInside = -1;
+  int8_t orphans = -1;            // XOReader: -1 unset, else lines (inherited)
+  int8_t widows = -1;
   int8_t floatLeft = -1;          // XOReader: -1 unset, 1 float: left, 0 none or right
   // Stylesheets store declarations packed by byte position (packCssDecl),
   // the built-in sheet too: after a change to this struct, run
