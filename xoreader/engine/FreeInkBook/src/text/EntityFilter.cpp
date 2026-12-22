@@ -280,6 +280,18 @@ int32_t EntityFilter::read(ZipEntryReader& reader, char* dst, uint32_t cap) {
     }
 
     while (rawPos_ < rawLen_ && produced < cap && pendingLen_ == 0) {
+      if (!inEntity_ && (tag_ == Tag::Text || tag_ == Tag::Quote)) {
+        // Text, and the values of attributes: nearly all bytes. As one piece.
+        const char stop = tag_ == Tag::Text ? '<' : quote_;
+        const uint32_t most = rawLen_ - rawPos_ < cap - produced ? rawLen_ - rawPos_ : cap - produced;
+        const char* from = raw_ + rawPos_;
+        uint32_t n = 0;
+        while (n < most && from[n] != stop && from[n] != '&') ++n;
+        memcpy(dst + produced, from, n);
+        produced += n;
+        rawPos_ += n;
+        if (n == most) continue;
+      }
       const char c = raw_[rawPos_];
       if (!inEntity_) {
         if (c == '&' && tag_ != Tag::Open) {
