@@ -156,6 +156,8 @@ Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the no
 | Prepare Book, Book Q (384 files, 127 chapters, 242 images; 5 chapters laid out before) | text 8.6 min, images 17.8 min; lowest free memory 25,516 B |
 | A book with 1,924 files, first open | index in 1.2 s, 477 B in memory; lowest free memory in the first layouts 53 KB (did not open before) |
 | A book with 642 chapters, 12 fast page turns after the first open | index in 0.8 s, 2.7 KB in memory; draw 34-119 ms, layouts pause and go on; lowest free memory 50 KB (did not open before) |
+| Prepare Books on 2026-12-23 (CSS 2.1, new pages, most images from an earlier run): Book Q, 127 chapters, 5,697 pages | text 4.3 min (36 ms of layout for a page); lowest free memory 39,596 B |
+| The same run: a technical book, 57 chapters, 3,590 pages, about 1,000 images | text 6.6 min (87 ms for a page); lowest free memory 20,128 B (from the settings; about 10 KB more from the reader menu) |
 | Book Q, layout of a chapter with 55 pages, before and after the smaller book data | 35.5 s, 2.1 s |
 | Book Q, a note, with 749 files in the cache | 0.31 s + 0.14 s to draw; 1.54 s with all files in one folder (first: not enough memory, the reader jumped to the note file) |
 | Book Q, a page with more than 6 KB of data | draw 570 ms, now 107-118 ms; with smooth text the full turn 2.8 s, now 1.1 s |
@@ -188,13 +190,14 @@ Drive the X4 from the Mac: `scripts/x4-drive.py` flashes, records and sends line
 
 ### Device state now
 
-The X4 runs the firmware with the index of a book of 2026-12-23 with cache folders (copy: `out/x4-backup/xoreader-cache-folders.bin`; the ones before: `xoreader-book-index.bin`, `xoreader-many-files.bin`, `xoreader-clippings-landscape.bin`, `xoreader-text-settings.bin`). It reads its fonts from `/fonts/XO-Bitter-CJK`. Older firmware needs them in `/xo/fonts` with their old names (`ND_Bitter_M_SC_CJK_14.cpfont`...): move them back first (`CMD:MV`). Older versions: `out/x4-backup/xoreader-pause.bin` (commit `00dcd506`), `xoreader-prepare-ahead.bin` (`7edb8677`), `xoreader-v0.1.0-night-100kb.bin`; CrossPoint 2.1.0: `crosspoint-2.1.0-x3-x4.bin`.
+The X4 runs the firmware of commit `a05fe4d3` (CSS 2.1; copy: `out/x4-backup/xoreader-css21.bin`; the ones before: `xoreader-cache-folders.bin`, `xoreader-book-index.bin`, `xoreader-many-files.bin`, `xoreader-clippings-landscape.bin`, `xoreader-text-settings.bin`). It reads its fonts from `/fonts/XO-Bitter-CJK`. Older firmware needs them in `/xo/fonts` with their old names (`ND_Bitter_M_SC_CJK_14.cpfont`...): move them back first (`CMD:MV`). Older versions: `out/x4-backup/xoreader-pause.bin` (commit `00dcd506`), `xoreader-prepare-ahead.bin` (`7edb8677`), `xoreader-v0.1.0-night-100kb.bin`; CrossPoint 2.1.0: `crosspoint-2.1.0-x3-x4.bin`.
 
 ### To-do (in priority order)
 
 New after the night of 2026-12-22:
 
-- **The lowest free memory during a layout** had a short dip of 11-20 KB below the known blocks (34-43 KB free). Not seen in the preparation runs (50.5 KB at the lowest). Measure again, then find the block or remove this item.
+- **Lines with wide gaps in justified text.** Even lines help, but a narrow column with long words still has some. A limit (such a line stays ragged) is a question of taste: ask Human.
+- **An underline has gaps between the words** of justified text.
 - **CSS that is left:** a monospace font for code, counters, embedded fonts (90 of 632 books), language rules other than English for hyphenation, `float` of a block without a width (an ordinary block now).
 - **Characters for the font builder** (count of 632 books): `XO-Bitter` has no U+21A9 (the back arrow of notes, 89 books; the CJK families have it), U+22EE (12) and mathematical signs. No family has U+2308-U+230B, U+2460-U+2465 and U+02DC.
 - **Two of the 632 books have a chapter whose file is missing.** That chapter cannot open.
@@ -344,7 +347,8 @@ These numbers come from the "spike", with another memory set-up. Section 2 has t
 54. **`pngle_feed` can leave bytes.** They must come again before the next ones, or a PNG with many parts fails when a read ends in a header. Other decoders with a "consumed" result work in the same way: look at it.
 55. **The firmware does not use the engine's copy of expat, but CrossPoint's `lib/expat`** (another version; `XO_EXTERNAL_EXPAT`). Do not patch expat. Build the firmware before a commit, also for a change that the host tests cover.
 56. **Technical books are a test of their own:** many font sizes and styles, small images in lines, tables, code. With tables for 6 styles, a chapter read font tables 2,584 times (3.8 s). The number is in `platformio.ini` (`XO_MAX_STYLES`), not only in `CpFont.h`. The `[IO] prep` line has "tables loaded N times": a high number is a warning.
-57. **Test with the complete library, not only with the 10 books of the corpus.** 632 books found the faults 52 to 54, and the damaged chapters.
+57. **Test with the complete library, not only with the 10 books of the corpus.** 632 books found the faults 53 and 54, and the damaged chapters: page counts, places in the text, `--interrupt`, 18 pt, the memory checker, and random pages to look at. The last run (2026-12-23): 960,376 pages, 2 chapters without a file, no other fault.
+58. **A rule for a wide window can be wrong on a small page.** % margins on `<body>`, equal `<col>` widths, side margins of 35 %, justified headings: the engine follows the book, but keeps a width of 8 em for the text and the longest word of a column.
 
 ## 7. Working agreements with the user
 
