@@ -81,6 +81,17 @@ Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the no
 | Dictionary files | `/dictionaries/<name>/` on the SD card, selected in Settings -> Reader. The user's card has none yet. `scripts/x4-test-dictionary.py` sends a small test one (`/dictionaries/xo-test`). |
 | Host test | `xo-panel --notes / --anchors / --show / --text` (`sim/headless/xo_panel.cpp`), run by `test.sh`. |
 
+**Reading without a wait (2026-12-22).** Chapters are laid out before the reader needs them.
+
+| Topic | How it works |
+|---|---|
+| While a page shows | After 0.7 s without a press, `EpubReaderActivity::prepareXo` (render task) completes the current chapter, then lays out the next 4, with their images (`XoReaderBook::kChaptersAhead`). It uses the lent frame buffer: the panel keeps its picture. Then the page is drawn into the buffer again, without a refresh. |
+| A press | The main loop sets `xoStop` at the first contact of a button; a blocking `RenderLock` (menu, sleep) also stops the work (`RenderLock::contended()`). The engine asks between pages and at every read of an unzip, scan or decode (`Reader::setInterrupt`, `guardReads_`). The chapter starts again later. |
+| Opening a chapter that is not ready | Up to 1.3 s without a box. After 0.8 s the layout stops as soon as the page to show exists; the rest is laid out while the reader reads. Longer: the "Indexing" box. The total page count is an estimate until the chapter is complete. |
+| Prepare Book / Prepare Books | Reader menu (open book), home screen (recent books, newest first): `XoPrepareActivity`, with progress and Cancel. |
+| Files | `ready.bin` in the book's cache folder: which chapters are prepared. |
+| Host test | `xo-render --crosspoint --interrupt SEED`: random stops; `test.sh` runs it on 11 books. |
+
 **Few SD reads.** `scripts/count-reads.sh BOOK.epub...` counts font reads by kind with the X4's cache sizes. Two files in the cache folder keep what earlier work read: `fonts.bin` (kerning, class, record and advance caches, from layout to layout) and `glyphs.bin` (the glyph store, over a layout and a restart). The glyph store drops its least used glyphs when it is nearly full.
 
 | Font reads (host, X4 cache sizes) | Before | Now |
@@ -90,7 +101,7 @@ Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the no
 
 Testing on the X4: start each run with reader menu -> Delete Book Cache (it deletes CrossPoint's and the engine's cache), so results are not from warm caches. The sleep timer is off on the user's X4 (Settings -> Display).
 
-Drive the X4 from the Mac: `scripts/x4-drive.py` flashes, records and sends lines from a command file (`CMD:KEY NEXT|PREV|CONFIRM|BACK|HOME`, `CMD:SCREENSHOT`, `SLEEP s`); screenshots are saved as PNG. Easier: `scripts/x4-session.sh NAME [firmware.bin]` (flash and record to `out/x4-backup/NAME.log`), then `scripts/x4-keys.sh CONFIRM:4 "NEXT*5:0.8" SHOT`. More test commands: `CMD:LS path`, `CMD:DICT folder`. On CrossPoint's home screen, BACK is "Resume"; in the reader, CONFIRM opens the menu.
+Drive the X4 from the Mac: `scripts/x4-drive.py` flashes, records and sends lines from a command file (`CMD:KEY NEXT|PREV|CONFIRM|BACK|HOME`, `CMD:SCREENSHOT`, `SLEEP s`); screenshots are saved as PNG. Easier: `scripts/x4-session.sh NAME [firmware.bin]` (flash and record to `out/x4-backup/NAME.log`), then `scripts/x4-keys.sh CONFIRM:4 "NEXT*5:0.8" SHOT`. Start each command line with `@SCREEN` (`@Home`, `@EpubReader`, `@EpubReaderMenu`...): see pitfall 36. `scripts/x4-times.py LOG` lists page turns and background work. More test commands: `CMD:SCREEN`, `CMD:LS path`, `CMD:DICT folder`. On CrossPoint's home screen, BACK is "Resume"; in the reader, CONFIRM opens the menu.
 
 ### Device state now
 
@@ -104,6 +115,7 @@ New after the night of 2026-12-22:
 - **"Book data" costs 200-350 ms before each new chapter** (OPF, TOC, ZIP list and stylesheet are read again). Idea: keep the parsed stylesheet in a cache file.
 - **Test Up and Down in the word selection by hand.** The serial test keys have only Next and Previous.
 - **The menu shows "Create Clipping", which does nothing with the engine yet.**
+- **CrossPoint's text settings do nothing yet with the engine, except** font size, screen margin, hyphenation and alignment (Justify, Left, Book's Style). Human wants to integrate or change them (asked on 2026-12-22, not started). The engine's user stylesheet (`userStylesheetText`: line height, indentation, paragraph spacing) is the place, not the built-in CSS: a value set by the reader wins over the book, "book" follows it. Embedded style off, word spacing, focus reading, font family and publisher fonts need new engine code.
 - **Font file format:** records and images of common letters next to each other would cut the remaining reads of cold pages.
 
 Older items:
@@ -215,6 +227,8 @@ Log tags: `[MEM]` heap, `[LAYOUT]` each chapter layout with its reason (`boot`, 
 33. **An empty object file breaks the link, not the build.** A stopped PlatformIO build left 0-byte `.o` files in `.pio` and in `.cache`; the next link reported missing symbols of unrelated code. Delete the 0-byte files in both folders and build again.
 34. **Never write `fonts.bin` or `glyphs.bin` from empty caches.** The writer replaces the file. Check first that the caches are in use (`layoutCachesInUse`).
 35. **Fonts:** `.cpfont` files come from `scripts/build-cpfonts.sh` (needs the crosspoint-reader font pipeline). Ligatures and figure blocks come from `scripts/figure_blocks.py`. The fonts use autohinting and `--darken-aa`, so about 84 % of ink pixels are black.
+36. **Never send blind keys to the X4.** Keys sent during a restart got lost, the next ones opened File Transfer and "Join Network", and the X4 tried a saved Wi-Fi network. `x4-drive.py` now asks for the open screen before each key and drops the rest on another screen. Menus remember their last row: take a screenshot before Confirm.
+37. **Free the layout's font tables before an image decode.** The decoder takes about 40 KB of heap next to the lent frame buffer. With the tables still loaded, "Prepare Book" left only 17.8 KB free.
 
 ## 7. Working agreements with the user
 
