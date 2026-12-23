@@ -61,7 +61,7 @@ done
 
 CORE_SRCS="../../src/FreeInkBook.cpp ../../src/BookCatalog.cpp ../../src/epub/ZipCatalog.cpp ../../src/epub/XmlSax.cpp \
   ../../src/epub/PackageParsers.cpp ../../src/epub/ImageProbe.cpp ../../src/text/EntityFilter.cpp \
-  ../../src/text/Hyphenator.cpp ../../src/css/Css.cpp ../../src/layout/ChapterLayout.cpp \
+  ../../src/text/Hyphenator.cpp ../../src/text/Languages.cpp ../../src/text/Compose.cpp ../../src/css/Css.cpp ../../src/layout/ChapterLayout.cpp \
   ../../src/cache/PageCache.cpp ../../src/render/ImageRenderer.cpp ../../../../font/FreeInkFont/src/TtfFont.cpp ../../src/render/PageRenderer.cpp"
 
 c++ -std=c++17 -Wall -Wextra -Werror $INCLUDES \

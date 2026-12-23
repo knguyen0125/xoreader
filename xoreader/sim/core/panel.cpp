@@ -870,6 +870,10 @@ void Reader::runPlaces(const PageTextRun& run, std::vector<std::pair<uint32_t, u
   uint32_t at = openPage_.firstChar + run.place;
   for (size_t k = 0; k < letters.size(); ++k) {
     for (; left > 0 && step[0] == k; --left, step += 2) {
+      if (step[1] > 250) {  // a letter joined with its marks: more characters of the book; 255: a ligature that is one
+        letters[k] = static_cast<uint8_t>(step[1] == 255 ? 1 : letters[k] + step[1] - 250);
+        continue;
+      }
       at += step[1];
       if (step[1] == 0) letters[k] = 0;  // the hyphen of a cut word
     }

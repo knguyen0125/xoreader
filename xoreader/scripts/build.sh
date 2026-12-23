@@ -42,7 +42,7 @@ done
 # FreeInkBook + FreeInkFont, as the FreeInk host tests build them, plus the simulator core.
 SDK_SRCS="$BOOK/src/FreeInkBook.cpp $BOOK/src/BookCatalog.cpp $BOOK/src/epub/ZipCatalog.cpp $BOOK/src/epub/XmlSax.cpp \
   $BOOK/src/epub/PackageParsers.cpp $BOOK/src/epub/ImageProbe.cpp $BOOK/src/text/EntityFilter.cpp \
-  $BOOK/src/text/Hyphenator.cpp $BOOK/src/text/Languages.cpp $BOOK/src/css/Css.cpp $BOOK/src/layout/ChapterLayout.cpp \
+  $BOOK/src/text/Hyphenator.cpp $BOOK/src/text/Languages.cpp $BOOK/src/text/Compose.cpp $BOOK/src/css/Css.cpp $BOOK/src/layout/ChapterLayout.cpp \
   $BOOK/src/cache/PageCache.cpp $BOOK/src/render/ImageRenderer.cpp $FONT/src/TtfFont.cpp $BOOK/src/render/PageRenderer.cpp"
 CORE_SRCS="$ROOT/sim/core/host_storage.cpp $ROOT/sim/core/png.cpp $ROOT/sim/core/reader.cpp $ROOT/sim/core/panel.cpp $ROOT/sim/core/book_index.cpp $ROOT/engine/font/CpFont.cpp"
 CXX_FLAGS="$OPT -std=c++17 -Wall -Wextra $PROFILE_FLAG ${XO_EXTRA_FLAGS:-} $INCLUDES"

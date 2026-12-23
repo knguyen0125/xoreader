@@ -299,6 +299,25 @@ static void drawPacked(const FrameTarget& target, const uint8_t* pixels, int32_t
   }
 }
 
+// XOReader: where the letter before a separate mark is. The layout joins a
+// letter and its marks (text/Compose.h); some have no joined form. Then the mark
+// is centered on the letter, and stays clear of it and of the marks before it.
+struct LetterBox {
+  int32_t x = 0, w = 0, top = 0, bottom = 0;
+  void placeMark(uint32_t cp, const GlyphBitmap& mark, int32_t baseline, int32_t* markX, int32_t* markY) {
+    if (w == 0 || (cp >= 0x035C && cp <= 0x0362)) return;  // over two letters: as the font has it
+    *markX = x + (w - mark.width) / 2;
+    if (cp >= 0x0334 && cp <= 0x0338) return;  // through the letter
+    if (*markY + mark.height / 2 < baseline - mark.height) {
+      if (*markY + mark.height + 1 > top) *markY = top - 1 - mark.height;
+      top = *markY;
+    } else {
+      if (*markY < bottom + 1) *markY = bottom + 1;
+      bottom = *markY + mark.height;
+    }
+  }
+};
+
 uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const FrameTarget& target,
                                   uint32_t* firstMissingOut, FineMetrics* fine, DrawList* record) {
   uint32_t missing = 0;
@@ -330,6 +349,7 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
     int32_t pen16 = run.x * 16;  // XOReader: pen position in 1/16 px
     uint32_t i = 0;
     uint32_t prev = 0;
+    LetterBox letter;
     // The run's stored kerning: the next pair, and the codepoints to skip before it.
     uint16_t kernAt = 0;
     uint32_t kernSkip = run.kernCount > 0 ? run.kerns[0] : UINT32_MAX;
@@ -357,25 +377,28 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
         if (missing++ == 0 && firstMissingOut != nullptr) *firstMissingOut = cp;
       }
       if (glyph != nullptr) {
+        int32_t glyphX = penX + glyph->xoff, glyphY = run.baselineY + glyph->yoff;
+        if (cp >= 0x0300 && cp <= 0x036F) letter.placeMark(cp, *glyph, run.baselineY, &glyphX, &glyphY);
+        else letter = LetterBox{glyphX, glyph->width, glyphY, glyphY + glyph->height};
         // Synthetic bold (double-strike, +1 px) when the run wants bold but
         // no bold face is registered; advance stays the measured one.
         const int strikes =
             (run.styleFlags & StyleBold) != 0 && (faceFlags & StyleBold) == 0 ? 2 : 1;
-        add(glyph->pixels, penX + glyph->xoff, run.baselineY + glyph->yoff, glyph->width, glyph->height, strikes);
+        add(glyph->pixels, glyphX, glyphY, glyph->width, glyph->height, strikes);
         const uint8_t* packed = record != nullptr && record->packed ? record->resolve(glyph->pixels, record->user) : nullptr;
         if (packed != nullptr) {
           for (int s = 0; s < strikes && glyph->width > 0 && glyph->height > 0; ++s) {
-            drawPacked(target, packed, glyph->width, glyph->height, penX + glyph->xoff + s, run.baselineY + glyph->yoff,
+            drawPacked(target, packed, glyph->width, glyph->height, glyphX + s, glyphY,
                        record->levelCoverage);
           }
         }
         for (int s = 0; s < strikes && packed == nullptr; ++s) {
-          if (blitGlyphX4(target, *glyph, penX + glyph->xoff + s, run.baselineY + glyph->yoff)) continue;
+          if (blitGlyphX4(target, *glyph, glyphX + s, glyphY)) continue;
           for (uint16_t gy = 0; gy < glyph->height; ++gy) {
             const uint8_t* srcRow = glyph->pixels + static_cast<uint32_t>(gy) * glyph->width;
-            const int32_t dy = run.baselineY + glyph->yoff + gy;
+            const int32_t dy = glyphY + gy;
             for (uint16_t gx = 0; gx < glyph->width; ++gx) {
-              inkPixel(target, penX + glyph->xoff + gx + s, dy, srcRow[gx]);
+              inkPixel(target, glyphX + gx + s, dy, srcRow[gx]);
             }
           }
         }

@@ -35,6 +35,10 @@ Each goal below has its meaning, the work that makes it possible (the enablers),
 - Fonts inside the book are not used. Code has no monospace font.
 - Narrow table columns cut words. In novels, this concerns plays that are set as a table.
 - An underline has gaps between the words of justified text.
+- Scripts: Latin, Greek, Cyrillic, Chinese, Japanese and Korean are complete, also when a file stores the marks apart from the letters.
+  - Hebrew: the letters stand in the correct sequence. In a mixed line, brackets, numbers and English words can be in a wrong place, and short lines start at the left. `dir` and `direction` are ignored. `XO-Bitter-CJK` has the letters, Noto Sans does not.
+  - Arabic: the engine joins the letters, but no XO font has them, so boxes show.
+  - Hindi and other Indic scripts, and Thai marks, need a text shaper, which the engine does not have (ADR 0004).
 - Hyphenation knows 14 languages. Czech is missing, because its patterns are under the GPL. A book cannot turn it on.
 
 ## 2. Delightful: fast and seamless
@@ -86,6 +90,8 @@ The project owner values these two most (2026-12-23). Keep them: a change that n
 ## 3. No surprises
 
 **Meaning.** What is in the book is on a page. A function that works on one word works on every word. A limit of the device never removes text without a sign. The reading position survives every change.
+
+**Be prepared for the worst** (project owner, 2026-12-24). The first book of a new reader is one that nobody tested. Each feature gets a hostile test: input that no reasonable book has, the limits of each table, and broken files.
 
 | Enabler | What it gives |
 |---|---|

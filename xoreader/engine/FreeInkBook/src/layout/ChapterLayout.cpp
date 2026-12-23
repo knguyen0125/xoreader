@@ -28,6 +28,7 @@
 #include "text/CaseMap.h"
 #include "text/FigureBlock.h"
 #include "text/SmallCapsBlock.h"
+#include "text/Compose.h"
 #include "text/arab_shaping.h"
 
 namespace freeink {
@@ -749,6 +750,10 @@ class TableCollector : public XmlHandler {
         cp = (u[0] & 0x1Fu) << 6 | (u[1] & 0x3Fu);
         n = 2;
       }
+      if (joinsBefore(cp)) {  // a mark, or the next part of a Korean syllable
+        i += n;
+        continue;
+      }
       i += n;
       if (cp == ' ' || cp == '\t' || cp == '\n' || cp == '\r') {
         endWord();
@@ -1153,6 +1158,10 @@ class LayoutEngine : public XmlHandler {
       noteStyleChange();  // inline element may have changed flags/size
       if (strcmp(local, "ruby") == 0) {
         rubyEnd();
+        // The tables are nearly full: the complete lines go to the page.
+        if (rubyCount_ + 4 > kMaxRuby || rubyPoolShown_ + 80 > kRubyPoolShown || inlineCount_ + 4 > kMaxInline || genCount_ + 4 > kMaxGen) {
+          if (rubyCount_ > 0) flushAndContinue();
+        }
         ++rubyDepth_;
         rubyBase_ = kNoRuby;
       } else if (strcmp(local, "rt") == 0 && rubyDepth_ > 0 && !stack_[stackTop_].displayNone) {
@@ -1179,15 +1188,27 @@ class LayoutEngine : public XmlHandler {
     int16_t w, pad;     // of the reading; the space that the base lacks
     uint32_t place;     // of the reading in the source
     bool placed;        // it is on the page
+    uint8_t shown;      // its length with joined marks
   };
   static constexpr uint16_t kNoRuby = 0xFFFF;
   static constexpr uint8_t kMaxRuby = 20;
-  static constexpr uint16_t kRubyPool = 320;
+  static constexpr uint16_t kRubyPool = 480;       // with the marks apart
+  static constexpr uint16_t kRubyPoolShown = 240;  // with joined marks: the same limit for both spellings
   Ruby ruby_[kMaxRuby];
   char rubyPool_[kRubyPool];
   uint8_t rubyCount_ = 0;
-  uint16_t rubyPoolUsed_ = 0;
-  char rubyText_[64];  // of the open <rt>
+  uint16_t rubyPoolUsed_ = 0, rubyPoolShown_ = 0;
+  static constexpr uint8_t kRubyLen = 64;
+  char rubyText_[2 * kRubyLen];  // of the open <rt>, with its marks still apart
+  uint32_t rubyShown() const {  // its length with joined marks
+    char text[sizeof(rubyText_)];
+    memcpy(text, rubyText_, rubyTextLen_);
+    return joinMarks(text, rubyTextLen_);
+  }
+  static bool joinsAt(const char* text, int len, int at) {
+    auto i = static_cast<uint32_t>(at);
+    return joinsBefore(decodeUtf8(text, static_cast<uint32_t>(len), i));
+  }
   uint8_t rubyTextLen_ = 0;
   uint8_t rubyDepth_ = 0;
   bool rubyOpen_ = false;    // the text goes to rubyText_
@@ -1212,7 +1233,8 @@ class LayoutEngine : public XmlHandler {
         continue;
       }
       if (rubyTextLen_ == 0) rubyPlace_ = place;
-      if (lead && rubyTextLen_ + 4u > sizeof(rubyText_)) {
+      if (lead && rubyTextLen_ + 4u > kRubyLen && (rubyTextLen_ + 4u > sizeof(rubyText_) || rubyShown() + 4u > kRubyLen) &&
+          !(rubyTextLen_ + 4u <= sizeof(rubyText_) && joinsAt(text, len, i))) {
         rubyOpen_ = false;
         rubyInText_ = true;
         rubyBase_ = kNoRuby;
@@ -1233,10 +1255,49 @@ class LayoutEngine : public XmlHandler {
     const auto end = static_cast<uint16_t>(parLen_);
     if (genCount_ < kMaxGen) gen_[genCount_++] = {static_cast<uint16_t>(end - 1), end};
   }
+  // Joins the marks in a text of its own, in place; the new length. `steps`:
+  // the number of place steps, then the steps, for at most `len` / 2 letters.
+  static uint32_t joinMarks(char* text, uint32_t len, uint8_t* steps = nullptr) {
+    uint32_t out = 0, before = 0, base = 0, letters = 0;
+    if (steps != nullptr) steps[0] = 0;
+    for (uint32_t i = 0; i < len;) {
+      uint32_t cp = decodeUtf8(text, len, i);
+      const uint32_t joined = out > 0 && joinsBefore(cp) ? compose(base, cp) : 0;
+      if (joined != 0) {
+        out = before;
+        cp = joined;
+        --letters;
+        if (steps != nullptr) {
+          uint8_t* last = steps + 1 + (steps[0] - 1) * 2;
+          if (steps[0] == 0 || last[0] != letters) {
+            last += 2;
+            ++steps[0];
+            last[0] = static_cast<uint8_t>(letters);
+            last[1] = kWideLetter;
+          }
+          if (last[1] < kWideLetter + 4) ++last[1];
+        }
+      }
+      ++letters;
+      char bytes[4];
+      const uint32_t n = encodeUtf8(cp, bytes);
+      if (out + n > i) return out;  // not possible: a joined letter is not longer than its parts
+      memcpy(text + out, bytes, n);
+      before = out;
+      base = cp;
+      out += n;
+    }
+    return out;
+  }
   void rubyIntoText(uint8_t len) {
-    for (uint8_t i = 0; i < len; ++i) {
-      if ((static_cast<uint8_t>(rubyText_[i]) & 0xC0) != 0x80) place_ = rubyPlace_++;
-      appendRaw(rubyText_[i]);
+    for (uint32_t i = 0; i < len;) {
+      uint32_t next = i;
+      const uint32_t cp = decodeUtf8(rubyText_, len, next);
+      place_ = rubyPlace_++;
+      if (!joinsBefore(cp) || !joinMark(cp)) {
+        for (; i < next; ++i) appendRaw(rubyText_[i]);
+      }
+      i = next;
     }
   }
   // The reading is complete: `</rt>`, or what ends it without one.
@@ -1254,10 +1315,13 @@ class LayoutEngine : public XmlHandler {
     const uint16_t base = rubyBase_;
     rubyBase_ = kNoRuby;
     if (n == 0) return;
-    if (base != kNoRuby && base < parLen_ && rubyCount_ < kMaxRuby && rubyPoolUsed_ + n <= kRubyPool && inlineCount_ < kMaxInline &&
+    char apart[sizeof(rubyText_)];
+    memcpy(apart, rubyText_, n);
+    const auto shown = static_cast<uint16_t>(joinMarks(rubyText_, n));
+    if (base != kNoRuby && base < parLen_ && rubyCount_ < kMaxRuby && rubyPoolUsed_ + n <= kRubyPool && rubyPoolShown_ + shown <= kRubyPoolShown && inlineCount_ < kMaxInline &&
         genCount_ < kMaxGen && !para_.preserved && parLen_ + 8 < kParTextCap && placeStepCount_ < kMaxPlaceSteps) {
-      Ruby r{base, static_cast<uint16_t>(parLen_), rubyPoolUsed_, n, 0, 0, rubyPlace_, false};
-      const PageTextRun run{rubyText_, n, 0, 0, rubySizePx(base), spanAt(base).flags};
+      Ruby r{base, static_cast<uint16_t>(parLen_), rubyPoolUsed_, n, 0, 0, rubyPlace_, false, static_cast<uint8_t>(shown)};
+      const PageTextRun run{rubyText_, shown, 0, 0, rubySizePx(base), spanAt(base).flags};
       r.w = static_cast<int16_t>(runWidth(run));
       const int32_t lack = r.w - measureRange(base, parLen_);
       if (r.w <= params_.baseSizePx * 6) {
@@ -1271,12 +1335,14 @@ class LayoutEngine : public XmlHandler {
           ++inlineCount_;
           gen_[genCount_++] = {static_cast<uint16_t>(from), static_cast<uint16_t>(parLen_)};
         }
-        memcpy(rubyPool_ + rubyPoolUsed_, rubyText_, n);
+        memcpy(rubyPool_ + rubyPoolUsed_, apart, n);  // with its marks: placeRuby counts them
         rubyPoolUsed_ = static_cast<uint16_t>(rubyPoolUsed_ + n);
+        rubyPoolShown_ = static_cast<uint16_t>(rubyPoolShown_ + shown);
         ruby_[rubyCount_++] = r;
         return;
       }
     }
+    memcpy(rubyText_, apart, n);
     rubyBracket('(');
     rubyIntoText(n);
     rubyBracket(')');
@@ -1284,15 +1350,19 @@ class LayoutEngine : public XmlHandler {
   }
   void shiftRuby(uint32_t by) {  // the first bytes of the paragraph's text are gone
     uint8_t n = 0;
+    rubyPoolUsed_ = rubyPoolShown_ = 0;
     for (uint8_t k = 0; k < rubyCount_; ++k) {
       if (ruby_[k].to <= by) continue;
       Ruby r = ruby_[k];
+      memmove(rubyPool_ + rubyPoolUsed_, rubyPool_ + r.text, r.len);  // they are in sequence
+      r.text = rubyPoolUsed_;
+      rubyPoolUsed_ = static_cast<uint16_t>(rubyPoolUsed_ + r.len);
+      rubyPoolShown_ = static_cast<uint16_t>(rubyPoolShown_ + r.shown);
       r.from = static_cast<uint16_t>(r.from > by ? r.from - by : 0);
       r.to = static_cast<uint16_t>(r.to - by);
       ruby_[n++] = r;
     }
     rubyCount_ = n;
-    if (n == 0) rubyPoolUsed_ = 0;
     if (rubyBase_ != kNoRuby) rubyBase_ = static_cast<uint16_t>(rubyBase_ > by ? rubyBase_ - by : 0);
   }
   bool rubyEdge(uint32_t byte) const {
@@ -1308,24 +1378,29 @@ class LayoutEngine : public XmlHandler {
   }
   bool placeRuby(Ruby& r, int32_t from16, int32_t to16, int16_t& baselineY) {
     r.placed = true;
-    char* text = runCount_ < kMaxRunsPerPage ? static_cast<char*>(pageArena_.alloc(r.len + 1u, 1)) : nullptr;
+    const uint32_t bytes = r.shown * 2u + 1;  // and place steps
+    char* text = runCount_ < kMaxRunsPerPage ? static_cast<char*>(pageArena_.alloc(bytes, 1)) : nullptr;
     if (text == nullptr) {  // the page's memory is full
       emitPage(false);
       if (stopParse) return false;
       startPage(r.place);
       baselineY = static_cast<int16_t>(pageY_ + baselineOffset(gridPx_) + rubyAbove(r));
-      text = static_cast<char*>(pageArena_.alloc(r.len + 1u, 1));
+      text = static_cast<char*>(pageArena_.alloc(bytes, 1));
       if (text == nullptr) {
         failed_ = true;
         return false;
       }
     }
-    memcpy(text, rubyPool_ + r.text, r.len);
-    text[r.len] = 0;  // no place steps
+    char apart[sizeof(rubyText_)];
+    memcpy(apart, rubyPool_ + r.text, r.len);
+    uint8_t steps[sizeof(rubyText_) + 1];
+    const uint32_t len = joinMarks(apart, r.len, steps);
+    memcpy(text, apart, len);
+    memcpy(text + len, steps, 1u + steps[0] * 2u);
     const uint16_t size = spanSizePx(spanAt(r.from));
     const uint32_t delta = r.place >= pageFirstChar_ ? r.place - pageFirstChar_ : PageTextRun::kNoPlace;
     runs_[runCount_++] = {text,
-                          r.len,
+                          static_cast<uint16_t>(len),
                           static_cast<int16_t>(round16((from16 + to16) / 2) - r.w / 2),
                           static_cast<int16_t>(baselineY - params_.font->ascent(size) * 9 / 10 - 1),
                           rubySizePx(r.from),
@@ -1487,6 +1562,17 @@ class LayoutEngine : public XmlHandler {
         i += 2;
         continue;
       }
+      // XOReader: a mark (or a Korean part) that joins the character before it.
+      if ((u[0] == 0xCC || u[0] == 0xCD || u[0] == 0xD9 || (u[0] == 0xE1 && i + 2 < len && u[1] >= 0x85 && u[1] <= 0x87) ||
+           (u[0] == 0xE3 && i + 2 < len && u[1] == 0x82)) && i + 1 < len) {
+        uint32_t next = static_cast<uint32_t>(i);
+        const uint32_t mark = decodeUtf8(text, static_cast<uint32_t>(len), next);
+        if (joinsBefore(mark) && joinMark(mark)) {
+          i = static_cast<int>(next) - 1;
+          continue;
+        }
+      }
+      sourceEnd_ = 0;
       // XOReader: a pending list marker goes before the item's first text.
       if (pendingMarkerLen_ > 0 && c != ' ' && c != '\t' && c != '\n' && c != '\r') insertMarker();
       // XOReader: figures. Digits before a fraction slash (U+2044) become
@@ -1502,7 +1588,9 @@ class LayoutEngine : public XmlHandler {
           cp = figureBlock::OLDSTYLE + d;
         }
         appendPendingSpace();
-        if (fracDenominator_ || digitRunEnd_ != parLen_ || digitRunLen_ >= sizeof(digitRun_)) {
+        // An empty run starts here: an old place with the same number, of the
+        // paragraph before, once removed the text before a fraction.
+        if (fracDenominator_ || digitRunLen_ == 0 || digitRunEnd_ != parLen_ || digitRunLen_ >= sizeof(digitRun_)) {
           digitRunStart_ = parLen_;
           digitRunLen_ = 0;
         }
@@ -1519,9 +1607,12 @@ class LayoutEngine : public XmlHandler {
             params_.font->covers(figureBlock::NUMERATOR + digitRun_[0])) {
           parLen_ = digitRunStart_;
           nextPlace_ -= digitRunLen_;  // the same characters again
+          const uint32_t slash = place_;
+          place_ = nextPlace_;  // a paragraph that starts with the fraction starts at its first digit
           keepPlaces_ = true;
           for (uint32_t k = 0; k < digitRunLen_; ++k) appendCodepoint(figureBlock::NUMERATOR + digitRun_[k]);
           keepPlaces_ = false;
+          place_ = slash;
           fracDenominator_ = true;
         }
         digitRunLen_ = 0;
@@ -1552,14 +1643,12 @@ class LayoutEngine : public XmlHandler {
           n = 2;
           cp = (u[0] & 0x1Fu) << 6 | (u[1] & 0x3Fu);
         }
-        const uint32_t cased = transform == 1 || (transform == 3 && atWordStart()) ? caseMap::toUpper(cp)
-                               : transform == 2 ? caseMap::toLower(cp)
-                                                : cp;
-        const uint32_t mapped =
-            smallCaps ? smallCapFor(cased, (currentFlags() & kStyleAllSmallCaps) != 0) : cased;
+        const uint32_t mapped = casedLetter(cp, pendingSpace_ ? 0 : parLen_);
         if (mapped != cp) {
           appendPendingSpace();
           appendCodepoint(mapped);
+          sourceLetter_ = cp;
+          sourceEnd_ = parLen_;
           i += n - 1;
           continue;
         }
@@ -1882,7 +1971,9 @@ class LayoutEngine : public XmlHandler {
     uint16_t add;  // its source position, from paraPlace_
   };
   static constexpr uint16_t kMaxPlaceSteps = 128;
-  static constexpr uint8_t kMaxRunSteps = 12;
+  static constexpr uint8_t kMaxRunSteps = 40;
+  static constexpr uint8_t kWideLetter = 250;  // + 1 to 4, a place step: a letter joined with its marks
+  static constexpr uint8_t kOneLetter = 255;   // a place step: a ligature that is one character of the book
   PlaceStep placeSteps_[kMaxPlaceSteps];
   uint16_t placeStepCount_ = 0;
   uint32_t paraPlace_ = 0;
@@ -1895,9 +1986,17 @@ class LayoutEngine : public XmlHandler {
   uint8_t rubyParens_ = 0;    // in <rp>: shown, but no source position
 
   // XOReader: text-transform: capitalize: the next letter starts a word.
-  bool atWordStart() const {
-    if (parLen_ == 0 || pendingSpace_) return true;
-    uint32_t at = parLen_ - 1;
+  // The letter after text-transform and small caps; `end`: of the text before it.
+  uint32_t casedLetter(uint32_t cp, uint32_t end) const {
+    const uint8_t transform = stack_[stackTop_].transform;
+    const uint32_t cased = transform == 1 || (transform == 3 && wordStartsAt(end)) ? caseMap::toUpper(cp)
+                           : transform == 2 ? caseMap::toLower(cp)
+                                            : cp;
+    return (currentFlags() & kStyleSmallCaps) != 0 ? smallCapFor(cased, (currentFlags() & kStyleAllSmallCaps) != 0) : cased;
+  }
+  bool wordStartsAt(uint32_t end) const {
+    if (end == 0) return true;
+    uint32_t at = end - 1;
     while (at > 0 && (static_cast<uint8_t>(parText_[at]) & 0xC0) == 0x80) --at;
     const uint32_t cp = decodeUtf8(parText_, parLen_, at);
     if (cp < 0x80) return !((cp >= '0' && cp <= '9') || (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') || cp == '\'');
@@ -1916,6 +2015,7 @@ class LayoutEngine : public XmlHandler {
   void notePlace() {  // before a character goes to parText_[parLen_]
     if (parLen_ == 0) {
       placeStepCount_ = 0;
+      clearJoined(0);
       paraPlace_ = nextPlace_ = place_;
       placeSteps_[placeStepCount_++] = {0, 0};
     } else if (!keepPlaces_ && place_ != nextPlace_) {
@@ -1931,7 +2031,71 @@ class LayoutEngine : public XmlHandler {
     if (placeStepCount_ == 0) return sourceChars_;
     uint16_t k = placeStepCount_ - 1;
     while (k > 0 && placeSteps_[k].at > byte) --k;
-    return paraPlace_ + placeSteps_[k].add + countChars(parText_ + placeSteps_[k].at, byte - placeSteps_[k].at);
+    return paraPlace_ + placeSteps_[k].add + sourceCount(placeSteps_[k].at, byte - placeSteps_[k].at);
+  }
+
+  // A joined letter stands for more than one character of the source ("e" and
+  // its marks). Each further one is a bit at the bytes of the letter.
+  uint8_t joined_[kParTextCap / 8] = {};
+  bool hasJoined_ = false;
+  uint32_t joinedIn(uint32_t at, uint32_t len) const {
+    if (!hasJoined_) return 0;
+    uint32_t n = 0;
+    for (uint32_t b = at; b < at + len; ++b) n += (joined_[b >> 3] >> (b & 7)) & 1;
+    return n;
+  }
+  uint32_t sourceCount(uint32_t at, uint32_t len) const { return countChars(parText_ + at, len) + joinedIn(at, len); }
+  void clearJoined(uint32_t from) {
+    if (!hasJoined_) return;
+    for (uint32_t b = from; b < kParTextCap; ++b) joined_[b >> 3] &= static_cast<uint8_t>(~(1u << (b & 7)));
+    if (from == 0) hasJoined_ = false;
+  }
+  void shiftJoined(uint32_t by) {  // before the first `by` bytes of the text go away
+    if (!hasJoined_) return;
+    for (uint32_t b = 0; b + by < parLen_; ++b) {
+      const bool on = (joined_[(b + by) >> 3] >> ((b + by) & 7)) & 1;
+      joined_[b >> 3] = static_cast<uint8_t>((joined_[b >> 3] & ~(1u << (b & 7))) | (on ? 1u << (b & 7) : 0u));
+    }
+    const uint32_t left = parLen_ - by;
+    for (uint32_t b = left; b < parLen_; ++b) joined_[b >> 3] &= static_cast<uint8_t>(~(1u << (b & 7)));
+  }
+  uint32_t lastLetter(uint32_t end) const {  // where the character before `end` starts
+    uint32_t at = end > 0 ? end - 1 : 0;
+    while (at > 0 && (static_cast<uint8_t>(parText_[at]) & 0xC0) == 0x80) --at;
+    return at;
+  }
+
+  uint32_t sourceLetter_ = 0;  // the last letter as the book has it, when `sourceEnd_` is the end of the text
+  uint32_t sourceEnd_ = 0;
+
+  // Puts `mark` into the letter before it. False: it stays a character.
+  bool joinMark(uint32_t mark) {
+    if (parLen_ == 0 || pendingSpace_ || place_ != nextPlace_) return false;
+    const uint32_t at = lastLetter(parLen_);
+    if (at < markerEnd_ || inGenerated(at) || (spanCount_ > 0 && spans_[spanCount_ - 1].start > at)) return false;
+    // text-transform and small caps have changed the letter: join the letter
+    // of the source, and change the result.
+    uint32_t next = at;
+    const uint32_t base = decodeUtf8(parText_, parLen_, next);
+    const uint32_t letter = compose(sourceEnd_ == parLen_ ? sourceLetter_ : base, mark);
+    const uint32_t cp = letter != 0 ? casedLetter(letter, at) : 0;
+    // Without the joined letter in the font, the mark is drawn over the letter.
+    if (cp == 0 || (!params_.font->covers(cp) && params_.font->covers(base) && !(cp >= 0xAC00 && cp <= 0xD7A3))) return false;
+    char bytes[4];
+    const uint32_t n = encodeUtf8(cp, bytes), extra = joinedIn(at, parLen_ - at) + 1;
+    if (extra > n || at + n + 1 >= kParTextCap) return false;
+    memcpy(parText_ + at, bytes, n);
+    const uint32_t end = at + n > parLen_ ? at + n : parLen_;
+    for (uint32_t b = at; b < end; ++b) {
+      if (b < at + extra) joined_[b >> 3] |= static_cast<uint8_t>(1u << (b & 7));
+      else joined_[b >> 3] &= static_cast<uint8_t>(~(1u << (b & 7)));
+    }
+    hasJoined_ = true;
+    parLen_ = at + n;
+    sourceLetter_ = letter;
+    sourceEnd_ = parLen_;
+    ++nextPlace_;
+    return true;
   }
   // The character at `byte` does not follow the one before it in the source.
   bool placeStepAt(uint32_t byte) const {
@@ -2011,6 +2175,7 @@ class LayoutEngine : public XmlHandler {
     }
     genCount_ = gens;
     shiftRuby(from);
+    shiftJoined(from);
 
     parLen_ -= from;
     memmove(parText_, parText_ + from, parLen_);
@@ -3124,7 +3289,7 @@ class LayoutEngine : public XmlHandler {
           const Inline only = *image;
           parLen_ = 0;
           spanCount_ = inlineCount_ = genCount_ = rubyCount_ = 0;
-          rubyPoolUsed_ = 0;
+          rubyPoolUsed_ = rubyPoolShown_ = 0;
           pendingSpace_ = false;
           placeImage(only.hash, only.w, only.h, only.ownTop);
           continued_ = false;
@@ -3185,6 +3350,7 @@ class LayoutEngine : public XmlHandler {
         dropCapNoPlace_ = inGenerated(letterAt) ? 2 : letterAt > 0 && inGenerated(0) ? 1 : 0;
         dropCapPlace_ = placeOf(dropCapNoPlace_ == 2 ? at : dropCapNoPlace_ == 1 ? letterAt : 0);
         const uint32_t used = placeOf(at) - paraPlace_;  // characters of the source
+        dropCapJoined_ = static_cast<uint8_t>(joinedIn(letterAt, at - letterAt));
         uint8_t gens = 0;
         for (uint8_t k = 0; k < genCount_; ++k) {
           if (gen_[k].to <= at) continue;
@@ -3198,6 +3364,7 @@ class LayoutEngine : public XmlHandler {
         }
         placeStepCount_ = steps;
         placeSteps_[0].add = static_cast<uint16_t>(used < 0xFFFF ? used : 0xFFFF);
+        shiftJoined(at);
         memmove(parText_, parText_ + at, parLen_ - at);
         memmove(levels_, levels_ + at, parLen_ - at);
         parLen_ -= at;
@@ -3330,7 +3497,7 @@ class LayoutEngine : public XmlHandler {
     genCount_ = 0;
     inlineCount_ = 0;
     rubyCount_ = 0;
-    rubyPoolUsed_ = 0;
+    rubyPoolUsed_ = rubyPoolShown_ = 0;
     rubyBase_ = kNoRuby;
     spanCount_ = 0;
     pendingMarginRootPct_ = 0;
@@ -3519,7 +3686,7 @@ class LayoutEngine : public XmlHandler {
       for (uint32_t at = rec.start; at < rec.end; ++at) {
         const uint16_t place = placeInPage(at, rec.end);
         if (place != PageTextRun::kNoPlace) {
-          lineProbe({pageFirstChar_ + place, placeOf(lastByte) + 1, maxWidth, leftover, gaps, para_.align == TextAlign::Justify,
+          lineProbe({pageFirstChar_ + place, placeOf(lastByte) + 1 + joinedIn(lastByte, rec.end - lastByte), maxWidth, leftover, gaps, para_.align == TextAlign::Justify,
                      (rec.flags & kLineLast) != 0});
         }
         if (parText_[at] != ' ') break;
@@ -3566,7 +3733,8 @@ class LayoutEngine : public XmlHandler {
     for (uint8_t k = 0; k < rubyCount_; ++k) {  // the base goes on in the next line
       if (!ruby_[k].placed && ruby_[k].from >= rec.start && ruby_[k].from < rec.end && !placeRuby(ruby_[k], rubyX16_, x16, baselineY)) return;
     }
-    placedEnd_ = placeOf(rec.end > 0 ? rec.end - 1 : 0) + 1;
+    const uint32_t lastAt = lastLetter(rec.end);
+    placedEnd_ = placeOf(lastAt) + 1 + joinedIn(lastAt, rec.end - lastAt);
     pageY_ = static_cast<int16_t>(pageY_ + lineHeight + rec.below);
   }
 
@@ -3662,7 +3830,7 @@ class LayoutEngine : public XmlHandler {
     while (step < placeStepCount_ && placeSteps_[step].at <= sg.start) ++step;
     if (sg.start < markerEnd_) {
       expected = placeOf(markerEnd_) - paraPlace_;
-    } else if (step > 0) expected = placeSteps_[step - 1].add + countChars(parText_ + placeSteps_[step - 1].at, sg.start - placeSteps_[step - 1].at);
+    } else if (step > 0) expected = placeSteps_[step - 1].add + sourceCount(placeSteps_[step - 1].at, sg.start - placeSteps_[step - 1].at);
     while (ci < sg.end) {
       if (step < placeStepCount_ && placeSteps_[step].at <= ci) {
         if (placeSteps_[step].add > expected) missing += placeSteps_[step].add - expected;
@@ -3679,20 +3847,32 @@ class LayoutEngine : public XmlHandler {
         while (step < placeStepCount_ && placeSteps_[step].at <= markerEnd_) ++step;
       }
       const uint32_t source = at < markerEnd_ ? 0 : countChars(parText_ + at, ci - at);
-      expected += source;
+      const uint32_t joined = at < markerEnd_ ? 0 : joinedIn(at, ci - at);
+      expected += source + joined;
       const bool noGlyph = cp2 == 0xAD || cp2 == 0x200B || cp2 == 0x2060 || cp2 == 0xFEFF;
       if (!noGlyph) {
         for (; missing > 0 && stepCount < kMaxRunSteps && shown < 256; ++stepCount) {
-          const uint32_t part = missing < 255 ? missing : 255;
+          const uint32_t part = missing < kWideLetter ? missing : kWideLetter;
           steps[stepCount * 2] = static_cast<uint8_t>(shown);
           steps[stepCount * 2 + 1] = static_cast<uint8_t>(part);
           missing -= part;
         }
         const uint32_t letters = cp2 >= 0xFB00 && cp2 <= 0xFB06 ? (cp2 == 0xFB03 || cp2 == 0xFB04 ? 3 : 2) : 1;
+        if (joined > 0 && stepCount < kMaxRunSteps && shown < 256) {
+          steps[stepCount * 2] = static_cast<uint8_t>(shown);
+          steps[stepCount * 2 + 1] = static_cast<uint8_t>(kWideLetter + (joined < 4 ? joined : 4));
+          ++stepCount;
+        } else if (source < letters && at >= markerEnd_ && stepCount < kMaxRunSteps && shown < 256) {
+          steps[stepCount * 2] = static_cast<uint8_t>(shown);
+          steps[stepCount * 2 + 1] = kOneLetter;  // the book has "ﬁ" as one character
+          ++stepCount;
+        } else {
+          missing += joined;
+        }
         ++shown;
         if (source > letters) missing += source - letters;
       } else {
-        missing += source;
+        missing += source + joined;
       }
       segWidth += advance16For(cp2, prevShaped, *sg.span, sg.extraFlags);
       prevShaped = cp2;
@@ -3768,6 +3948,7 @@ class LayoutEngine : public XmlHandler {
   uint32_t pageFirstChar_ = 0;
   bool pageStarted_ = false;  // lines and the repeated header of a table do not count
   uint32_t dropCapPlace_ = 0;
+  uint8_t dropCapJoined_ = 0;   // marks in the letter (joinMark)
   uint8_t dropCapNoPlace_ = 0;  // 1: its quote is not in the source, 2: nor is the letter
 
   // --- XOReader: page breaks of CSS 2.1 (13.3) -------------------------------
@@ -4050,6 +4231,7 @@ class LayoutEngine : public XmlHandler {
       } else {
         w16 += params_.font->advance(cp, run.sizePx, run.styleFlags) * 16;
       }
+      if (missingGlyph::showsBox(cp) && !params_.font->covers(cp)) w16 += missingGlyph::advance16(run.sizePx);
       w16 += run.letterSpacingQ * 4;
       prev = cp;
     }
@@ -5065,12 +5247,22 @@ class LayoutEngine : public XmlHandler {
   // XOReader: the drop cap's run, beside the first lines: its baseline on
   // the baseline of the last line beside it.
   void placeDropCap(int16_t lineHeight) {
-    char* text = static_cast<char*>(pageArena_.alloc(11, 1));
+    char* text = static_cast<char*>(pageArena_.alloc(13, 1));
     if (text == nullptr || runCount_ >= kMaxRunsPerPage) return;
     uint32_t len = para_.dropCapBefore != 0 ? encodeUtf8(para_.dropCapBefore, text) : 0;
     len += encodeUtf8(para_.dropCapCp, text + len);
-    text[len] = dropCapNoPlace_ == 1 ? 1 : 0;  // place steps: the quote is not in the source
-    text[len + 1] = text[len + 2] = 0;
+    char* step = text + len + 1;  // place steps
+    text[len] = 0;
+    if (dropCapNoPlace_ == 1) {  // the quote is not in the source
+      ++text[len];
+      *step++ = 0;
+      *step++ = 0;
+    }
+    if (dropCapJoined_ > 0) {
+      ++text[len];
+      *step++ = para_.dropCapBefore != 0 ? 1 : 0;
+      *step++ = static_cast<char>(kWideLetter + (dropCapJoined_ < 4 ? dropCapJoined_ : 4));
+    }
     runs_[runCount_++] = {text,
                           static_cast<uint16_t>(len),
                           static_cast<int16_t>(params_.marginLeft + para_.indentPx),

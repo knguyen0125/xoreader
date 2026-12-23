@@ -76,7 +76,7 @@ A *place* counts the characters of the XHTML body with all white space, without 
 | place | `u16` | From `firstChar`. 65535: the text is not in the book (a list number, a repeated table header). |
 | text | bytes | UTF-8. Small capitals, figures and ligatures are private characters (see `.cpfont`). |
 | stepCount | `u8` | |
-| steps | (`u8` at, `u8` n) | Before character `at` of the run, the book has `n` more characters. `n` = 0: this character is not in the book. |
+| steps | (`u8` at, `u8` n) | Before character `at` of the run, the book has `n` more characters. `n` = 0: this character is not in the book. `n` = 251 to 254: the character `at` stands for `n` - 249 characters of the book (a letter that the book stores with separate marks). `n` = 255: the ligature `at` is one character in the book too. |
 | kernCount | `u16` | 65535: not stored, ask the font |
 | kerns | (`u8` skip, `i8` value) | Skip so many characters, then move the pen by value / 16 pixel before the next one |
 

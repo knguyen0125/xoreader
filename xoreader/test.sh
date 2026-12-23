@@ -139,6 +139,10 @@ echo "== hyphenation"
 c++ -std=c++17 -O1 -Wall -Wextra -Iengine/FreeInkBook/include tests/hyphenation/words.cpp build/xo/obj/Hyphenator.o build/xo/obj/Languages.o -o build/xo/bin/hyph-words
 build/xo/bin/hyph-words || fail=1
 
+echo "== letters with separate marks"
+tests/marks/run.sh out/fonts/XO-Bitter out/fonts/XO-NotoSans || fail=1
+python3 -I tests/fractions.py || fail=1
+
 echo "== CSS probe"
 rm -rf "$OUT"
 mkdir -p "$OUT/renders"
@@ -268,6 +272,8 @@ cat "$ROOT/out/memory-checker.txt"
 echo "== strange books"
 python3 -I tests/fuzz/run.py --count 60 --keep "$OUT/fuzz" >"$OUT/fuzz.txt" 2>&1 || fail=1
 grep -v " x page: " "$OUT/fuzz.txt" | sed 's/^/   /'
+python3 -I tests/marks/strange.py --count 60 --keep "$OUT/marks-strange" >"$OUT/marks-strange.txt" 2>&1 || fail=1
+grep -v ": page: " "$OUT/marks-strange.txt"
 
 # The memory set-up of the CrossPoint firmware must give the same pages.
 echo "== CrossPoint set-up"
