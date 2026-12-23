@@ -32,7 +32,7 @@ scripts/render-corpus.sh         # a report over a folder of EPUBs
 | 3 | **No surprises** | No text is lost, and every function works on every word. |
 | 4 | **Customizable** | The defaults show the book faithfully, and readers can tune it to their taste. |
 
-[GOALS.md](GOALS.md) explains each goal: what makes it possible, how it is checked, and what is missing. [CSS-SUPPORT.md](CSS-SUPPORT.md) lists the CSS that works.
+[GOALS.md](GOALS.md) explains each goal: what makes it possible, how it is checked, and what is missing. [CSS-SUPPORT.md](CSS-SUPPORT.md) lists the CSS that works. [FILE-FORMATS.md](FILE-FORMATS.md) describes the files that the engine writes, and the fonts.
 
 The decisions of 2026-12-20 use the first names of the aims: "Correct" is now goal 1, "Fast" is goal 2, and "Delightful" (pleasant also when a book has bad CSS) is in goals 1 and 4.
 

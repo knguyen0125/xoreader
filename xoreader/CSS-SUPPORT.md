@@ -125,3 +125,61 @@ A rule with a selector that is not supported is ignored completely, as CSS deman
 | `<ruby>` | 🟡 | The reading stands after the word, not above it |
 | `<math>` | ❌ | 8 books. The letters show in one line. |
 | `<audio>`, `<video>`, scripts | – | |
+
+## Reasons for what is missing
+
+A missing rule needs a reason. "Not done yet" is not a reason. The numbers are from 447 novels (214 of them from Standard Ebooks, SE), and only rules that apply to an element of the book count. The state is a proposal of 2026-12-23, to be discussed.
+
+### No good reason: to be fixed
+
+| Rule | Novels | What the reader sees today |
+|---|---|---|
+| `vertical-align` with a length on text (`35%`, `0.4em`) | 5 | **Wrong:** a note number stands low, not high. The rule removes the raise of `<sup>` and puts nothing in its place. |
+| `hyphens: none` | 141 with it on headings | When the reader turns hyphenation on, headings and names get hyphens that the book forbids |
+| `hyphens: auto` | 170 | See "To be decided" |
+| `display: flex` with `justify-content: center` and `min-height`, in `@supports` | 63, all SE | A dedication or an epigraph stands at the top, not in the middle of its page |
+| `max-width` and `width` with a length on a block | 4 and 35 | A narrow block is as wide as the page |
+| `quotes: none` | 2 | Quotation marks that the book does not want |
+| `margin-top`, `margin-bottom` below zero | 8 and 6 | Lines that belong together are too far apart |
+| `letter-spacing` below zero | 2 | A long dash has gaps |
+| `border-style: dotted`, `dashed`, `double` | 9 | A single black line. The shape is wrong, the place is right. |
+
+### A limit of the device
+
+| Rule | Novels | Reason |
+|---|---|---|
+| `@font-face`, `font-family` | 32 and 121 | The X4 cannot turn an outline into pixels while it reads: one new letter needs 10-23 KB of memory. It would need a conversion on a computer. Most of the 121 only ask for `serif` or `sans-serif`, or are pages that Calibre added. |
+| `color`, `background` | 194 and 284 | The screen has black, white and two grays. Colors become black on white, so no text can disappear. 212 of the backgrounds are an SE rule that puts white behind an image, for night mode. |
+| `font-weight` in steps | 3 | A font file has two weights |
+| `position: fixed`, `overflow`, `:hover` | 0-1 | A page has no window and no pointer |
+
+### The effect is there without the rule
+
+| Rule | Novels | Reason |
+|---|---|---|
+| `text-wrap: pretty` | 214, all SE | `evenLines` does this for all justified text |
+| `max-height: 100%`, `100vh` on images | 84 | An image is never higher than the page |
+| `height` on other elements | 202 | Mostly `height: 0` on `<hr>` |
+| `border-collapse: collapse` | 40 | Cells have no gap between them |
+| `display: table-cell`, `table-row` | 21 | Calibre puts it on elements that are table cells already |
+| `word-break`, `overflow-wrap` | 5 | A word that is too long is always cut |
+| `word-spacing` | 4 | All of them say 0 |
+| `@page` | 173 | The page margins belong to the reader (goal 4) |
+
+### Correct to ignore
+
+| Rule | Novels | Reason |
+|---|---|---|
+| `:root[...]` with `hanging-punctuation` | 214, all SE | A rule for Apple Books only. It needs an attribute that no other reader has. |
+| `@media (prefers-color-scheme: dark)` | 212 | There is no dark mode in the book page |
+| `@supports (font-size: 0)` | 156, all SE | For screen readers: it changes the text of a title page from `display: none` to a place far outside the page. It is not visible in both cases. |
+| `border-radius`, `box-shadow`, `transform` | 72, 3, 3 | Decoration. Most round corners are on the information page of Calibre. |
+
+### Not needed for novels
+
+No novel uses these, or it makes no difference: `:nth-child()`, `:last-child`, `:first-of-type`, `content` with counters or `attr()`, `list-style-image`, `overline`, `table-layout`, `@import`, the units `ex` and `ch`. Two rules are used, with a small effect: `font-variant-numeric: tabular-nums` in tables (8) and `border-spacing` (19).
+
+### To be decided
+
+1. **`hyphens: auto`.** 170 novels ask for hyphenation. The default of the reader is "off" (decision of the project owner). By goal 4, the default should follow the book. Languages other than English have no patterns.
+2. **Hanging punctuation.** It is a sign of good typography, but only SE asks for it, and only for Apple Books.

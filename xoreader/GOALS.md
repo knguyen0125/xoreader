@@ -32,6 +32,7 @@ Each goal below has its meaning, the work that makes it possible (the enablers),
 **Known gaps**
 
 - The built-in font (Noto Sans) has no small caps and no old-style figures, and its drop caps are small. The XO fonts on the card have all of them. So the device without a card font does not reach this goal.
+- Some CSS is missing without a good reason: see "No good reason" in [CSS-SUPPORT.md](CSS-SUPPORT.md).
 - Fonts inside the book are not used. Code has no monospace font.
 - Narrow table columns cut words. In novels, this concerns plays that are set as a table.
 - An underline has gaps between the words of justified text.
