@@ -143,7 +143,10 @@ void XoPrepareActivity::step() {
     return;
   }
   if (chapter_ >= chapters) {
-    LOG_INF("XO", "[PREP] book %u ready: %d chapters", static_cast<unsigned>(bookIndex_), chapters);
+    int missing = 0;
+    for (int c = 0; c < chapters; ++c) missing += !book_->reader().textPrepared(static_cast<size_t>(c));
+    LOG_INF("XO", "[PREP] book %u ready: %d chapters, %d of them without pages", static_cast<unsigned>(bookIndex_), chapters,
+            missing);
     if (overReader_) {
       book_->endPrepare();
       finished_ = true;

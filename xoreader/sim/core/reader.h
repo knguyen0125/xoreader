@@ -112,6 +112,7 @@ struct LayoutStats {
   size_t bufferHighWater = 0;  // XOReader: layout buffers outside the layout arena
   size_t xmlPoolPeak = 0;      // XOReader: XML parser memory in the work block's pool
   size_t xmlHeapPeak = 0;      // XOReader: XML parser memory on the heap (when the pool was full)
+  uint8_t unpackFailed = 0;    // XOReader: the step at which a file could not be unpacked (extractEntry), also when the second try worked
 };
 
 struct Image {

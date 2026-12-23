@@ -64,21 +64,25 @@ uint32_t mix(uint32_t h) {
 // Kerning classes and advances of one style of one size file: only layout
 // needs them (a cached page has its kerning, the glyph store the advances).
 struct CpFamily::LayoutTables {
-  // A dense table for codepoints below kDense (Latin and Vietnamese base
-  // letters), then the Vietnamese toned letters (U+1EA0-U+1EFF), then
-  // dashes and quotes (U+2010-U+2027); others are looked up in the file (a
-  // binary search, about 4 reads).
-  static constexpr uint32_t kDense = 0x250;
-  static constexpr uint32_t kViet0 = 0x1EA0;
-  static constexpr uint32_t kVietN = 0x60;
-  static constexpr uint32_t kPunct0 = 0x2010;
+  // A table for Latin letters (below U+0250), dashes and quotes
+  // (U+2010-U+2027) and Vietnamese letters (U+1EA0-U+1EFF); others are looked
+  // up in the file (a binary search, about 4 reads). It has pages of 64
+  // codepoints, and a page exists when a text uses one of its letters: a
+  // technical book has 12 sizes and styles, some of them only for figures.
+  static constexpr uint32_t kPage = 64;
+  static constexpr uint32_t kPages = 12;
+  static constexpr uint32_t kLatin = 0x250;    // pages 0-9
+  static constexpr uint32_t kPunct0 = 0x2010;  // in page 9, from 600
   static constexpr uint32_t kPunctN = 0x18;
-  static constexpr uint32_t kLast = kPunct0 + kPunctN;  // no dense codepoint from here on
-  static constexpr uint32_t kCount = kDense + kVietN + kPunctN;
+  static constexpr uint32_t kPunctAt = 600;
+  static constexpr uint32_t kViet0 = 0x1EA0;   // pages 10 and 11
+  static constexpr uint32_t kVietN = 0x60;
+  static constexpr uint32_t kVietAt = 640;
+  static constexpr uint32_t kLast = kPunct0 + kPunctN;  // no codepoint of the table from here on
   static int32_t denseIndex(uint32_t cp) {
-    if (cp < kDense) return static_cast<int32_t>(cp);
-    if (cp - kViet0 < kVietN) return static_cast<int32_t>(kDense + cp - kViet0);
-    if (cp - kPunct0 < kPunctN) return static_cast<int32_t>(kDense + kVietN + cp - kPunct0);
+    if (cp < kLatin) return static_cast<int32_t>(cp);
+    if (cp - kViet0 < kVietN) return static_cast<int32_t>(kVietAt + cp - kViet0);
+    if (cp - kPunct0 < kPunctN) return static_cast<int32_t>(kPunctAt + cp - kPunct0);
     return -1;
   }
   // Advances (1/16 px) of the dense codepoints, filled on first use, so
@@ -86,18 +90,25 @@ struct CpFamily::LayoutTables {
   // kNoAdvance: not looked up yet; kMissing: no glyph.
   static constexpr int16_t kNoAdvance = INT16_MIN;
   static constexpr int16_t kMissing = INT16_MIN + 1;
-  int16_t advances[kCount];
+  std::unique_ptr<int16_t[]> pages[kPages];
+  int16_t* advance(uint32_t dense) {
+    std::unique_ptr<int16_t[]>& page = pages[dense / kPage];
+    if (!page) {
+      page.reset(new (std::nothrow) int16_t[kPage]);
+      if (!page) return nullptr;  // short of memory: the glyph's record tells
+      for (uint32_t k = 0; k < kPage; ++k) page[k] = kNoAdvance;
+    }
+    return &page[dense % kPage];
+  }
   ClassTables* classes;  // shared with the other sizes of the style
 };
 
 // The kerning classes. All sizes of a style have the same ones, so a layout
-// with many sizes holds them once (1.5 KB for each style).
+// with many sizes holds them once, in the same pages.
 struct CpFamily::ClassTables {
   uint32_t hash;  // of the tables in the file
   uint16_t refs;
   bool written;   // saveLayoutCaches
-  uint8_t left[LayoutTables::kCount];
-  uint8_t right[LayoutTables::kCount];
   // The first codepoint of each kClassStep entries of the class tables in
   // the file: a class that is not dense takes one read.
   static constexpr uint32_t kClassStep = 168;  // 504 bytes
@@ -107,6 +118,10 @@ struct CpFamily::ClassTables {
   // characters are in it).
   uint16_t gapFrom[2];
   uint16_t gapTo[2];
+  struct Page {
+    uint8_t classes[2][LayoutTables::kPage];  // left, right
+  };
+  std::unique_ptr<Page> pages[LayoutTables::kPages];  // the last member: saveLayoutCaches writes the others
 };
 
 // One style of one size file. The header fields are always present (12
@@ -299,8 +314,13 @@ struct CachesHeader {
 struct TablesHeader {
   uint32_t file, style;
   uint32_t classHash;
-  uint32_t hasClasses;  // the classes follow; else an earlier style of the file has them
+  // The pages that follow, one bit for each: first those of the advances,
+  // then the classes with theirs. Without kHasClasses, an earlier style of
+  // the file has the classes.
+  uint16_t advancePages, classPages;
 };
+constexpr uint16_t kHasClasses = 0x8000;
+constexpr uint32_t kTablesFormat = 5;
 }  // namespace
 
 bool CpFamily::saveLayoutCaches(const WriteFn& write) {
@@ -309,7 +329,7 @@ bool CpFamily::saveLayoutCaches(const WriteFn& write) {
   h.sizes[0] = static_cast<uint32_t>(glyphCache_.size() * sizeof(GlyphSlot));
   h.sizes[1] = static_cast<uint32_t>(kernCache_.size() * sizeof(KernSlot));
   h.sizes[2] = static_cast<uint32_t>(classCache_.size() * sizeof(ClassSlot));
-  h.sizes[3] = sizeof(LayoutTables::advances) + sizeof(ClassTables);
+  h.sizes[3] = kTablesFormat;
   for (const auto& f : files_) {
     for (const Style& s : f->styles) h.count += s.layout ? 1 : 0;
   }
@@ -319,10 +339,22 @@ bool CpFamily::saveLayoutCaches(const WriteFn& write) {
     for (uint32_t k = 0; k < 4; ++k) {
       if (!ok || !f->styles[k].layout) continue;
       const LayoutTables& l = *f->styles[k].layout;
-      const TablesHeader t{f->id, k, l.classes->hash, l.classes->written ? 0u : 1u};
-      ok = write(&t, sizeof(t)) && write(l.advances, sizeof(l.advances));
-      if (ok && t.hasClasses) ok = write(l.classes, sizeof(ClassTables));
-      l.classes->written = true;
+      ClassTables& c = *l.classes;
+      TablesHeader t{f->id, k, c.hash, 0, 0};
+      for (uint32_t p = 0; p < LayoutTables::kPages; ++p) {
+        if (l.pages[p]) t.advancePages = static_cast<uint16_t>(t.advancePages | 1u << p);
+        if (!c.written && c.pages[p]) t.classPages = static_cast<uint16_t>(t.classPages | 1u << p);
+      }
+      if (!c.written) t.classPages |= kHasClasses;
+      ok = write(&t, sizeof(t));
+      for (uint32_t p = 0; p < LayoutTables::kPages && ok; ++p) {
+        if (l.pages[p]) ok = write(l.pages[p].get(), LayoutTables::kPage * sizeof(int16_t));
+      }
+      if (ok && !c.written) ok = write(&c, offsetof(ClassTables, pages));
+      for (uint32_t p = 0; p < LayoutTables::kPages && ok && !c.written; ++p) {
+        if (c.pages[p]) ok = write(c.pages[p].get(), sizeof(ClassTables::Page));
+      }
+      c.written = true;
     }
   }
   for (ClassTables* c : classTables_) c->written = false;
@@ -336,7 +368,7 @@ bool CpFamily::loadLayoutCaches(const ReadFn& read) {
   if (!read(0, &h, sizeof(h)) || memcmp(h.magic, "XOFC", 4) != 0 || h.version != kCachesVersion ||
       h.fonts != fingerprint_ || h.sizes[0] != kGlyphCacheSlots * sizeof(GlyphSlot) ||
       h.sizes[1] != kKernCacheSlots * sizeof(KernSlot) || h.sizes[2] != kClassCacheSlots * sizeof(ClassSlot) ||
-      h.sizes[3] != sizeof(LayoutTables::advances) + sizeof(ClassTables) || h.count > kMaxLoadedStyles) {
+      h.sizes[3] != kTablesFormat || h.count > kMaxLoadedStyles) {
     return false;
   }
   glyphCache_.resize(kGlyphCacheSlots);
@@ -353,17 +385,30 @@ bool CpFamily::loadLayoutCaches(const ReadFn& read) {
     if (k >= tablesThatFit() || !roomForTables(k)) break;  // short of memory: this style loads when it is needed
     std::unique_ptr<LayoutTables> tables(new (std::nothrow) LayoutTables);
     if (!tables) break;
-    ok = read(at + sizeof(t), tables->advances, sizeof(tables->advances));
-    at += sizeof(t) + sizeof(tables->advances);
+    at += sizeof(t);
+    const auto next = [&](void* to, uint32_t bytes) {
+      ok = ok && to != nullptr && read(at, to, bytes);
+      at += bytes;
+    };
+    for (uint32_t p = 0; p < LayoutTables::kPages; ++p) {
+      if ((t.advancePages >> p & 1) == 0) continue;
+      tables->pages[p].reset(new (std::nothrow) int16_t[LayoutTables::kPage]);
+      next(tables->pages[p].get(), LayoutTables::kPage * sizeof(int16_t));
+    }
     ClassTables* classes = nullptr;
-    if (t.hasClasses != 0) {
-      classes = new (std::nothrow) ClassTables;
+    if ((t.classPages & kHasClasses) != 0) {
+      classes = new (std::nothrow) ClassTables();
       if (classes == nullptr) break;
-      ok = ok && read(at, classes, sizeof(ClassTables)) && classes->hash == t.classHash;
-      at += sizeof(ClassTables);
+      next(classes, offsetof(ClassTables, pages));
       classes->refs = 0;
       classes->written = false;
-      classTables_.push_back(classes);
+      classTables_.push_back(classes);  // freeUnusedClasses, when something fails
+      ok = ok && classes->hash == t.classHash;
+      for (uint32_t p = 0; p < LayoutTables::kPages; ++p) {
+        if ((t.classPages >> p & 1) == 0) continue;
+        classes->pages[p].reset(new (std::nothrow) ClassTables::Page);
+        next(classes->pages[p].get(), sizeof(ClassTables::Page));
+      }
     } else {
       for (ClassTables* c : classTables_) classes = c->hash == t.classHash ? c : classes;
       ok = ok && classes != nullptr;
@@ -532,6 +577,57 @@ bool CpFamily::roomForTables(uint32_t loaded) const {
   return loaded < kAlwaysLoadedStyles || (loaded < kMaxLoadedStyles && (memoryLeft_ == nullptr || memoryLeft_() > kMemoryForTables));
 }
 
+// Reads the class tables of a style in chunks. With `hash`: all of them, for
+// the pages that `c` has, and firstOf and the gaps. Else only what belongs
+// to `page`.
+bool CpFamily::readClasses(const SizeFile& f, const Style& s, ClassTables* c, uint32_t* hash, uint32_t page) {
+  const auto add = [hash](const uint8_t* bytes, uint32_t n) {
+    for (uint32_t k = 0; k < n; ++k) *hash = (*hash ^ bytes[k]) * 16777619u;
+  };
+  uint8_t chunk[504];  // 168 entries
+  static_assert(sizeof(chunk) == ClassTables::kClassStep * 3, "one step per read");
+  for (int side = 0; side < 2; ++side) {
+    const uint32_t at = side == 0 ? s.kernLeftAt() : s.kernRightAt();
+    const uint32_t count = side == 0 ? s.kernLeftCount : s.kernRightCount;
+    if (hash != nullptr) {
+      add(reinterpret_cast<const uint8_t*>(&count), sizeof(count));
+      for (uint16_t& first : c->firstOf[side]) first = 0xFFFF;
+    }
+    uint16_t before = 0;
+    for (uint32_t i = 0; i < count; i += ClassTables::kClassStep) {
+      const uint32_t n = std::min(count - i, ClassTables::kClassStep), step = i / ClassTables::kClassStep;
+      if (hash == nullptr && step < ClassTables::kClassSteps) {
+        // Has this step a codepoint of the page?
+        const uint32_t from = c->firstOf[side][step];
+        const uint32_t to = step + 1 < ClassTables::kClassSteps && i + n < count ? c->firstOf[side][step + 1] : 0x10000u;
+        const auto meets = [&](uint32_t lo, uint32_t hi) { return from < hi && lo < to; };
+        const uint32_t lo = page < 10 ? page * LayoutTables::kPage : LayoutTables::kViet0 + (page - 10) * LayoutTables::kPage;
+        if (!meets(lo, lo + LayoutTables::kPage) &&
+            !(page == LayoutTables::kPunctAt / LayoutTables::kPage && meets(LayoutTables::kPunct0, LayoutTables::kLast))) {
+          continue;
+        }
+      }
+      if (!read(f, at + i * 3, chunk, n * 3)) return false;  // no kerning for the rest
+      if (hash != nullptr) add(chunk, n * 3);
+      if (hash != nullptr && step < ClassTables::kClassSteps) c->firstOf[side][step] = rd16(chunk);
+      for (uint32_t k = 0; k < n; ++k) {
+        const uint16_t cp = rd16(chunk + k * 3);  // the table is sorted
+        if (hash != nullptr && cp - before > c->gapTo[side] - c->gapFrom[side]) {
+          c->gapFrom[side] = before;
+          c->gapTo[side] = cp;
+        }
+        before = cp;
+        if (cp >= LayoutTables::kLast) continue;
+        const int32_t d = LayoutTables::denseIndex(cp);
+        if (d < 0) continue;
+        const uint32_t p = static_cast<uint32_t>(d) / LayoutTables::kPage;
+        if ((hash != nullptr || p == page) && c->pages[p]) c->pages[p]->classes[side][d % LayoutTables::kPage] = chunk[k * 3 + 2];
+      }
+    }
+  }
+  return true;
+}
+
 // The kerning classes of a style: those of another size when they are equal
 // (the hash tells; it is read once per style), else from the file.
 CpFamily::ClassTables* CpFamily::classesOf(const SizeFile& f, Style& s) {
@@ -544,46 +640,13 @@ CpFamily::ClassTables* CpFamily::classesOf(const SizeFile& f, Style& s) {
   if (s.classHashed) {
     if (ClassTables* c = equal()) return c;
   }
-  auto* c = new (std::nothrow) ClassTables;
+  auto* c = new (std::nothrow) ClassTables();
   if (c == nullptr) return nullptr;
-  memset(c, 0, sizeof(*c));
-  uint32_t hash = 2166136261u;
-  const auto add = [&hash](const uint8_t* bytes, uint32_t n) {
-    for (uint32_t k = 0; k < n; ++k) hash = (hash ^ bytes[k]) * 16777619u;
-  };
-  bool ok = true;
-  // Read each class table in chunks, keep the dense codepoints.
-  uint8_t chunk[504];  // 168 entries
-  for (int side = 0; side < 2; ++side) {
-    const uint32_t at = side == 0 ? s.kernLeftAt() : s.kernRightAt();
-    const uint32_t count = side == 0 ? s.kernLeftCount : s.kernRightCount;
-    add(reinterpret_cast<const uint8_t*>(&count), sizeof(count));
-    uint8_t* dense = side == 0 ? c->left : c->right;
-    static_assert(sizeof(chunk) == ClassTables::kClassStep * 3, "one step per read");
-    for (uint16_t& first : c->firstOf[side]) first = 0xFFFF;
-    uint16_t before = 0;
-    for (uint32_t i = 0; i < count; i += sizeof(chunk) / 3) {
-      const uint32_t n = count - i < sizeof(chunk) / 3 ? count - i : static_cast<uint32_t>(sizeof(chunk) / 3);
-      if (!read(f, at + i * 3, chunk, n * 3)) {
-        ok = false;  // no kerning for the rest
-        break;
-      }
-      add(chunk, n * 3);
-      const uint32_t step = i / ClassTables::kClassStep;
-      if (step < ClassTables::kClassSteps) c->firstOf[side][step] = rd16(chunk);
-      for (uint32_t k = 0; k < n; ++k) {
-        const uint16_t cp = rd16(chunk + k * 3);  // the table is sorted
-        if (cp - before > c->gapTo[side] - c->gapFrom[side]) {
-          c->gapFrom[side] = before;
-          c->gapTo[side] = cp;
-        }
-        before = cp;
-        if (cp >= LayoutTables::kLast) continue;
-        const int32_t d = LayoutTables::denseIndex(cp);
-        if (d >= 0) dense[d] = chunk[k * 3 + 2];
-      }
-    }
+  for (uint32_t p = 0; p < LayoutTables::kPages; ++p) {
+    if ((classPagesUsed_ >> p & 1) != 0) c->pages[p].reset(new (std::nothrow) ClassTables::Page());
   }
+  uint32_t hash = 2166136261u;
+  const bool ok = readClasses(f, s, c, &hash, LayoutTables::kPages);
   s.classHash = hash;
   s.classHashed = ok;
   if (ClassTables* other = ok ? equal() : nullptr) {
@@ -637,7 +700,6 @@ CpFamily::Style* CpFamily::layoutTables(const SizeFile& f, uint8_t style) {
   }
   ++classes->refs;
   s->layout->classes = classes;
-  for (int16_t& a : s->layout->advances) a = LayoutTables::kNoAdvance;
   ++stats_.layoutLoads;
   return s;
 }
@@ -663,14 +725,15 @@ bool CpFamily::advance16(const SizeFile& f, uint8_t style, uint32_t cp, int16_t*
   const int32_t at = LayoutTables::denseIndex(cp);
   if (at >= 0 && !drawOnly_) {
     if (Style* s = layoutTables(f, style)) {
-      int16_t& a = s->layout->advances[at];
-      if (a == LayoutTables::kNoAdvance) {
-        const uint8_t* g = glyphRecord(f, style, cp);
-        a = g != nullptr ? static_cast<int16_t>(rd16(g + 2)) : LayoutTables::kMissing;
+      if (int16_t* a = s->layout->advance(static_cast<uint32_t>(at))) {
+        if (*a == LayoutTables::kNoAdvance) {
+          const uint8_t* g = glyphRecord(f, style, cp);
+          *a = g != nullptr ? static_cast<int16_t>(rd16(g + 2)) : LayoutTables::kMissing;
+        }
+        if (*a == LayoutTables::kMissing) return false;
+        *out = *a;
+        return true;
       }
-      if (a == LayoutTables::kMissing) return false;
-      *out = a;
-      return true;
     }
   }
   const uint8_t* g = glyphRecord(f, style, cp);
@@ -774,7 +837,17 @@ int8_t CpFamily::kern(const SizeFile& f, uint8_t style, uint32_t left, uint32_t 
 // binary search in the file for the others (3-byte entries, sorted).
 uint8_t CpFamily::kernClass(const SizeFile& f, const Style& s, bool left, uint32_t cp) {
   const int32_t dense = LayoutTables::denseIndex(cp);
-  if (dense >= 0) return (left ? s.layout->classes->left : s.layout->classes->right)[dense];
+  if (dense >= 0) {
+    ClassTables& c = *s.layout->classes;
+    const uint32_t page = static_cast<uint32_t>(dense) / LayoutTables::kPage;
+    if (!c.pages[page]) {
+      classPagesUsed_ = static_cast<uint16_t>(classPagesUsed_ | 1u << page);  // the next style gets it with its first pass
+      c.pages[page].reset(new (std::nothrow) ClassTables::Page());
+      if (c.pages[page] && !readClasses(f, s, &c, nullptr, page)) c.pages[page].reset();
+    }
+    if (c.pages[page]) return c.pages[page]->classes[left ? 0 : 1][dense % LayoutTables::kPage];
+    // Short of memory: as for the other codepoints.
+  }
   if (cp > 0xFFFF) return 0;
   if (cp > s.layout->classes->gapFrom[left ? 0 : 1] && cp < s.layout->classes->gapTo[left ? 0 : 1]) return 0;
   if (classCache_.empty()) classCache_.assign(kClassCacheSlots, ClassSlot{0, 0, 0, 0, 0, 0});
@@ -1416,9 +1489,16 @@ size_t CpFamily::memoryBytes() const {
              bitmapIndex_.size() * sizeof(BitmapSlot) + bitmapScratch_.capacity() + pixels_.capacity();
   for (const auto& f : files_) {
     n += sizeof(SizeFile);
-    for (const auto& s : f->styles) n += s.layout ? sizeof(LayoutTables) : 0;
+    for (const auto& s : f->styles) {
+      if (!s.layout) continue;
+      n += sizeof(LayoutTables);
+      for (const auto& p : s.layout->pages) n += p ? LayoutTables::kPage * sizeof(int16_t) : 0;
+    }
   }
-  n += classTables_.size() * sizeof(ClassTables);
+  for (const ClassTables* c : classTables_) {
+    n += sizeof(ClassTables);
+    for (const auto& p : c->pages) n += p ? sizeof(ClassTables::Page) : 0;
+  }
   for (const auto& t : shared_) n += sizeof(SharedTables) + t->intervals.capacity() + t->ligatures.capacity();
   return n;
 }

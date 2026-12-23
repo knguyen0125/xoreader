@@ -561,6 +561,10 @@ void XoReaderBook::logLayout(const char* what, const size_t index, const uint32_
           static_cast<unsigned>(st.layoutHighWater), static_cast<unsigned>(st.bufferHighWater),
           static_cast<unsigned>(st.xmlPoolPeak), static_cast<unsigned>(st.xmlHeapPeak), static_cast<int>(info.status),
           static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)));
+  if (st.unpackFailed != 0) {
+    LOG_ERR("XO", "[%s] ch %u: a file was not unpacked, step %u", what, static_cast<unsigned>(index), st.unpackFailed);
+  }
+  if (info.pages == 0 && !reader_->interrupted()) LOG_ERR("XO", "[%s] ch %u: NO PAGES", what, static_cast<unsigned>(index));
 }
 
 namespace {

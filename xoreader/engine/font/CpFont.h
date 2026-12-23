@@ -336,6 +336,8 @@ class CpFamily {
   size_t (*memoryLeft_)() = nullptr;
   std::vector<ClassTables*> classTables_;
   ClassTables* classesOf(const SizeFile& f, Style& s);
+  bool readClasses(const SizeFile& f, const Style& s, ClassTables* c, uint32_t* hash, uint32_t page);
+  uint16_t classPagesUsed_ = 0;  // the pages that the text of this book needs
   void dropLayout(Style& s);
   void freeUnusedClasses();
   bool roomForTables(uint32_t loaded) const;

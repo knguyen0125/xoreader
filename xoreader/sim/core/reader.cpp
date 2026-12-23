@@ -126,25 +126,32 @@ bool Reader::extractEntry(const ZipEntry& entry, ChapterScan* scan) {
   initLayoutArena();
   extracting_ = true;
   freeink::book::ZipEntryReader in;
-  bool ok = in.open(*src_, entry, layoutArena_) == BookStatus::Ok && store_->beginWriteNew(name);
+  // Which step failed, for the log: 1 the entry in the book, 2 the new file,
+  // 3 the memory, 4 a read or the unzip, 5 a write, 6 the size.
+  uint8_t failed = in.open(*src_, entry, layoutArena_) != BookStatus::Ok ? 1 : !store_->beginWriteNew(name) ? 2 : 0;
+  bool ok = failed == 0;
   if (ok) {
     constexpr uint32_t kChunk = 4096;
     uint8_t* buf = static_cast<uint8_t*>(layoutArena_.alloc(kChunk, 16));
     ok = buf != nullptr;
+    if (!ok) failed = 3;
     uint32_t total = 0;
     while (ok) {
       const int32_t n = in.read(buf, kChunk);
-      if (n < 0) ok = false;
+      if (n < 0) ok = false, failed = 4;
       if (n <= 0) break;
       ok = store_->write(buf, static_cast<uint32_t>(n));
+      if (!ok) failed = 5;
       if (scan != nullptr) scan->feed(reinterpret_cast<const char*>(buf), static_cast<uint32_t>(n));
       total += static_cast<uint32_t>(n);
     }
     ok = store_->endWrite() && ok && total == entry.uncompressedSize;
+    if (!ok && failed == 0) failed = 6;
   }
   extracting_ = false;
   layoutArena_.reset();
   if (!ok) store_->remove(name);
+  if (!ok && !interrupted_) stats_.unpackFailed = failed;
   for (Extracted& e : extracted_) {
     if (e.offset == entry.localHeaderOffset) e.ok = ok;
   }
@@ -164,8 +171,15 @@ void Reader::extractChapterFiles(ChapterInfo& info, const char* href, const ZipE
   // What the chapter contains: found while it is unzipped, else in one pass.
   ChapterScan scan;
   params_.chapterFlags = info.scanFlags;  // from an earlier, stopped layout
-  if (entry.method == kDeflate && !isExtracted(entry) && extractEntry(entry, &scan)) {
-    params_.chapterFlags = ChapterScan::kKnown | scan.flags;
+  if (entry.method == kDeflate && !isExtracted(entry)) {
+    bool ok = extractEntry(entry, &scan);
+    if (!ok && !interrupted_) {  // seen once on the X4, for one file of a book
+      scan = ChapterScan();
+      ok = extractEntry(entry, &scan);
+    }
+    if (ok) params_.chapterFlags = ChapterScan::kKnown | scan.flags;
+    // The memory of a lean layout has no room for the unzip.
+    if (!ok && options_.leanMemory) return;
   }
   initLayoutArena();
   // The XML parser of these two passes takes about 10 KB: from the lent
@@ -961,6 +975,7 @@ bool Reader::startBuild(size_t index) {
   guardReads_ = false;
   if (interrupted_) return false;
   stats_.extractMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tx).count();
+  if (options_.leanMemory && entry.method == 8 && !isExtracted(entry)) return fail(BookStatus::IoError);
 
   family_->forgetTablesMissing();
   build_.reset(new (std::nothrow) Build());
