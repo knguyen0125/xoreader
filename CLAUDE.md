@@ -201,15 +201,15 @@ The X4 runs the firmware of commit `3480fe19` (long narrow paragraphs, full line
 Found by the page check on 2026-12-23 (643 EPUB files; pages with the fault at 10 / 14 / 20 pt after commit "keep the text of long narrow paragraphs"):
 
 - **Words cut in narrow table columns** (2,923 / 11,807 / 33,573), in the worst case one letter in each line. The largest group now.
-- (Done: list numbers and hanging indents wider than the space at their left, `firstLineIndent`. Letters outside the page: 457 / 1,929 / 5,389 before, 0 / 0 / 33 now. The 33 are drop caps and a very narrow column at 20 pt.)
+- (Done: list numbers and hanging indents wider than the space at their left, `firstLineIndent`. Letters outside the page: 457 / 1,929 / 5,389 before, 0 / 0 / 30 now. The 30 are drop caps and a very narrow column at 20 pt.)
 - **Lines over each other** with a small `line-height` of the book in headings (99 / 409 / 415).
 - **A line ends although the next word fits** ("early", 1,157 / 3,001 / 5,960; before 1,700 / 16,884 / 50,097): the rest is not examined.
-- Small: text over table borders (31 books), empty pages (29 at 14 pt), one word alone on a line (5 / 46 / 303; before 8 / 333 / 14,046).
+- Small: text over table borders (31 books), empty pages (27 at 14 pt), one word alone on a line (5 / 46 / 303; before 8 / 333 / 14,046).
 
 New after the night of 2026-12-22:
 
 - **An underline has gaps between the words** of justified text.
-- **A list number of five digits before a one-letter word** ("10000. A note") gives this word a place that is 1 too high (seen with a test text, no book).
+- **Wrong places of words in very strange combinations** (stress test: list numbers in `<pre>`, one letter for each line with `::before`): the words show, but a bookmark or a clipping there is some characters off.
 - **Word lookup on a word with a drop cap:** `openPageWords` joins only parts on one baseline, so "T" and "he" are two words (seen in the code, not tested).
 - **CSS that is left:** a monospace font for code, counters, embedded fonts (90 of 632 books), language rules other than English for hyphenation, `float` of a block without a width (an ordinary block now).
 - **Characters for the font builder** (count of 632 books): `XO-Bitter` has no U+21A9 (the back arrow of notes, 89 books; the CJK families have it), U+22EE (12) and mathematical signs. No family has U+2308-U+230B, U+2460-U+2465 and U+02DC.
@@ -246,7 +246,7 @@ Older items:
 
 ## 3. Build and test (host)
 
-**Run `xoreader/test.sh` before every commit that touches `xoreader/`.** It builds the host tools, checks that the engine uses no CrossPoint header, checks `BuiltInSheet.inc`, runs the CSS probe, and compares 1,385 rendered pages (the feature book with and without AA and with three sets of text settings, plus 10 corpus books at `--work 64`) and the page counts with `tests/golden`. It also checks the place of each word in the source, and the frame in landscape and upside down (`xo-render --turn`). About 45 s; independent parts run at the same time. After an intended change: look at the new pages in `out/test/changed/` (the old feature book pages are in `tests/golden/feature/`), then run `./test.sh --update` and commit the new references with the change. The corpus books and their names are not in git: `tests/golden/corpus.local.txt` lists them on Human's Mac (`tests/golden/corpus.txt` explains it). Without the list, only the feature book is tested.
+**Run `xoreader/test.sh` before every commit that touches `xoreader/`.** It builds the host tools, checks that the engine uses no CrossPoint header, checks `BuiltInSheet.inc`, runs the CSS probe, and compares 1,385 rendered pages (the feature book with and without AA and with three sets of text settings, plus 10 corpus books at `--work 64`) and the page counts with `tests/golden`. It also checks the place of each word in the source, and the frame in landscape and upside down (`xo-render --turn`). It also lays out 60 random books that nobody expects (`tests/fuzz`, pitfall 65). About 75 s; independent parts run at the same time. After an intended change: look at the new pages in `out/test/changed/` (the old feature book pages are in `tests/golden/feature/`), then run `./test.sh --update` and commit the new references with the change. The corpus books and their names are not in git: `tests/golden/corpus.local.txt` lists them on Human's Mac (`tests/golden/corpus.txt` explains it). Without the list, only the feature book is tested.
 
 
 ```sh
@@ -362,6 +362,7 @@ These numbers come from the "spike", with another memory set-up. Section 2 has t
 55. **The firmware does not use the engine's copy of expat, but CrossPoint's `lib/expat`** (another version; `XO_EXTERNAL_EXPAT`). Do not patch expat. Build the firmware before a commit, also for a change that the host tests cover.
 56. **Technical books are a test of their own:** many font sizes and styles, small images in lines, tables, code. With tables for 6 styles, a chapter read font tables 2,584 times (3.8 s). The number is in `platformio.ini` (`XO_MAX_STYLES`), not only in `CpFont.h`. The `[IO] prep` line has "tables loaded N times": a high number is a warning.
 62. **A place in the page data does not mean that the reader sees the text.** `tests/places.py` found 0 wrong words, but lines of 4,000 px left the page. `xo-check` compares the ink with the page. It needs an empty cache: pages from a cache have no `lineProbe` data (it stops with "no line was compared").
+65. **Books that nobody expects are another test than a library.** `tests/fuzz/run.py --first N --count N` makes books with random structure, CSS, scripts and damage (`tests/fuzz/make.py`), with counted words, and runs them with the memory checker (200 books in 35 s; build first: `BUILD_NAME=asan`, see `test.sh`). On 2026-12-23 it found what 643 real files did not show: a heading at the end of a chapter was on no page (`finish` moved it to a next page), a chapter of more than 4,096 pages showed nothing (now 32,768: 6 MB in one file at 20 pt), an endless loop of `orphans` and a repeated table header, a line higher than the page dropped the rest of its paragraph. A rule that moves content to the next page needs a guard: it moves once.
 64. **Prove a new test on the engine from before the repair.** The first test for the lost text passed there: old-style figures take 3 bytes, so the text was split at 2 KB before it had 112 lines (`git archive OLD | tar x`, build, `tests/page-check.sh OLD/build/xo/bin`).
 63. **A space at the end of a line needs no room.** It counted, and a word that fitted went to the next line. Then `evenLines` found fewer lines than the first pass and gave up for the whole paragraph. Lines with wide gaps: 12 % fewer without it, books about 1 % shorter.
 61. **A limit on a cost makes bad choices equal.** In `evenLines`, one word alone on a line and two words with a very wide gap both had the highest cost, and the word stood alone with an uneven edge. One word alone now always costs more. Seen first at 20 pt: test large text.

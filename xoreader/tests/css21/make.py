@@ -207,6 +207,19 @@ CHAPTERS["numbers"] = (".h { margin-left: 1em; text-indent: -5em } ol { padding-
 <p class="h">Hanging text that the book moves out of the page: 5 em to the left, with a margin of 1 em.</p>
 """)
 
+CHAPTERS["extreme"] = (""".high { line-height: 9999px; font-size: 2.2em; text-indent: 0 } .far { margin-left: 900em } .deep { text-indent: 900em }
+.cap::first-letter { float: left; font-size: 3em }""", """
+<p class="x">Expected: a sentence in large letters, two lines on each page.</p>
+<p class="high">Highline is a line that would be higher than the page, and more text follows it up to the last word Lowline</p>
+<p class="x">Expected: a table with its header on each page. Its last cell has very high lines.</p>
+<table><thead><tr><th>Header</th><th>Of the table</th></tr></thead><tbody>""" + "".join("<tr><td>Row %d</td><td>of the table</td></tr>" % i for i in range(1, 20))
+ + """<tr><td>Last row</td><td><p class="high">Tabone is the start of a paragraph with very high lines, and it ends with the word Tabend</p></td></tr></tbody></table>
+<p style="text-align: left"><span class="far">Farword</span></p>
+<p class="deep">Deepword is on the page.</p>
+<p>The heading below is the last text of this chapter.</p>
+<h2>Endheading</h2>
+""")
+
 CHAPTERS["damaged"] = ("", """
 <p class="x">Expected: a chapter that is not good XML shows, with all its text.</p>
 <p>A line<br>and the next line, with <b>bold text</b></b> and a tag too many.</p>
@@ -287,7 +300,7 @@ def main():
                         '<?xml version="1.0" encoding="utf-8"?>\n<html xmlns="http://www.w3.org/1999/xhtml"><head><title>%s</title>'
                         # White space between blocks, as in real books: tests/places.py compares the texts.
                         '<style>%s%s</style></head><body>%s</body></html>' %
-                        (name, BASE, css, re.sub(r"(</(?:p|div|table)>)(?=<(?:p|div|table)\b)", r"\1\n", body))))
+                        (name, BASE, css, re.sub(r"(</(?:p|div|table|thead|td|th|tr|li|ol)>)(?=<(?:p|div|table|tbody|td|th|tr|li|ol)\b)", r"\1\n", body))))
         items.append('<item id="%s" href="%s.xhtml" media-type="application/xhtml+xml"/>' % (name, name))
         spine.append('<itemref idref="%s"/>' % name)
     for name, w, h in (("small", 12, 16), ("tall", 20, 40), ("wide", 120, 60)):

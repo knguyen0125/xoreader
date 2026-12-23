@@ -1369,7 +1369,7 @@ class LayoutEngine : public XmlHandler {
   bool finish() {
     if (failed_) return false;
     flushParagraph();
-    if (runCount_ > 0 || imageCount_ > 0) emitPage();
+    if (runCount_ > 0 || imageCount_ > 0) emitPage(false);  // no next page: a heading at the end stays here
     return !failed_;
   }
 
@@ -1981,7 +1981,9 @@ class LayoutEngine : public XmlHandler {
     // XOReader: a CSS line-height (book or reader stylesheet) wins over the
     // reader's default spacing; at least half the font size.
     if (para_.lineHeightPct > 0) {
-      const int32_t h = static_cast<int32_t>(sizePx) * para_.lineHeightPct / 100;
+      int32_t h = static_cast<int32_t>(sizePx) * para_.lineHeightPct / 100;
+      const int32_t most = (params_.pageHeight - params_.marginTop - params_.marginBottom) / 2;  // two lines on a page
+      if (h > most) h = most;
       return static_cast<int16_t>(h < static_cast<int32_t>(sizePx) / 2 ? sizePx / 2 : h);
     }
     const int32_t h = static_cast<int32_t>(params_.font->lineHeight(sizePx)) * params_.lineSpacingPct / 100;
@@ -2009,7 +2011,9 @@ class LayoutEngine : public XmlHandler {
   }
 
   int32_t marginBeforePx(const Span& span) const {
-    return static_cast<int32_t>(params_.baseSizePx) * span.marginBeforeRootPct / 100;
+    const int32_t px = static_cast<int32_t>(params_.baseSizePx) * span.marginBeforeRootPct / 100;
+    const int32_t most = (params_.pageWidth - params_.marginLeft - params_.marginRight) / 4;
+    return px < most ? px : most;  // the letter after it stays on the page
   }
 
   const Span& spanAt(uint32_t byteOffset) const {
@@ -2137,6 +2141,8 @@ class LayoutEngine : public XmlHandler {
       else if (decl.vertAlign == 4) up = params_.font->ascent(static_cast<uint16_t>(em));
       else if (decl.vertAlign == 5) up = h - em / 4;
       else up += em * decl.vertShift / 100;
+      if (up > h + em * 2) up = h + em * 2;  // not far away from its line
+      if (up < -em * 2) up = -em * 2;
       inline_[inlineCount_] = {hash, static_cast<int16_t>(w), static_cast<int16_t>(h), static_cast<int16_t>(up),
                                static_cast<int16_t>(decl.marginTopPct > 0 ? params_.baseSizePx * decl.marginTopPct / 100 : 0)};
       place_ = sourceChars_;
@@ -2415,7 +2421,9 @@ class LayoutEngine : public XmlHandler {
     constexpr int32_t kEdge = 4;  // px between the text and the edge of the page
     const int32_t indent = para_.hangPx > 0 ? -para_.hangPx : static_cast<int32_t>(sizePx) * para_.textIndentPct / 100;
     const int32_t space = params_.marginLeft + para_.indentPx - kEdge;
-    return indent < 0 && -indent > space ? -(space > 0 ? space : 0) : indent;
+    if (indent < 0) return -indent > space ? -(space > 0 ? space : 0) : indent;
+    const int32_t line = params_.pageWidth - params_.marginLeft - params_.marginRight - para_.indentPx - para_.rightIndentPx;
+    return indent > line * 6 / 10 ? (line > 0 ? line * 6 / 10 : 0) : indent;  // text stays on the line
   }
 
   void measureParagraphLines() {
@@ -2880,6 +2888,7 @@ class LayoutEngine : public XmlHandler {
     if (para_.dropCapPct != 0 && para_.dropCapCp == 0 && !continued_ && parLen_ > 0 && spanCount_ > 0 &&
         dropCapMetrics(sizePx, lineHeight)) {
       uint32_t at = 0;
+      uint32_t letterAt = 0;
       uint32_t cp = decodeUtf8(parText_, parLen_, at);
       if (opensText(cp) && at < parLen_) {
         uint32_t after = at;
@@ -2887,6 +2896,7 @@ class LayoutEngine : public XmlHandler {
         if (letter != '\n' && letter != ' ' && letter != 0xA0 && inlineFor(letter) == nullptr) {
           para_.dropCapBefore = cp;
           cp = letter;
+          letterAt = at;
           at = after;
         }
       }
@@ -2895,8 +2905,16 @@ class LayoutEngine : public XmlHandler {
       while (cp != '\n' && at + 1 < parLen_ && parText_[at] == ' ') ++at;
       if (cp != '\n' && at < parLen_) {
         para_.dropCapCp = cp;
-        dropCapPlace_ = placeOf(0);
-        const uint32_t used = placeOf(at) - dropCapPlace_;  // characters of the source
+        // Text from ::before has no place.
+        dropCapNoPlace_ = inGenerated(letterAt) ? 2 : letterAt > 0 && inGenerated(0) ? 1 : 0;
+        dropCapPlace_ = placeOf(dropCapNoPlace_ == 2 ? at : dropCapNoPlace_ == 1 ? letterAt : 0);
+        const uint32_t used = placeOf(at) - paraPlace_;  // characters of the source
+        uint8_t gens = 0;
+        for (uint8_t k = 0; k < genCount_; ++k) {
+          if (gen_[k].to <= at) continue;
+          gen_[gens++] = {static_cast<uint16_t>(gen_[k].from > at ? gen_[k].from - at : 0), static_cast<uint16_t>(gen_[k].to - at)};
+        }
+        genCount_ = gens;
         uint16_t steps = 1;
         for (uint16_t k = 1; k < placeStepCount_; ++k) {
           if (placeSteps_[k].at > at) placeSteps_[steps++] = {static_cast<uint16_t>(placeSteps_[k].at - at), placeSteps_[k].add};
@@ -2954,6 +2972,10 @@ class LayoutEngine : public XmlHandler {
     else if (keepLastLine_ && lineCount_ > 1) keepFrom = lines_[--lineCount_].start;
 
     uint32_t idx = 0;
+    // It moved to a new page and nothing is placed there yet. It does not move
+    // again: the new page can have content too (a repeated table header), and
+    // it would go on for ever.
+    bool moved = false;
     while (idx < lineCount_ && !failed_ && !stopParse) {
       const int32_t availPx = (params_.pageHeight - params_.marginBottom) - pageY_;
       uint32_t avail = 0;
@@ -2965,10 +2987,19 @@ class LayoutEngine : public XmlHandler {
       const uint32_t remaining = lineCount_ - idx;
       const bool hasContent = runCount_ > 0 || pageY_ > params_.marginTop;
 
-      if (avail == 0) {
-        if (!hasContent) break;  // page too short for even one line — give up
+      // A drop cap needs its lines on this page, also when the paragraph has fewer.
+      if (idx == 0 && !moved && para_.dropCapCp != 0 && hasContent && availPx < para_.dropCapLines * lineHeight + capAbove) {
+        moved = true;
         emitPage();
         continue;
+      }
+      if (avail == 0) {
+        if (hasContent && !moved) {
+          moved = true;
+          emitPage();
+          continue;
+        }
+        avail = 1;  // a line that is higher than the page: better too high than lost
       }
       uint32_t take = avail < remaining ? avail : remaining;
 
@@ -2980,7 +3011,8 @@ class LayoutEngine : public XmlHandler {
       const uint32_t widows = para_.widows > 0 ? para_.widows : params_.widowLines;
       const uint32_t orphans = para_.orphans > 0 ? para_.orphans : params_.orphanLines;
       while (take < remaining && remaining - take < widows && take > 1) --take;
-      if (idx == 0 && take < remaining && take < orphans && hasContent && pageY_ > params_.marginTop) {
+      if (idx == 0 && !moved && take < remaining && take < orphans && hasContent && pageY_ > params_.marginTop) {
+        moved = true;
         emitPage();
         continue;
       }
@@ -2993,6 +3025,7 @@ class LayoutEngine : public XmlHandler {
       }
       if (keepDepth_ == 0) keep_.on = false;  // the block before has its next lines
       idx += take;
+      moved = false;
       if (idx < lineCount_ && !stopParse) emitPage();
     }
     // XOReader: the next block starts below a drop cap taller than the paragraph.
@@ -3290,7 +3323,8 @@ class LayoutEngine : public XmlHandler {
     const uint32_t segLen = sg.end - sg.start;
     // 2x: plain-text input is not validated UTF-8, and a stray continuation
     // byte re-encodes as two bytes.
-    const uint32_t copyLen = segLen * 2 + (addHyphen ? 1u : 0u) + 5;  // and a byte for the place steps
+    const uint32_t copyLen = segLen * 2 + (addHyphen ? 1u : 0u) + 5 +  // and a byte for the place steps
+                             (sg.start < markerEnd_ ? 2u * kMaxRunSteps : 0u);  // one for each character of a list number
     if (runCount_ >= kMaxRunsPerPage) {
       emitPage(false);
       if (stopParse) return false;
@@ -3430,6 +3464,7 @@ class LayoutEngine : public XmlHandler {
   uint32_t pageFirstChar_ = 0;
   bool pageStarted_ = false;  // lines and the repeated header of a table do not count
   uint32_t dropCapPlace_ = 0;
+  uint8_t dropCapNoPlace_ = 0;  // 1: its quote is not in the source, 2: nor is the letter
 
   // --- XOReader: page breaks of CSS 2.1 (13.3) -------------------------------
   // Text goes to the page at once. A heading that must stay with the next
@@ -3703,6 +3738,16 @@ class LayoutEngine : public XmlHandler {
   }
 
   void emitPage(bool mayMove = true) {
+    if (runCount_ == 0 && imageCount_ == 0 && tableDepth_ == 0) {  // only empty space: no page of its own
+      for (uint8_t k = 0; k < boxCount_; ++k) {
+        if (boxes_[k].startY != INT16_MAX) boxes_[k].startY = static_cast<int16_t>(params_.marginTop);
+      }
+      eachMark([&](Mark& m) {
+        if (m.on && m.top && m.page == pageCount_) m.topY = params_.marginTop;
+      });
+      pageY_ = params_.marginTop;
+      return;
+    }
     Mark tail;
     const bool moves = mayMove && tailMark(&tail);
     for (uint8_t k = 0; k < boxCount_; ++k) {  // the side lines of open blocks
@@ -4634,11 +4679,12 @@ class LayoutEngine : public XmlHandler {
   // XOReader: the drop cap's run, beside the first lines: its baseline on
   // the baseline of the last line beside it.
   void placeDropCap(int16_t lineHeight) {
-    char* text = static_cast<char*>(pageArena_.alloc(9, 1));
+    char* text = static_cast<char*>(pageArena_.alloc(11, 1));
     if (text == nullptr || runCount_ >= kMaxRunsPerPage) return;
     uint32_t len = para_.dropCapBefore != 0 ? encodeUtf8(para_.dropCapBefore, text) : 0;
     len += encodeUtf8(para_.dropCapCp, text + len);
-    text[len] = 0;  // no place steps
+    text[len] = dropCapNoPlace_ == 1 ? 1 : 0;  // place steps: the quote is not in the source
+    text[len + 1] = text[len + 2] = 0;
     runs_[runCount_++] = {text,
                           static_cast<uint16_t>(len),
                           static_cast<int16_t>(params_.marginLeft + para_.indentPx),
@@ -4646,7 +4692,7 @@ class LayoutEngine : public XmlHandler {
                           para_.dropCapPx,
                           static_cast<uint8_t>(para_.baseFlags & ~(kStyleSmallCaps | kStyleAllSmallCaps)),
                           0,
-                          static_cast<uint16_t>(dropCapPlace_ - pageFirstChar_ < PageTextRun::kNoPlace
+                          static_cast<uint16_t>(dropCapNoPlace_ != 2 && dropCapPlace_ - pageFirstChar_ < PageTextRun::kNoPlace
                                                     ? dropCapPlace_ - pageFirstChar_
                                                     : PageTextRun::kNoPlace)};
     dropCapBottomY_ = pageY_ + para_.dropCapBeside * lineHeight;

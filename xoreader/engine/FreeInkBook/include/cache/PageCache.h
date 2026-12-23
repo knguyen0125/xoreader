@@ -122,11 +122,11 @@ class PageCacheWriter : public PageSink {
   // is the real limit (~8 B/page as chunks). Whole-novel single-spine files
   // exceed 1024 pages routinely (observed: 1174), so the cap matches the
   // standard tier and exists only as a runaway backstop.
-  static constexpr uint32_t kMaxPages = 4096;
+  static constexpr uint32_t kMaxPages = 32768;  // of a chapter: a complete book of 6 MB in one file, 20 pt
 #elif FREEINK_BOOK_PROFILE == FREEINK_BOOK_PROFILE_LARGE
-  static constexpr uint32_t kMaxPages = 8192;
+  static constexpr uint32_t kMaxPages = 32768;  // of a chapter: a complete book of 6 MB in one file, 20 pt
 #else
-  static constexpr uint32_t kMaxPages = 4096;
+  static constexpr uint32_t kMaxPages = 32768;  // of a chapter: a complete book of 6 MB in one file, 20 pt
 #endif
 
   // XOReader: the ids collected in RAM; when they are kAnchorBlock, they go to

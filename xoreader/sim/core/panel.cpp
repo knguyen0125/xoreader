@@ -916,8 +916,10 @@ void Reader::openPageWords(std::vector<PageWord>* out) {
           if (!isIdeograph(first) && !isIdeograph(last)) {
             w.lastRun = r;
             w.end = word.end;
-            w.from = std::min(w.from, word.from);
-            w.to = std::max(w.to, word.to);
+            if (word.from < word.to) {  // text from ::after has no place
+              w.from = w.from < w.to ? std::min(w.from, word.from) : word.from;
+              w.to = std::max(w.to, word.to);
+            }
             w.width = static_cast<int16_t>(word.x + word.width - w.x);
             return;
           }

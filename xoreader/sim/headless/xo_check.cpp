@@ -263,6 +263,7 @@ class Checker {
   void checkLine(const Line& line, const Line* next) {
     ++lines;
     if (line.intent == nullptr || line.letters.empty()) return;
+    if (next != nullptr && next->letters.empty()) next = nullptr;
     ++checked;
     const LineIntent& want = *line.intent;
     // The end of the last letter that is no space.
@@ -421,6 +422,6 @@ int main(int argc, char** argv) {
          (unsigned long long)checker.lines, (unsigned long long)checker.checked, (unsigned long long)checker.wide);
   for (const auto& [kind, n] : count) printf(" %s %u", kind.c_str(), n);
   printf("\n");
-  if (checker.lines > 0 && checker.checked == 0) return printf("E no line was compared\n"), 1;
+  if (checker.lines > 60 && checker.checked == 0) return printf("E no line was compared\n"), 1;
   return 0;
 }

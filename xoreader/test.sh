@@ -241,6 +241,12 @@ echo "== memory checker (CrossPoint set-up)"
 wait "$checker" || fail=1
 cat "$ROOT/out/memory-checker.txt"
 
+# Random books that nobody expects, with the memory checker. More of them:
+# tests/fuzz/run.py --first N --count N.
+echo "== strange books"
+python3 -I tests/fuzz/run.py --count 60 --keep "$OUT/fuzz" >"$OUT/fuzz.txt" 2>&1 || fail=1
+grep -v " x page: " "$OUT/fuzz.txt" | sed 's/^/   /'
+
 # The memory set-up of the CrossPoint firmware must give the same pages.
 echo "== CrossPoint set-up"
 rm -rf "$OUT/crosspoint.txt"
