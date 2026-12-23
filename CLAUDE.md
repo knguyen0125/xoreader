@@ -10,7 +10,7 @@ Last updated: 2026-12-24 (hyphenation by language, ruby, small capitals in Noto 
 
 ## 1. What XOReader is
 
-XOReader is a custom firmware for Xteink-class e-readers that focuses on typography. **`xoreader/GOALS.md` has the four goals (faithful, delightful, no surprises, customizable), what makes each one possible, and the known gaps: read it before a design decision.** `xoreader/README.md` has the design principles, `xoreader/CSS-SUPPORT.md` the CSS that works and the reasons for what is missing, `xoreader/FILE-FORMATS.md` the files that the engine writes.
+XOReader is a custom firmware for Xteink-class e-readers that focuses on typography. The purpose: the reader forgets the device and stays in the book. Waits and surprises break that. **`xoreader/GOALS.md` has the four goals (faithful, delightful, no surprises, customizable), what makes each one possible, and the known gaps: read it before a design decision.** `xoreader/README.md` has the design principles, `xoreader/CSS-SUPPORT.md` the CSS that works and the reasons for what is missing, `xoreader/FILE-FORMATS.md` the files that the engine writes.
 
 **One repository, two parts.** It is a clone of CrossPoint (branch `xoreader-engine`; remote `origin`: Human's public fork `knguyen0125/xoreader`, first push on 2026-12-22; push only after Human's approval), with everything of XOReader's own in the folder `xoreader/`.
 

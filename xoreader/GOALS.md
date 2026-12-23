@@ -1,6 +1,19 @@
 # Goals
 
-XOReader has four goals. They decide what is built, what is tested, and which of two solutions is better.
+## The purpose: the reader forgets the device
+
+Good software stays out of the way. The joy of reading is the next page, not yet turned, and the reader is impatient to see it. Our duty is that the reader has a good time in the book and does not notice the firmware (project owner, 2026-12-24).
+
+Two things break the immersion:
+
+| What breaks it | Examples | Goals against it |
+|---|---|---|
+| **Friction** | A wait while the book is indexed, a slow page turn, a press that seems lost | 2 |
+| **Surprises** | A page that looks completely different from the book: small capitals that are missing, a subtitle in the wrong place, an additional empty line in a verse (`span + br`). A lost word. A wrong bookmark. | 1, 3 |
+
+One question decides in doubt: **does the reader notice it?** Remove what the reader notices. Do not spend the reader's time or battery on what nobody notices.
+
+XOReader has four goals for this. They decide what is built, what is tested, and which of two solutions is better.
 
 | # | Goal | In one sentence |
 |---|---|---|
