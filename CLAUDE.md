@@ -198,7 +198,7 @@ Drive the X4 from the Mac: `scripts/x4-drive.py` flashes, records and sends line
 
 ### Device state now
 
-The X4 runs the firmware of 2026-12-24 (hyphenation, ruby, small capitals in Noto Sans, gray step; copy: `out/x4-backup/xoreader-hyphens-ruby.bin`; the ones before: `xoreader-stress.bin` (`1b851482`), `xoreader-page-check.bin` (`3480fe19`), `xoreader-dropcaps.bin` (`2ee32eaa`), `xoreader-css21.bin` (`9c3dd23e`), `xoreader-cache-folders.bin`, `xoreader-book-index.bin`, `xoreader-many-files.bin`, `xoreader-clippings-landscape.bin`, `xoreader-text-settings.bin`). It reads its fonts from `/fonts/XO-Bitter-CJK`. Older firmware needs them in `/xo/fonts` with their old names (`ND_Bitter_M_SC_CJK_14.cpfont`...): move them back first (`CMD:MV`). Older versions: `out/x4-backup/xoreader-pause.bin` (commit `00dcd506`), `xoreader-prepare-ahead.bin` (`7edb8677`), `xoreader-v0.1.0-night-100kb.bin`; CrossPoint 2.1.0: `crosspoint-2.1.0-x3-x4.bin`.
+The X4 runs the firmware of commit `424ea1a6` (letters with separate marks, no lost text before a fraction; copy: `out/x4-backup/xoreader-marks.bin`; the ones before: `xoreader-hyphens-ruby.bin` (`3511276f`), `xoreader-stress.bin` (`1b851482`), `xoreader-page-check.bin` (`3480fe19`), `xoreader-dropcaps.bin` (`2ee32eaa`), `xoreader-css21.bin` (`9c3dd23e`), `xoreader-cache-folders.bin`, `xoreader-book-index.bin`, `xoreader-many-files.bin`, `xoreader-clippings-landscape.bin`, `xoreader-text-settings.bin`). It reads its fonts from `/fonts/XO-Bitter-CJK`. Older firmware needs them in `/xo/fonts` with their old names (`ND_Bitter_M_SC_CJK_14.cpfont`...): move them back first (`CMD:MV`). Older versions: `out/x4-backup/xoreader-pause.bin` (commit `00dcd506`), `xoreader-prepare-ahead.bin` (`7edb8677`), `xoreader-v0.1.0-night-100kb.bin`; CrossPoint 2.1.0: `crosspoint-2.1.0-x3-x4.bin`.
 
 ### To-do (in priority order)
 
@@ -228,7 +228,7 @@ New after the night of 2026-12-22:
 - **Test Up and Down in the word selection by hand.** The serial test keys have only Next and Previous.
 - **EPUB files with copy protection** (CrossPoint's `decryptor`) do not open with the engine: it reads the ZIP itself.
 - **Right-to-left text works only in part** (list in `xoreader/GOALS.md`). No book of the library needs it. Human did not decide.
-- **Letters with separate marks, and the repair of lost text before a fraction, are not on the X4 yet** (revision 1053): books must be prepared again after that installation.
+- **Letters with separate marks are tested on the Mac only.** The X4 has the code since 2026-12-24: open a book of this kind there.
 - **Test the first real KOReader sync** (Human).
 - **Clippings: new paragraphs are joined with a space**, not with a line break.
 - **Noto Sans: superscripts and notes are 12 pt at least**, the smallest size in the firmware.
