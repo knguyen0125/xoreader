@@ -2530,7 +2530,8 @@ class LayoutEngine : public XmlHandler {
                                             focusExtra(charStart));
       const int32_t adv = round16(lineWidth16 + adv16) - round16(lineWidth16);
 
-      if (cp != '\n' && lineWidth + adv > maxWidth && charStart > lineStart) {
+      // A space at the end of a line needs no room.
+      if (cp != '\n' && cp != ' ' && lineWidth + adv > maxWidth && charStart > lineStart) {
         // Try a hyphen inside the overflowing word first; it beats breaking
         // at the previous space when it fits meaningfully more text.
         uint32_t breakEnd = 0;
@@ -2613,14 +2614,19 @@ class LayoutEngine : public XmlHandler {
         while (wordStart < parLen_ && parText_[wordStart] == ' ') ++wordStart;
       }
     }
-    if (lineStart < parLen_ && lineCount_ < kMaxLinesPerPar) {
+    restFrom_ = 0;
+    if (i < parLen_ && lineStart > 0) {  // no more lines: the rest is the next part
+      if (wordsOk) evenSoFar();
+      restFrom_ = lineStart;
+      return;
+    }
+    if (lineStart < parLen_) {
       if (wordsOk && keepLastLine_) {  // the last line is for the next part
         evenSoFar();
         wordsOk = false;
       }
-      // i < parLen_: the line limit was reached, the rest was not measured.
-      recordLine(lineStart, parLen_, kLineLast, i >= parLen_ ? inkWidth16 : kMeasure);
-      if (wordsOk && i >= parLen_) {
+      recordLine(lineStart, parLen_, kLineLast, inkWidth16);
+      if (wordsOk) {
         addWord(parLen_, endlessInk16, endless16, spaces);
         evenLines(lineMax, true);
       }
@@ -2789,7 +2795,23 @@ class LayoutEngine : public XmlHandler {
 
   // --- place phase -------------------------------------------------------------
 
+  // Places the paragraph. One with more lines than lines_ holds (a long one in
+  // a narrow column, or with large text) goes to the page in parts.
   void flushParagraph() {
+    for (;;) {
+      ParaStyle style = para_;
+      restFrom_ = 0;
+      flushPart();
+      if (restFrom_ == 0 || parLen_ == 0 || failed_ || stopParse) return;
+      style.spaceBeforePct = 0;
+      style.sizePct = para_.sizePct;  // a heading can have smaller letters now
+      para_ = style;
+      continued_ = true;
+    }
+  }
+  uint32_t restFrom_ = 0;  // the text that is left when lines_ is full; 0: none
+
+  void flushPart() {
     if (parLen_ == 0) {
       continued_ = false;
       return;
@@ -2919,7 +2941,8 @@ class LayoutEngine : public XmlHandler {
     if (lineCount_ > 0 && lines_[0].above < capAbove) lines_[0].above = capAbove;
     dropCapBottomY_ = -1;
     uint32_t keepFrom = parLen_;
-    if (keepLastLine_ && lineCount_ > 1) keepFrom = lines_[--lineCount_].start;
+    if (restFrom_ > 0) keepFrom = restFrom_;
+    else if (keepLastLine_ && lineCount_ > 1) keepFrom = lines_[--lineCount_].start;
 
     uint32_t idx = 0;
     while (idx < lineCount_ && !failed_ && !stopParse) {
@@ -2972,7 +2995,7 @@ class LayoutEngine : public XmlHandler {
     // block's top margin (the larger wins, as in CSS) and is dropped at a
     // page break. It was added at once, so margins added up (SE copyright
     // page: 2 em between paragraphs instead of 1 em).
-    {
+    if (restFrom_ == 0) {
       int32_t after = static_cast<int32_t>(sizePx) * para_.spaceAfterPct * params_.paragraphSpacingPct / 10000;
       const int32_t gap = static_cast<int32_t>(lineHeight) * para_.gapPct / 100;
       if (gap > after) after = gap;

@@ -198,14 +198,13 @@ The X4 runs the firmware of commit `2ee32eaa` (drop caps, no lone words; copy: `
 
 ### To-do (in priority order)
 
-Found by the page check on 2026-12-23 (643 EPUB files; pages with the fault at 10 / 14 / 20 pt; nothing of this is fixed):
+Found by the page check on 2026-12-23 (643 EPUB files; pages with the fault at 10 / 14 / 20 pt after commit "keep the text of long narrow paragraphs"):
 
-- **Text is lost in long paragraphs.** After 112 lines (`kMaxLinesPerPar`), the rest of a paragraph becomes one line that leaves the page. A line is 60 px or more too long in 12 books at 14 pt and in 93 at 20 pt. The same in narrow table cells. Use `flushAndContinue` (pitfall 53).
-- **The space after a word counts for the width of a line** (`cp != '\n' && lineWidth + adv > maxWidth`). A word that fits goes to the next line ("early": 1,700 / 16,884 / 50,097), and `evenLines` finds another number of lines and gives up, so one word stands alone ("lone": 8 / 333 / 14,046). A test with `cp != ' '` on 60 books at 14 pt: early 687 to 176, lone 24 to 5, wide gaps 19 % fewer.
-- **Letters outside the page** (485 / 1,986 / 5,837): the lost text above, and a large negative `text-indent` (-8em) when the left margin beside it was made smaller.
-- **Words cut in narrow table columns** (2,900 / 11,702 / 32,902).
-- **Lines over each other** with a small `line-height` of the book in headings (98 / 431 / 442).
-- Small: text over table borders (35 books), empty pages (24 at 14 pt).
+- **Words cut in narrow table columns** (2,923 / 11,807 / 33,573), in the worst case one letter in each line. The largest group now.
+- **The number of a list item is wider than its margin** ("outside", 457 / 1,929 / 5,389): the first digit is outside the page, for example notes from 1,000 on at 14 pt and from 100 on at 20 pt. Also a large negative `text-indent` (-8em) when the left margin beside it was made smaller (likely, not examined).
+- **Lines over each other** with a small `line-height` of the book in headings (99 / 409 / 415).
+- **A line ends although the next word fits** ("early", 1,157 / 3,001 / 5,960; before 1,700 / 16,884 / 50,097): the rest is not examined.
+- Small: text over table borders (31 books), empty pages (29 at 14 pt), one word alone on a line (5 / 46 / 303; before 8 / 333 / 14,046).
 
 New after the night of 2026-12-22:
 
@@ -357,11 +356,12 @@ These numbers come from the "spike", with another memory set-up. Section 2 has t
 50. **A size that a glyph changes must not stay for the next one.** The old Python font build drew small caps from capitals at 83 % of the size, and then "ff" and the figures in italic at the same 83 %. A comparison with a second implementation found it.
 51. **Two sessions of Claude in one folder disturb each other** (2026-12-22: staged files, reference pages, fonts in `out/`). Look at `git status` before each commit. Use `git worktree add .claude/worktrees/NAME` for the second one. It needs the submodule, `out/fonts` and `tests/golden/corpus.local.txt`.
 52. **A layout can get too large for the lent block, and only the X4 shows it.** Each new feature made the layout engine larger. At 47.7 of 48 KB, chapters with tables or many images had 0 pages. The second set-up (the tables in a block of their own) had a size that nobody had changed. Now a `static_assert` limits engine and tables to 42 KB, the block gets its size from `ChapterLayoutSession::bufferBytes()`, and `test.sh` runs the second set-up (`XO_LENT=48000`). Look at `peak` in the `[PREP]` lines after a change of the layout: at most 46.1 KB in the worst chapters.
-53. **A list with a limit loses data without a sign.** A paragraph kept 6 links (125 of 632 books have more), 96 changes of style, 3 KB of text. Now a full table sends the complete lines to the page, and the last line stays (`flushAndContinue`, `moveTextToStart`). Use the same way for a new limit, and test it with the chapter "long" of `css21.epub`.
+53. **A list with a limit loses data without a sign.** A paragraph kept 6 links (125 of 632 books have more), 96 changes of style, 3 KB of text. Now a full table sends the complete lines to the page, and the last line stays (`flushAndContinue`, `moveTextToStart`). Use the same way for a new limit, and test it with the chapter "long" of `css21.epub`. The limit of 112 lines for a paragraph lost the end of long paragraphs in 96 books, mostly at 20 pt: `flushParagraph` now places such a paragraph in parts (chapter "narrow").
 54. **`pngle_feed` can leave bytes.** They must come again before the next ones, or a PNG with many parts fails when a read ends in a header. Other decoders with a "consumed" result work in the same way: look at it.
 55. **The firmware does not use the engine's copy of expat, but CrossPoint's `lib/expat`** (another version; `XO_EXTERNAL_EXPAT`). Do not patch expat. Build the firmware before a commit, also for a change that the host tests cover.
 56. **Technical books are a test of their own:** many font sizes and styles, small images in lines, tables, code. With tables for 6 styles, a chapter read font tables 2,584 times (3.8 s). The number is in `platformio.ini` (`XO_MAX_STYLES`), not only in `CpFont.h`. The `[IO] prep` line has "tables loaded N times": a high number is a warning.
 62. **A place in the page data does not mean that the reader sees the text.** `tests/places.py` found 0 wrong words, but lines of 4,000 px left the page. `xo-check` compares the ink with the page. It needs an empty cache: pages from a cache have no `lineProbe` data (it stops with "no line was compared").
+63. **A space at the end of a line needs no room.** It counted, and a word that fitted went to the next line. Then `evenLines` found fewer lines than the first pass and gave up for the whole paragraph. Lines with wide gaps: 12 % fewer without it, books about 1 % shorter.
 61. **A limit on a cost makes bad choices equal.** In `evenLines`, one word alone on a line and two words with a very wide gap both had the highest cost, and the word stood alone with an uneven edge. One word alone now always costs more. Seen first at 20 pt: test large text.
 60. **On the X4, count card accesses and divisions first.** A read or write costs about 1 ms, however short, and a search by name 10-20 ms. A 64-bit division costs more than 100 steps. The images were slow because of these three, not because of the decoder.
 59. **Look for chapters with 0 pages in the log of a test** (`NO PAGES`, and the count in the line `[PREP] book N ready`). On 2026-12-23 one chapter of 950 had none at the first try, because its text file was not unpacked (the first cause is not known: the log names the step now, and there is a second try). A summary script had counted it as image work.

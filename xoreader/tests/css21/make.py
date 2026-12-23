@@ -181,6 +181,16 @@ CHAPTERS["long"] = ("h1 { font-size: 2.6em; text-align: center; margin: .5em 0 }
 <p>The next paragraph, and a dagger without a box after it: †︎.</p>
 """ + "\n".join('<p id="n%d">Note %d.</p>' % (i, i) for i in range(1, 121)))
 
+CHAPTERS["narrow"] = (".n { margin: 0 14em 0 0; text-align: justify } .l { margin: 0 14em 0 0; text-align: left } td { width: 25% }", """
+<p class="x">Expected: a paragraph of 330 numbers in a narrow column, one after the other up to 1330, then "The end." No line leaves the column.</p>
+<p class="n">""" + " ".join(str(1000 + i) for i in range(1, 331)) + """ The end.</p>
+<p class="x">Expected: the same, not justified, up to 2330.</p>
+<p class="l">""" + " ".join(str(2000 + i) for i in range(1, 331)) + """ The end.</p>
+<p class="x">Expected: the same in a table, up to 3330.</p>
+<table><tr><td>One</td><td>""" + " ".join(str(3000 + i) for i in range(1, 331)) + """ The end.</td><td>Two</td><td>Three</td></tr></table>
+<p>The text after it.</p>
+""")
+
 CHAPTERS["damaged"] = ("", """
 <p class="x">Expected: a chapter that is not good XML shows, with all its text.</p>
 <p>A line<br>and the next line, with <b>bold text</b></b> and a tag too many.</p>
