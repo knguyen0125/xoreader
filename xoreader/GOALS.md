@@ -41,6 +41,13 @@ Each goal below has its meaning, the work that makes it possible (the enablers),
 
 **Meaning.** Page turns are fast. They do not have to be faster than in CrossPoint 2.1.0, which is fast enough, but they must not become slower. The reader does not wait for the device. Work happens before it is needed, or while the reader reads. If a wait is not possible to avoid, the screen shows it at once.
 
+**The heart of this goal: chapters are ready before the reader needs them.** Two features make reading feel seamless, more than any faster page turn:
+
+- **Preparation in the background:** while a page shows, the next four chapters are laid out, with their images. There is no stop at a new chapter.
+- **Prepare Book and Prepare Books:** a complete book, or the next five, are ready before the reading starts.
+
+The project owner values these two most (2026-12-23). Keep them: a change that needs more memory or time must leave enough for them. Its result must be checked with fast page turns over a chapter end, from an empty cache.
+
 | What the reader does | Result on the X4 |
 |---|---|
 | Turns a page | Drawn in 30-85 ms, then the screen needs about 0.5 s |
@@ -53,10 +60,8 @@ Each goal below has its meaning, the work that makes it possible (the enablers),
 | Enabler | What it gives |
 |---|---|
 | Layout once, read many times | A page turn reads a stored page. It does no layout. |
-| Small memory (lean mode) | The layout works in the 48 KB frame buffer that CrossPoint lends. This is what makes background work possible on a device without extra RAM. |
-| Preparation in the background | The current chapter, then the next four, with their images. |
-| Pause and go on | A press stops a layout, and it continues later from the same place. |
-| Prepare Book, Prepare Books | Complete books are ready before the reading starts. |
+| Small memory (lean mode) | The layout works in the 48 KB frame buffer that CrossPoint lends. This is what makes the preparation possible on a device without extra RAM. |
+| Pause and go on | A press stops the preparation, and it continues later from the same place. So the reader never feels it. |
 | Glyph store | The letters of the last pages stay in memory, over a restart too. |
 | Few accesses to the SD card | Caches for font tables, large pieces, short names in small folders. |
 | Images decoded in advance | JPEG files are read directly from the book. |
