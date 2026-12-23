@@ -4,12 +4,15 @@
 
 #include <EpdFontFamily.h>
 #include <FontDecompressor.h>
+#include <text/CaseMap.h>
+#include <text/SmallCapsBlock.h>
 
 #include <algorithm>
 #include <cstring>
 #include <memory>
 #include <string>
 
+#include "XoNotoExtra.h"
 #include "fontIds.h"
 
 namespace {
@@ -18,12 +21,16 @@ namespace {
 // (CpFamily::Style in xoreader/engine/font/CpFont.cpp): ranges of characters,
 // glyph records, kerning classes (left, right), kerning values, ligatures,
 // images. Each style starts at its own 16 MB, and each image has the same
-// space (`stride_`), so that its place gives its glyph.
+// space (`stride_`), so that its place gives its glyph. The small capitals and
+// figures (XoNotoExtra.h) come after the glyphs of CrossPoint's font. A small
+// capital has the kerning classes of its capital.
 class FlashFontFile final : public xo::FontFileSource {
  public:
-  FlashFontFile(const EpdFontFamily& family, std::shared_ptr<FontDecompressor> images) : images_(std::move(images)) {
+  FlashFontFile(const EpdFontFamily& family, const uint8_t size, std::shared_ptr<FontDecompressor> images)
+      : images_(std::move(images)) {
     memcpy(head_, "CPFONT\0\0", 8);
     head_[8] = 4;  // version
+    head_[10] = 0x02 | 0x04;  // small capitals, figures
     for (uint8_t s = 0; s < 4; ++s) {
       const EpdFontData* d = family.getData(static_cast<EpdFontFamily::Style>(s));
       Part& p = parts_[s];
@@ -31,33 +38,44 @@ class FlashFontFile final : public xo::FontFileSource {
       for (uint32_t k = 0; k < d->intervalCount; ++k) {
         const auto& range = d->intervals[k];
         p.glyphs = std::max(p.glyphs, range.offset + range.last - range.first + 1);
+        if (range.first < kExtraFrom) p.rangesBefore = k + 1;
       }
+      p.own = p.glyphs;
+      p.glyphs += xoNotoExtra::kGlyphs;
+      const xoNotoExtra::Part& extra = xoNotoExtra::kParts[size][s];
+      p.extra.bitmap = extra.images;
+      p.extra.builtinGlyphs = extra.glyphs;
+      p.extra.is2Bit = true;
+      p.extra.groups = extra.groups;
+      p.extra.groupCount = extra.groupCount;
+      while (p.leftBefore < d->kernLeftEntryCount && d->kernLeftCodepoints[p.leftBefore] < kExtraFrom) ++p.leftBefore;
+      while (p.rightBefore < d->kernRightEntryCount && d->kernRightCodepoints[p.rightBefore] < kExtraFrom) ++p.rightBefore;
       EpdGlyph g;
-      for (uint32_t k = 0; k < p.glyphs; ++k) stride_ = std::max<uint32_t>(stride_, d->glyphAt(k, g).dataLength);
+      for (uint32_t k = 0; k < p.glyphs; ++k) stride_ = std::max<uint32_t>(stride_, p.glyph(k, g).dataLength);
       p.at[0] = 0;
-      p.at[1] = p.at[0] + d->intervalCount * 12;
+      p.at[1] = p.at[0] + (d->intervalCount + kExtraRanges) * 12;
       p.at[2] = p.at[1] + p.glyphs * 16;
-      p.at[3] = p.at[2] + d->kernLeftEntryCount * 3u;
-      p.at[4] = p.at[3] + d->kernRightEntryCount * 3u;
+      p.at[3] = p.at[2] + (d->kernLeftEntryCount + kCapitals) * 3u;
+      p.at[4] = p.at[3] + (d->kernRightEntryCount + kCapitals) * 3u;
       p.at[5] = p.at[4] + static_cast<uint32_t>(d->kernLeftClassCount) * d->kernRightClassCount;
       p.at[6] = p.at[5] + d->ligaturePairCount * 8;
 
       uint8_t* t = head_ + 32 + s * 32;
       t[0] = s;
-      put32(t + 4, d->intervalCount);
+      put32(t + 4, d->intervalCount + kExtraRanges);
       put32(t + 8, p.glyphs);
       t[12] = d->advanceY;
       put16(t + 13, static_cast<uint16_t>(d->ascender));
       put16(t + 15, static_cast<uint16_t>(d->descender));
-      put16(t + 17, d->kernLeftEntryCount);
-      put16(t + 19, d->kernRightEntryCount);
+      put16(t + 17, static_cast<uint16_t>(d->kernLeftEntryCount + kCapitals));
+      put16(t + 19, static_cast<uint16_t>(d->kernRightEntryCount + kCapitals));
       t[21] = d->kernLeftClassCount;
       t[22] = d->kernRightClassCount;
       t[23] = static_cast<uint8_t>(d->ligaturePairCount);
       put32(t + 24, (s + 1u) << kStyleShift);
       // Another firmware can have other glyphs: another font for the page files.
       for (uint32_t k = 0; k < p.glyphs; ++k) {
-        const EpdGlyph& glyph = d->glyphAt(k, g);
+        const EpdGlyph& glyph = p.glyph(k, g);
         size_ = (size_ ^ (glyph.advanceX | static_cast<uint32_t>(glyph.dataLength) << 16)) * 16777619u;
       }
     }
@@ -88,11 +106,33 @@ class FlashFontFile final : public xo::FontFileSource {
 
  private:
   static constexpr uint32_t kStyleShift = 24;
+  static constexpr uint32_t kExtraFrom = smallCapsBlock::PUA_BASE;  // CrossPoint's font has only U+FB00... after it
+  static constexpr uint32_t kExtraRanges = sizeof(xoNotoExtra::kRanges) / sizeof(xoNotoExtra::kRanges[0]);
+  static constexpr uint32_t kFigures = 30;
+  static constexpr uint32_t kCapitals = xoNotoExtra::kGlyphs - kFigures;
   struct Part {
     const EpdFontData* data = nullptr;
-    uint32_t glyphs = 0;
+    EpdFontData extra = {};
+    uint32_t glyphs = 0, own = 0;  // all; the ones of `data`
+    uint32_t rangesBefore = 0;     // of `data`, before the ones of `extra`
+    uint16_t leftBefore = 0, rightBefore = 0;  // the same for the kerning classes
     uint32_t at[7] = {};
+    const EpdGlyph& glyph(uint32_t index, EpdGlyph& scratch) const {
+      return index < own ? data->glyphAt(index, scratch) : extra.glyphAt(index - own, scratch);
+    }
   };
+
+  static uint8_t classOf(const uint16_t* codepoints, const uint8_t* ids, uint32_t count, uint32_t cp) {
+    const uint16_t* at = std::lower_bound(codepoints, codepoints + count, cp);
+    return at != codepoints + count && *at == cp ? ids[at - codepoints] : 0;
+  }
+  // The codepoint of small capital `k` of XoNotoExtra.h.
+  static uint32_t capital(uint32_t k) {
+    for (const EpdUnicodeInterval& r : xoNotoExtra::kRanges) {
+      if (k <= r.offset + r.last - r.first) return r.first + k - r.offset;
+    }
+    return 0;
+  }
 
   static void put16(uint8_t* p, uint16_t v) {
     p[0] = static_cast<uint8_t>(v);
@@ -112,11 +152,21 @@ class FlashFontFile final : public xo::FontFileSource {
   // The next bytes of a style, at most to the end of an item. 0: no such place.
   uint32_t part(const Part& p, const uint32_t at, uint8_t* out, const uint32_t len) {
     const EpdFontData& d = *p.data;
-    if (at < p.at[1]) return copy(d.intervals, p.at[1], at, out, len);
+    if (at < p.at[1]) {
+      const uint32_t k = at / 12;
+      EpdUnicodeInterval range;
+      if (k >= p.rangesBefore && k < p.rangesBefore + kExtraRanges) {
+        range = xoNotoExtra::kRanges[k - p.rangesBefore];
+        range.offset += p.own;
+      } else {
+        range = d.intervals[k < p.rangesBefore ? k : k - kExtraRanges];
+      }
+      return copy(&range, 12, at % 12, out, len);
+    }
     if (at < p.at[2]) {
       const uint32_t index = (at - p.at[1]) / 16;
       EpdGlyph scratch;
-      const EpdGlyph& g = d.glyphAt(index, scratch);
+      const EpdGlyph& g = p.glyph(index, scratch);
       uint8_t record[16] = {g.width, g.height};
       put16(record + 2, g.advanceX);
       put16(record + 4, static_cast<uint16_t>(g.left));
@@ -127,10 +177,22 @@ class FlashFontFile final : public xo::FontFileSource {
     }
     if (at < p.at[4]) {
       const bool left = at < p.at[3];
-      const uint32_t in = at - p.at[left ? 2 : 3], k = in / 3;
-      const uint16_t cp = left ? d.kernLeftCodepoints[k] : d.kernRightCodepoints[k];
-      const uint8_t entry[3] = {static_cast<uint8_t>(cp), static_cast<uint8_t>(cp >> 8),
-                                left ? d.kernLeftClassIds[k] : d.kernRightClassIds[k]};
+      const uint32_t in = at - p.at[left ? 2 : 3];
+      const uint32_t before = left ? p.leftBefore : p.rightBefore;
+      const uint16_t* codepoints = left ? d.kernLeftCodepoints : d.kernRightCodepoints;
+      const uint8_t* ids = left ? d.kernLeftClassIds : d.kernRightClassIds;
+      uint32_t k = in / 3, cp;
+      uint8_t id;
+      if (k >= before && k < before + kCapitals) {
+        cp = capital(k - before);
+        id = classOf(codepoints, ids, left ? d.kernLeftEntryCount : d.kernRightEntryCount,
+                     freeink::book::caseMap::toUpper(smallCapsBlock::kLetters[cp - kExtraFrom]));
+      } else {
+        if (k >= before) k -= kCapitals;
+        cp = codepoints[k];
+        id = ids[k];
+      }
+      const uint8_t entry[3] = {static_cast<uint8_t>(cp), static_cast<uint8_t>(cp >> 8), id};
       return copy(entry, 3, in % 3, out, len);
     }
     if (at < p.at[5]) {
@@ -148,13 +210,13 @@ class FlashFontFile final : public xo::FontFileSource {
     const uint32_t index = (at - p.at[6]) / stride_, in = (at - p.at[6]) % stride_;
     if (index >= p.glyphs) return 0;
     EpdGlyph scratch;
-    const EpdGlyph& g = d.glyphAt(index, scratch);
+    const EpdGlyph& g = p.glyph(index, scratch);
     if (in >= g.dataLength) {  // the space after an image: read with its neighbours
       const uint32_t n = std::min(stride_ - in, len);
       memset(out, 0, n);
       return n;
     }
-    const uint8_t* image = images_->getBitmap(&d, &g, index);
+    const uint8_t* image = index < p.own ? images_->getBitmap(&d, &g, index) : images_->getBitmap(&p.extra, &g, index - p.own);
     return image != nullptr ? copy(image, g.dataLength, in, out, len) : 0;
   }
 
@@ -174,11 +236,13 @@ int addFlashFont(xo::CpFamily& family, const GfxRenderer& renderer) {
     int id, pt;
   } kSizes[] = {{NOTOSANS_12_FONT_ID, 12}, {NOTOSANS_14_FONT_ID, 14}, {NOTOSANS_16_FONT_ID, 16}, {NOTOSANS_18_FONT_ID, 18}};
   int count = 0;
+  uint8_t index = 0;
   for (const auto& size : kSizes) {
+    const uint8_t k = index++;  // the same sizes as in XoNotoExtra.h
     const auto font = renderer.getFontMap().find(size.id);
     if (font == renderer.getFontMap().end()) continue;
     if (family.addFile("NotoSans_" + std::to_string(size.pt),
-                       std::make_unique<FlashFontFile>(font->second, images))) {
+                       std::make_unique<FlashFontFile>(font->second, k, images))) {
       ++count;
     }
   }

@@ -89,6 +89,18 @@ else
   echo "   out/fonts is not the reference: delete out/fonts/XO-Bitter and out/fonts/XO-NotoSans, and run this test again"
   fail=1
 fi
+# The Noto Sans in the firmware, as the engine reads it (only next to CrossPoint).
+if [ -x "$ROOT/../test/xo_flash_font/run.sh" ]; then
+  echo "== font in the firmware"
+  FLASH="$ROOT/out/flash-font"
+  rm -rf "$FLASH" && mkdir -p "$FLASH"
+  node fonts/src/flash-extra.ts "$FLASH/XoNotoExtra.h" >/dev/null || fail=1
+  cmp -s "$FLASH/XoNotoExtra.h" "$ROOT/../src/activities/reader/XoNotoExtra.h" || { echo "   XoNotoExtra.h is not current: node fonts/src/flash-extra.ts"; fail=1; }
+  "$ROOT/../test/xo_flash_font/run.sh" "$FLASH" || fail=1
+  [ "$UPDATE" = 0 ] || (cd "$FLASH" && shasum -a 256 *.cpfont) >"$GOLD/flash-font.sha256"
+  (cd "$FLASH" && shasum -a 256 -c "$GOLD/flash-font.sha256") >"$FLASH/check.txt" 2>&1 || { grep -v ': OK' "$FLASH/check.txt" | head -3; fail=1; }
+fi
+
 font_builder() {
   bad=0
   node --test fonts/tests/ >"$ROOT/out/font-tests.txt" 2>&1 || bad=1

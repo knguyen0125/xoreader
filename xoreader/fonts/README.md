@@ -73,6 +73,7 @@ The file format is the same (`.cpfont` version 4), so XOReader also reads the fo
 | `src/core/families.ts` | the sources and the families; a new family needs no other code |
 | `src/core/recipe.ts` | what a family is: files, fallback fonts, characters, sizes, options |
 | `src/core/build.ts` | builds one size |
+| `src/flash-extra.ts` | small capitals and figures for the Noto Sans in the firmware (`src/activities/reader/XoNotoExtra.h`), from the built `XO-NotoSans` |
 | `src/core/source.ts` | one font file: its glyph for each character, small caps and figures included |
 | `src/core/opentype.ts` | reads the tables: characters, kerning, ligatures, small caps, figures |
 | `src/core/sizes.ts` | the files that a reading size needs |
