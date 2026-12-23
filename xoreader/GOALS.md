@@ -22,6 +22,10 @@ XOReader has four goals for this. They decide what is built, what is tested, and
 | 3 | **No surprises** | No text is lost, and every function works on every word. |
 | 4 | **Customizable** | The defaults show the book faithfully, and readers can tune it to their taste. |
 
+**The test for a page: does KOReader lay it out the same way?** XOReader is meant to be KOReader for XTEInk-class devices: that is where its name comes from (project owner, 2026-12-24). KOReader decides in doubt how a page must look. A difference needs a reason, for example the small screen, and the reason stands in [CSS-SUPPORT.md](CSS-SUPPORT.md). Typography must work in each language, not only in English: small capitals need their Vietnamese letters too.
+
+**The distant goal: share it.** Other people must be able to install XOReader and have the same joy. So nothing may depend on one person's books, fonts or settings, the defaults must be right for a first book, and [the rule for the worst case](#3-no-surprises) applies to books that we never saw.
+
 **Why XOReader exists.** CrossPoint 2.1.0 is a good and fast reader. XOReader exists for two reasons:
 
 - **Faithful pages (goal 1).** Books must look as they were made, and that needed another engine.
@@ -49,6 +53,7 @@ Each goal below has its meaning, the work that makes it possible (the enablers),
 
 **Known gaps**
 
+- No tool compares a page with KOReader. The comparison is by eye.
 - The drop caps of the built-in font (Noto Sans) are small, because its largest letters are 18 pt. The XO fonts on the card have large ones. Its small caps have no Cyrillic letters.
 - Fonts inside the book are not used. Code has no monospace font.
 - Narrow table columns cut words. In novels, this concerns plays that are set as a table.

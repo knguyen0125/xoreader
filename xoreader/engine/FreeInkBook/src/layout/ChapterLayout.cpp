@@ -1972,6 +1972,7 @@ class LayoutEngine : public XmlHandler {
   };
   static constexpr uint16_t kMaxPlaceSteps = 128;
   static constexpr uint8_t kMaxRunSteps = 40;
+  static constexpr uint8_t kMarkerSteps = 12;  // room for a list number: 40 filled the pages of a long index too early
   static constexpr uint8_t kWideLetter = 250;  // + 1 to 4, a place step: a letter joined with its marks
   static constexpr uint8_t kOneLetter = 255;   // a place step: a ligature that is one character of the book
   PlaceStep placeSteps_[kMaxPlaceSteps];
@@ -3794,7 +3795,7 @@ class LayoutEngine : public XmlHandler {
     // 2x: plain-text input is not validated UTF-8, and a stray continuation
     // byte re-encodes as two bytes.
     const uint32_t copyLen = segLen * 2 + (addHyphen ? 1u : 0u) + 5 +  // and a byte for the place steps
-                             (sg.start < markerEnd_ ? 2u * kMaxRunSteps : 0u);  // one for each character of a list number
+                             (sg.start < markerEnd_ ? 2u * kMarkerSteps : 0u);  // one for each character of a list number
     if (runCount_ >= kMaxRunsPerPage) {
       emitPage(false);
       if (stopParse) return false;
@@ -3839,7 +3840,7 @@ class LayoutEngine : public XmlHandler {
       const uint32_t at = ci;
       uint32_t cp2 = decodeShaped(sg.end, ci, *sg.span);
       if (at < markerEnd_) {
-        if (stepCount < kMaxRunSteps) {
+        if (stepCount < kMarkerSteps) {
           steps[stepCount * 2] = static_cast<uint8_t>(shown);
           steps[stepCount * 2 + 1] = 0;
           ++stepCount;
