@@ -6,7 +6,7 @@ This file tells a new agent (or person) what XOReader is, what is done, how to b
 
 **Rule: keep this file current.** When a change adds a feature, a measurement, a pitfall or an open task, update the matching section in the same commit. The same goes for `xoreader/CSS-SUPPORT.md` (a CSS property or selector), `xoreader/FILE-FORMATS.md` (a file of the cache or a font) and the known gaps in `xoreader/GOALS.md`. Update the "Last updated" line.
 
-Last updated: 2026-12-23 (CSS 2.1 for text and pages, even lines, GIF, damaged chapters, stress test with a library of 632 books; font builder).
+Last updated: 2026-12-24 (hyphenation by language, ruby, small capitals in Noto Sans; CSS 2.1 for text and pages, even lines, GIF, damaged chapters, stress test with a library of 632 books; font builder).
 
 ## 1. What XOReader is
 
@@ -209,6 +209,7 @@ Found by the page check on 2026-12-23 (643 EPUB files; pages with the fault at 1
 - (Done: list numbers and hanging indents wider than the space at their left, `firstLineIndent`. Letters outside the page: 457 / 1,929 / 5,389 before, 0 / 0 / 30 now. The 30 are drop caps and a very narrow column at 20 pt.)
 - **Lines over each other** with a small `line-height` of the book in headings (99 / 409 / 415).
 - **A line ends although the next word fits** ("early", 1,157 / 3,001 / 5,960; before 1,700 / 16,884 / 50,097): the rest is not examined.
+- **Lines that end 5-8 px too far to the right**, mostly at 20 pt in technical books, after small capitals or signs (`over`: 159 / 651 / 3,753 pages on 2026-12-24). Commit `2b3b352b` or later made about 100 more of them, and removed about 260 at 10 and 14 pt. Not examined.
 - Small: text over table borders (31 books), empty pages (27 at 14 pt), one word alone on a line (5 / 46 / 303; before 8 / 333 / 14,046).
 
 New after the night of 2026-12-22:
