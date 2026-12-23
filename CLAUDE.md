@@ -157,7 +157,8 @@ Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the no
 | A book with 1,924 files, first open | index in 1.2 s, 477 B in memory; lowest free memory in the first layouts 53 KB (did not open before) |
 | A book with 642 chapters, 12 fast page turns after the first open | index in 0.8 s, 2.7 KB in memory; draw 34-119 ms, layouts pause and go on; lowest free memory 50 KB (did not open before) |
 | Prepare Books on 2026-12-23 (CSS 2.1, new pages, most images from an earlier run): Book Q, 127 chapters, 5,697 pages | text 4.3 min (36 ms of layout for a page); lowest free memory 39,596 B |
-| The same run: a technical book, 57 chapters, 3,590 pages, about 1,000 images | text 6.6 min (87 ms for a page); lowest free memory 20,128 B (from the settings; about 10 KB more from the reader menu) |
+| The same run: a technical book, 57 chapters, 3,590 pages, about 1,000 images | text 6.6 min (87 ms for a page); lowest free memory 20,128 B |
+| The same book after the smaller font tables (commit `d1cb6e4d`, empty cache, from the settings; about 10 KB more from the reader menu) | text 7.8 min with the unzip, images 8.3 min; lowest free memory 34,704 B in a layout, 41,964 B with images |
 | Book Q, layout of a chapter with 55 pages, before and after the smaller book data | 35.5 s, 2.1 s |
 | Book Q, a note, with 749 files in the cache | 0.31 s + 0.14 s to draw; 1.54 s with all files in one folder (first: not enough memory, the reader jumped to the note file) |
 | Book Q, a page with more than 6 KB of data | draw 570 ms, now 107-118 ms; with smooth text the full turn 2.8 s, now 1.1 s |
@@ -190,7 +191,7 @@ Drive the X4 from the Mac: `scripts/x4-drive.py` flashes, records and sends line
 
 ### Device state now
 
-The X4 runs the firmware of commit `a05fe4d3` (CSS 2.1; copy: `out/x4-backup/xoreader-css21.bin`; the ones before: `xoreader-cache-folders.bin`, `xoreader-book-index.bin`, `xoreader-many-files.bin`, `xoreader-clippings-landscape.bin`, `xoreader-text-settings.bin`). It reads its fonts from `/fonts/XO-Bitter-CJK`. Older firmware needs them in `/xo/fonts` with their old names (`ND_Bitter_M_SC_CJK_14.cpfont`...): move them back first (`CMD:MV`). Older versions: `out/x4-backup/xoreader-pause.bin` (commit `00dcd506`), `xoreader-prepare-ahead.bin` (`7edb8677`), `xoreader-v0.1.0-night-100kb.bin`; CrossPoint 2.1.0: `crosspoint-2.1.0-x3-x4.bin`.
+The X4 runs the firmware of commit `d1cb6e4d` (CSS 2.1, smaller font tables; copy: `out/x4-backup/xoreader-css21.bin`; the ones before: `xoreader-cache-folders.bin`, `xoreader-book-index.bin`, `xoreader-many-files.bin`, `xoreader-clippings-landscape.bin`, `xoreader-text-settings.bin`). It reads its fonts from `/fonts/XO-Bitter-CJK`. Older firmware needs them in `/xo/fonts` with their old names (`ND_Bitter_M_SC_CJK_14.cpfont`...): move them back first (`CMD:MV`). Older versions: `out/x4-backup/xoreader-pause.bin` (commit `00dcd506`), `xoreader-prepare-ahead.bin` (`7edb8677`), `xoreader-v0.1.0-night-100kb.bin`; CrossPoint 2.1.0: `crosspoint-2.1.0-x3-x4.bin`.
 
 ### To-do (in priority order)
 
