@@ -9,6 +9,8 @@ XOReader has four goals. They decide what is built, what is tested, and which of
 | 3 | **No surprises** | No text is lost, and every function works on every word. |
 | 4 | **Customizable** | The defaults show the book faithfully, and readers can tune it to their taste. |
 
+**Why XOReader exists.** CrossPoint 2.1.0 is a good and fast reader. XOReader exists because of goal 1: books must look as they were made, and that needed another engine. Speed is not the reason. The new engine must stay as fast as CrossPoint, so that faithful pages cost the reader nothing.
+
 Each goal below has its meaning, the work that makes it possible (the enablers), the way to check it, and the known gaps. The numbers were measured on the Xteink X4 (160 MHz, about 250 KB of heap), if the text does not say something else. `../CLAUDE.md` has all measurements.
 
 ## 1. Faithful: the book as it was made
@@ -37,7 +39,7 @@ Each goal below has its meaning, the work that makes it possible (the enablers),
 
 ## 2. Delightful: fast and seamless
 
-**Meaning.** The reader does not wait for the device. Work happens before it is needed, or while the reader reads. If a wait is not possible to avoid, the screen shows it at once.
+**Meaning.** Page turns are fast. They do not have to be faster than in CrossPoint 2.1.0, which is fast enough, but they must not become slower. The reader does not wait for the device. Work happens before it is needed, or while the reader reads. If a wait is not possible to avoid, the screen shows it at once.
 
 | What the reader does | Result on the X4 |
 |---|---|
@@ -59,13 +61,22 @@ Each goal below has its meaning, the work that makes it possible (the enablers),
 | Few accesses to the SD card | Caches for font tables, large pieces, short names in small folders. |
 | Images decoded in advance | JPEG files are read directly from the book. |
 
+**The level to keep: CrossPoint 2.1.0** (recorded on the same X4 on 2026-12-20, another book with short chapters, so only a rough comparison)
+
+| | CrossPoint 2.1.0 | XOReader |
+|---|---|---|
+| Work before the refresh, for a page turn | At most about 0.17 s in quick turns, with the time of the finger | 0.03-0.09 s |
+| Refresh | 0.50 s | 0.51 s |
+| New chapter, first time, before the refresh | 0.35-1.04 s | As a page turn, when it is prepared |
+| Free memory while reading | 93 KB | 114 KB |
+
 **Agreed limits.** Background work may cost at most 0.2 s for a page turn. Better line breaks may cost at most 20 % of the layout time.
 
 **Known gaps**
 
 - The battery use of the background work is not measured.
 - The first pages after a restart are slower, because the letters come from the card.
-- There are no fixed targets for the other times. The table shows what is reached, not what is demanded.
+- With smooth text (off by default), the gray step takes 0.43 s. CrossPoint needs 0.24 s.
 
 ## 3. No surprises
 
@@ -126,10 +137,11 @@ Each goal below has its meaning, the work that makes it possible (the enablers),
 
 These rules come from decisions during the work:
 
-1. **Complete before faithful.** Text stays on the page, also when the CSS moves it away or hides it by accident.
-2. **Readable before faithful,** but only where the small page is the reason: limits for margins, indents and line heights.
-3. **Justified is justified.** The right edge is always even, also with wide gaps.
-4. **Fast enough before perfect.** A better page is welcome if it stays in the agreed limits.
+1. **Faithful before faster.** When a page turn is as fast as in CrossPoint 2.1.0, more speed is not worth a less faithful page.
+2. **Complete before faithful.** Text stays on the page, also when the CSS moves it away or hides it by accident.
+3. **Readable before faithful,** but only where the small page is the reason: limits for margins, indents and line heights.
+4. **Justified is justified.** The right edge is always even, also with wide gaps.
+5. **Fast enough before perfect.** A better page is welcome if the page turns stay fast and the work stays in the agreed limits.
 
 ## Not a goal
 
