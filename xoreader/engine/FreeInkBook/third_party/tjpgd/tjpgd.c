@@ -696,6 +696,59 @@ static void block_idct (
 
 
 /*-----------------------------------------------------------------------*/
+/* XOReader: the block at 1/2 or 1/4 of its size                          */
+/*-----------------------------------------------------------------------*/
+/* The 4 or 2 lowest frequencies in each direction give the small block    */
+/* directly: a quarter of the work of block_idct and then an average. The  */
+/* input has the scale factors of the Arai algorithm: frequency u carries  */
+/* cos(u*PI/16), which the constants take out again. The result is in the   */
+/* left top corner of the 8x8 block.                                        */
+
+#if JD_USE_SCALE && JD_FORMAT == 2
+static void block_idct_small (
+	const int32_t* src,	/* Input block data (de-quantized and pre-scaled) */
+	jd_yuv_t* dst,		/* The 8x8 block */
+	uint_fast8_t scale	/* 1: 4x4 pixels, 2: 2x2 pixels */
+)
+{
+	int32_t t[4][4], e0, e1, o0, o1;
+	int i;
+
+	if (scale == 2) {
+		const int32_t M = 2953;		/* cos(PI/4) / cos(PI/16) * 4096 */
+		e0 = src[0] + (128L << 8) + 128;	/* Level shift, and half for the rounding */
+		o0 = src[1] * M >> 12;
+		e1 = src[8] * M >> 12;
+		o1 = (src[9] * M >> 12) * M >> 12;
+		dst[0] = (jd_yuv_t)((e0 + o0 + e1 + o1) >> 8);
+		dst[1] = (jd_yuv_t)((e0 - o0 + e1 - o1) >> 8);
+		dst[8] = (jd_yuv_t)((e0 + o0 - e1 - o1) >> 8);
+		dst[9] = (jd_yuv_t)((e0 - o0 - e1 + o1) >> 8);
+		return;
+	}
+	for (i = 0; i < 4; i++) {	/* Columns */
+		const int32_t a = src[i], b = src[8 + i], c = src[16 + i], d = src[24 + i];
+		e0 = a + (c * 3135 >> 12); e1 = a - (c * 3135 >> 12);	/* cos(2PI/8) / cos(2PI/16) */
+		o0 = (b * 3858 + d * 1885) >> 12;	/* cos(PI/8) / cos(PI/16), cos(3PI/8) / cos(3PI/16) */
+		o1 = (b * 1598 - d * 4551) >> 12;	/* cos(3PI/8) / cos(PI/16), cos(PI/8) / cos(3PI/16) */
+		t[0][i] = e0 + o0; t[3][i] = e0 - o0;
+		t[1][i] = e1 + o1; t[2][i] = e1 - o1;
+	}
+	for (i = 0; i < 4; i++, dst += 8) {	/* Rows */
+		const int32_t a = t[i][0] + (128L << 8) + 128, b = t[i][1], c = t[i][2], d = t[i][3];
+		e0 = a + (c * 3135 >> 12); e1 = a - (c * 3135 >> 12);
+		o0 = (b * 3858 + d * 1885) >> 12;
+		o1 = (b * 1598 - d * 4551) >> 12;
+		dst[0] = (jd_yuv_t)((e0 + o0) >> 8); dst[3] = (jd_yuv_t)((e0 - o0) >> 8);
+		dst[1] = (jd_yuv_t)((e1 + o1) >> 8); dst[2] = (jd_yuv_t)((e1 - o1) >> 8);
+	}
+}
+#endif
+
+
+
+
+/*-----------------------------------------------------------------------*/
 /* Load all blocks in an MCU into working buffer                         */
 /*-----------------------------------------------------------------------*/
 
@@ -766,6 +819,10 @@ static JRESULT mcu_load (
 					} else {
 						memset(bp, d, 64);
 					}
+#if JD_USE_SCALE && JD_FORMAT == 2
+				} else if (jd->scale) {
+					block_idct_small(tmp, bp, jd->scale);
+#endif
 				} else {
 					block_idct(tmp, bp);	/* Apply IDCT and store the block to the MCU buffer */
 				}
@@ -812,6 +869,18 @@ static JRESULT mcu_output (
 	rect.top = y; rect.bottom = y + ry - 1;
 
 
+#if JD_USE_SCALE && JD_FORMAT == 2
+	if (jd->scale == 1 || jd->scale == 2) {	/* XOReader: the blocks are small already (block_idct_small) */
+		const unsigned int n = 8 >> jd->scale;	/* Pixels of a block in each direction */
+		pix = (uint8_t*)jd->workbuf;
+		for (iy = 0; iy < my >> jd->scale; iy++) {
+			for (ix = 0; ix < mx >> 3; ix++) {
+				py = jd->mcubuf + ((iy / n) * (mx >> 3) + ix) * 64 + iy % n * 8;
+				for (yy = 0; yy < (int)n; yy++) *pix++ = BYTECLIP(*py++);
+			}
+		}
+	} else
+#endif
 	if (!JD_USE_SCALE || jd->scale != 3) {	/* Not for 1/8 scaling */
 		pix = (uint8_t*)jd->workbuf;
 
