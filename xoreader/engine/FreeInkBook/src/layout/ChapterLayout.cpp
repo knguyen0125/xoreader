@@ -1438,7 +1438,8 @@ class LayoutEngine : public XmlHandler {
     uint32_t dropCapCp = 0;    // the letter, taken out of the paragraph text
     uint32_t dropCapBefore = 0;  // the opening quote before it, as ::first-letter takes both
     int16_t dropCapW = 0;      // the indent of the lines beside it
-    uint8_t dropCapLines = 0;  // how many lines sit beside it
+    uint8_t dropCapLines = 0;  // it stands on the last of so many lines
+    uint8_t dropCapBeside = 0;  // how many lines have its indent: one more for the tail of a Q or J
     uint16_t dropCapPx = 0;
   };
 
@@ -2478,7 +2479,7 @@ class LayoutEngine : public XmlHandler {
     const auto lineMax = [&](uint32_t line) {
       const int32_t y = pageY_ + static_cast<int32_t>(line) * lineHeight;
       return baseMaxWidth - (floatOn(0, y) ? float_[0].w : 0) - (floatOn(1, y) ? float_[1].w : 0) -
-             (para_.dropCapCp != 0 ? (line < para_.dropCapLines ? para_.dropCapW : 0) : (line == 0 && !continued_ ? textIndentPx : 0));
+             (para_.dropCapCp != 0 ? (line < para_.dropCapBeside ? para_.dropCapW : 0) : (line == 0 && !continued_ ? textIndentPx : 0));
     };
     // A long paragraph: the complete lines so far. Their words go.
     const auto evenSoFar = [&] {
@@ -2511,7 +2512,7 @@ class LayoutEngine : public XmlHandler {
         lineRight_ = floatOn(1, y) ? float_[1].w : 0;
       }
       const int32_t maxWidth =
-          baseMaxWidth - lineLeft_ - lineRight_ - (para_.dropCapCp != 0 ? (lineCount_ < para_.dropCapLines ? para_.dropCapW : 0)
+          baseMaxWidth - lineLeft_ - lineRight_ - (para_.dropCapCp != 0 ? (lineCount_ < para_.dropCapBeside ? para_.dropCapW : 0)
                                                : (lineCount_ == 0 && !continued_ ? textIndentPx : 0));
       const uint32_t charStart = i;
       const Span& shapeSpan = spanAt(charStart);
@@ -2690,9 +2691,9 @@ class LayoutEngine : public XmlHandler {
           const uint32_t gaps = f < w ? static_cast<uint32_t>(words_[w - 1].spaces - (f > 0 ? words_[f - 1].spaces : 0)) : 0;
           // The added space for each gap, in 1/16 of a normal space.
           uint32_t added = static_cast<uint32_t>(slack16) * 16u / (static_cast<uint32_t>(space16) * (gaps > 0 ? gaps : 1u));
-          if (gaps == 0) added *= 2;
           if (added > 400) added = 400;
           cost = (added * added * (16 + added) >> 8) + 4;
+          if (gaps == 0) cost = cost * 2 + 300000;  // one word: its right edge cannot be even, so any gap is better
           if (dashAt(word.end)) cost += 300;  // the next line would start with a dash
         } else if (word.ink16 - start16 < space16 * 6) {
           cost = 24;  // a very short last line
@@ -2854,6 +2855,9 @@ class LayoutEngine : public XmlHandler {
           at = after;
         }
       }
+      // "A lamp": the space is part of the distance to the letter. In the
+      // line it would count for the width, and the line would end too early.
+      while (cp != '\n' && at + 1 < parLen_ && parText_[at] == ' ') ++at;
       if (cp != '\n' && at < parLen_) {
         para_.dropCapCp = cp;
         dropCapPlace_ = placeOf(0);
@@ -2875,7 +2879,16 @@ class LayoutEngine : public XmlHandler {
       }
     }
     // The letter's width plus a quarter em is the indent of the lines beside it.
+    int16_t capAbove = 0;  // what it needs above the first line: the marks of Ế
     if (para_.dropCapCp != 0) {
+      para_.dropCapBeside = para_.dropCapLines;
+      int16_t above = 0, below = 0;
+      if (params_.fine != nullptr && params_.fine->glyphExtent(para_.dropCapCp, para_.dropCapPx, para_.baseFlags, &above, &below)) {
+        const int32_t base = baselineOffset(gridPx_) + (para_.dropCapLines - 1) * lineHeight;
+        if (above > base) capAbove = static_cast<int16_t>(above - base);
+        // The tail of J and Q, the dot of Ậ: do they reach the letters of the line below?
+        if (below + 2 > lineHeight - params_.fine->capHeight(sizePx, para_.baseFlags)) ++para_.dropCapBeside;
+      }
       const int32_t before = para_.dropCapBefore != 0 ? params_.font->advance(para_.dropCapBefore, para_.dropCapPx, para_.baseFlags) : 0;
       para_.dropCapW = static_cast<int16_t>(before + params_.font->advance(para_.dropCapCp, para_.dropCapPx, para_.baseFlags) +
                                             sizePx / 4);
@@ -2899,6 +2912,7 @@ class LayoutEngine : public XmlHandler {
       lineHeight = lineHeightFor(gridPx_);
       measureParagraphLines();
     }
+    if (lineCount_ > 0 && lines_[0].above < capAbove) lines_[0].above = capAbove;
     dropCapBottomY_ = -1;
     uint32_t keepFrom = parLen_;
     if (keepLastLine_ && lineCount_ > 1) keepFrom = lines_[--lineCount_].start;
@@ -3007,7 +3021,7 @@ class LayoutEngine : public XmlHandler {
     const int32_t baseMaxWidth = params_.pageWidth - params_.marginLeft - params_.marginRight - para_.indentPx -
                                  para_.rightIndentPx - rec.left - rec.right;
     const int32_t textIndentPx =
-        para_.dropCapCp != 0     ? (placeIdx_ < para_.dropCapLines ? para_.dropCapW : 0)  // XOReader: beside the cap
+        para_.dropCapCp != 0     ? (placeIdx_ < para_.dropCapBeside ? para_.dropCapW : 0)  // XOReader: beside the cap
         : !firstLine || continued_ ? 0
         : para_.hangPx > 0       ? -para_.hangPx
                                  : static_cast<int32_t>(sizePx) * para_.textIndentPct / 100;
@@ -4584,7 +4598,7 @@ class LayoutEngine : public XmlHandler {
                           static_cast<uint16_t>(dropCapPlace_ - pageFirstChar_ < PageTextRun::kNoPlace
                                                     ? dropCapPlace_ - pageFirstChar_
                                                     : PageTextRun::kNoPlace)};
-    dropCapBottomY_ = pageY_ + para_.dropCapLines * lineHeight;
+    dropCapBottomY_ = pageY_ + para_.dropCapBeside * lineHeight;
     dropCapPage_ = pageCount_;
   }
   int32_t dropCapBottomY_ = -1;

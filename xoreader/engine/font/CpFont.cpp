@@ -1313,6 +1313,14 @@ class CpFamily::Fine : public freeink::book::FineMetrics {
     const SizeFile* f = family_->pick(sizePx);
     return f != nullptr ? family_->capHeight(*f, styleFlags & 3) : 0;
   }
+  bool glyphExtent(uint32_t cp, uint16_t sizePx, uint8_t styleFlags, int16_t* above, int16_t* below) override {
+    const SizeFile* f = family_->pick(sizePx);
+    const uint8_t* record = f != nullptr ? family_->glyphRecord(*f, styleFlags & 3, cp) : nullptr;
+    if (record == nullptr) return false;
+    *above = rds16(record + 6);
+    *below = static_cast<int16_t>(record[1] - *above);
+    return true;
+  }
   uint16_t dropCapSize(int32_t capPx, uint16_t textPx, uint8_t styleFlags) override {
     const SizeFile* text = family_->pick(textPx);
     const SizeFile* best = nullptr;

@@ -1038,7 +1038,7 @@ bool Reader::openPageText(uint32_t from, uint32_t to, std::string* out) const {
     if (text.empty()) continue;
     if (before != nullptr && !cut) {
       const int size = std::max(before->sizePx, run.sizePx);
-      const bool dropCap = before->len <= 4 && before->sizePx > run.sizePx * 3 / 2 && run.x > before->x;
+      const bool dropCap = before->len <= 7 && before->sizePx > run.sizePx * 3 / 2 && run.x > before->x;
       const bool raised = ((before->styleFlags | run.styleFlags) & StyleSuperscript) != 0;
       const bool newLine = !dropCap && (run.x < before->x || std::abs(run.baselineY - before->baselineY) > size * 4 / 5);
       bool space = false;
@@ -1051,6 +1051,8 @@ bool Reader::openPageText(uint32_t from, uint32_t to, std::string* out) const {
         // "word<U+2060>—word": one character more in the source, but no space.
         const bool joined = first == end + 1 && firstHere == 0x2014 && text.size() > 3 && text[3] != ' ';
         space = (first > end && !joined) || (first <= end && !(raised || joins(last) || joins(firstHere)));
+      } else if (dropCap) {
+        space = first > end;  // "A lamp": the page shows no space there
       } else if (first > end) {
         int32_t pen16 = before->x * 16;
         uint32_t prev = 0;

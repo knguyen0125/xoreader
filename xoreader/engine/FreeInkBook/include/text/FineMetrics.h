@@ -29,6 +29,15 @@ class FineMetrics {
     (void)styleFlags;
     return 0;
   }
+  // How far a glyph goes above and below the baseline, in px. False: not known.
+  virtual bool glyphExtent(uint32_t codepoint, uint16_t sizePx, uint8_t styleFlags, int16_t* above, int16_t* below) {
+    (void)codepoint;
+    (void)sizePx;
+    (void)styleFlags;
+    (void)above;
+    (void)below;
+    return false;
+  }
   // The size of a drop cap: the font's size, larger than the text's, with
   // capitals of about `capPx` and not visibly higher. 0: there is none.
   virtual uint16_t dropCapSize(int32_t capPx, uint16_t textPx, uint8_t styleFlags) {
