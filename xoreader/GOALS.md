@@ -9,7 +9,12 @@ XOReader has four goals. They decide what is built, what is tested, and which of
 | 3 | **No surprises** | No text is lost, and every function works on every word. |
 | 4 | **Customizable** | The defaults show the book faithfully, and readers can tune it to their taste. |
 
-**Why XOReader exists.** CrossPoint 2.1.0 is a good and fast reader. XOReader exists because of goal 1: books must look as they were made, and that needed another engine. Speed is not the reason. The new engine must stay as fast as CrossPoint, so that faithful pages cost the reader nothing.
+**Why XOReader exists.** CrossPoint 2.1.0 is a good and fast reader. XOReader exists for two reasons:
+
+- **Faithful pages (goal 1).** Books must look as they were made, and that needed another engine.
+- **Speed (goal 2).** It was a reason from the start, and it still is. CrossPoint 2.1.0 made much progress in speed, so this reason weighs less now than it did (project owner, 2026-12-24).
+
+CrossPoint 2.1.0 is the lowest level of speed: XOReader must not be slower. More speed is welcome where a reader feels it, above all where a wait goes away.
 
 Each goal below has its meaning, the work that makes it possible (the enablers), the way to check it, and the known gaps. The numbers were measured on the Xteink X4 (160 MHz, about 250 KB of heap), if the text does not say something else. `../CLAUDE.md` has all measurements.
 
