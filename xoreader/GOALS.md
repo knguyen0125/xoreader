@@ -80,6 +80,7 @@ The project owner values these two most (2026-12-23). Keep them: a change that n
 **Known gaps**
 
 - The battery use of the background work is not measured.
+- The number of chapters prepared ahead is fixed (4). It is perhaps more than necessary, and a setting is planned.
 - The first pages after a restart are slower, because the letters come from the card.
 - With smooth text (off by default), the gray step takes 0.43 s. CrossPoint needs 0.24 s.
 

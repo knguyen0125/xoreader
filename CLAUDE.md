@@ -209,6 +209,7 @@ Found by the page check on 2026-12-23 (643 EPUB files; pages with the fault at 1
 
 New after the night of 2026-12-22:
 
+- **A setting for how much is prepared ahead** (Human's idea, 2026-12-23: 4 chapters are perhaps more than necessary). Now fixed: `XoReaderBook::kChaptersAhead = 4`, used in `prepareAhead`. Fewer chapters need less work and battery, but not less memory: they are laid out one after the other. To decide: the choices, the default, and the unit. Chapters differ very much in length (some files have one page), so "at least N pages ahead" is perhaps better than a number of chapters. Measure the battery first.
 - **An underline has gaps between the words** of justified text.
 - **Wrong places of words in very strange combinations** (stress test: list numbers in `<pre>`, one letter for each line with `::before`): the words show, but a bookmark or a clipping there is some characters off.
 - **Word lookup on a word with a drop cap:** `openPageWords` joins only parts on one baseline, so "T" and "he" are two words (seen in the code, not tested).
