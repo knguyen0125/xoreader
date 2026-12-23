@@ -1,4 +1,4 @@
-// FreeInkBook — Liang pattern matcher over FIBH data.
+// FreeInkBook — Liang pattern matcher over FIBH data (version 2, a tree: tools/hyphc.py).
 
 #include "text/Hyphenator.h"
 
@@ -29,6 +29,7 @@ uint32_t foldCase(uint32_t cp) {
   if (cp >= 0x0391 && cp <= 0x03A9 && cp != 0x03A2) return cp + 0x20;  // Greek
   if (cp >= 0x0410 && cp <= 0x042F) return cp + 0x20;                  // Cyrillic
   if (cp >= 0x0400 && cp <= 0x040F) return cp + 0x50;                  // Ё etc.
+  if (cp == 0x0490) return 0x0491;                                     // Ґ
   return cp;
 }
 
@@ -66,29 +67,22 @@ uint32_t encodeUtf8To(uint32_t cp, uint8_t* out) {
 }  // namespace
 
 bool Hyphenator::init(const uint8_t* data, uint32_t len) {
-  patternCount_ = 0;
-  if (data == nullptr || len < 12 || memcmp(data, "FIBH", 4) != 0) return false;
-  const uint16_t version = static_cast<uint16_t>(data[4] | (data[5] << 8));
-  if (version != 1) return false;
-  maxPatLen_ = data[6];
-  const uint32_t count = getU32(data + 8);
-  if (count > (len - 12) / 4) return false;
+  data_ = nullptr;
+  if (data == nullptr || len < 16 || memcmp(data, "FIBH", 4) != 0 || data[4] != 2) return false;
+  root_ = getU32(data + 8);
+  values_ = getU32(data + 12);
+  if (root_ < 16 || root_ >= len || values_ + 2 > len) return false;
+  listsAt_ = (static_cast<uint32_t>(data[values_]) | static_cast<uint32_t>(data[values_ + 1]) << 8) * 2;
+  values_ += 2;
+  leftMin_ = data[5];
+  rightMin_ = data[6];
   data_ = data;
-  offsets_ = reinterpret_cast<const uint32_t*>(data + 12);
-  blob_ = data + 12 + count * 4;
-  patternCount_ = count;
   return true;
-}
-
-const uint8_t* Hyphenator::keyAt(uint32_t index, uint8_t* keyLenOut) const {
-  const uint8_t* rec = blob_ + getU32(reinterpret_cast<const uint8_t*>(offsets_ + index));
-  *keyLenOut = rec[0];
-  return rec + 1;
 }
 
 uint8_t Hyphenator::breakPositions(const char* word, uint32_t wordLen, uint8_t* out,
                                    uint8_t outCap) const {
-  if (!ready() || wordLen < kLeftMin + kRightMin || wordLen > kMaxWord - 2) return 0;
+  if (!ready() || wordLen < 4u || wordLen > kMaxWord - 2) return 0;
 
   // Boundary-marked case-folded copy: ".word.". Folding is codepoint-wise
   // but byte-length preserving, so offsets into `marked` match `word`.
@@ -114,59 +108,43 @@ uint8_t Hyphenator::breakPositions(const char* word, uint32_t wordLen, uint8_t* 
   }
   marked[wordLen + 1] = '.';
   const uint32_t markedLen = wordLen + 2;
-  if (charCount < kLeftMin + kRightMin) return 0;
+  if (charCount < static_cast<uint32_t>(leftMin_) + rightMin_) return 0;
 
   uint8_t values[kMaxWord + 3];
   memset(values, 0, sizeof(values));
 
-  // For every start position, narrow a sorted range one character at a time;
-  // an exact-length match applies its inter-character values (max-merge).
+  // For every start position, walk the tree one letter at a time; a node where
+  // a pattern ends applies its inter-character values (max-merge).
   for (uint32_t start = 0; start < markedLen; ++start) {
-    uint32_t lo = 0;
-    uint32_t hi = patternCount_;
-    const uint32_t maxLen =
-        markedLen - start < maxPatLen_ ? markedLen - start : maxPatLen_;
-    for (uint32_t depth = 0; depth < maxLen && lo < hi; ++depth) {
-      const uint8_t c = marked[start + depth];
-      // Narrow [lo, hi) to keys with key[depth] == c (all share the first
-      // `depth` characters already).
-      uint32_t a = lo;
-      uint32_t b = hi;
-      while (a < b) {  // first key with key[depth] >= c (or shorter keys first)
-        const uint32_t mid = (a + b) / 2;
-        uint8_t klen;
-        const uint8_t* key = keyAt(mid, &klen);
-        if (klen <= depth || key[depth] < c) {
-          a = mid + 1;
-        } else {
-          b = mid;
+    const uint8_t* node = data_ + root_;
+    for (uint32_t at = start;; ++at) {
+      const uint8_t* p = node;
+      const uint8_t head = *p++;
+      uint32_t children = head & 31u;
+      if (children == 31) children = *p++;
+      if ((head & 32) != 0) {
+        const uint32_t list = static_cast<uint32_t>(p[0]) | static_cast<uint32_t>(p[1]) << 8;
+        p += 2;
+        const uint8_t* offsets = data_ + values_;
+        // The lists start after the offsets: the first list has the offset 0.
+        const uint8_t* v = offsets + listsAt_ + (static_cast<uint32_t>(offsets[list * 2]) | static_cast<uint32_t>(offsets[list * 2 + 1]) << 8);
+        uint32_t pos = start;
+        for (uint8_t k = *v++; k > 0; --k, ++v) {
+          pos += *v >> 4;
+          const uint8_t value = *v & 15;
+          if (pos < sizeof(values) && value > values[pos]) values[pos] = value;
         }
       }
-      lo = a;
-      b = hi;
-      while (a < b) {  // first key with key[depth] > c
-        const uint32_t mid = (a + b) / 2;
-        uint8_t klen;
-        const uint8_t* key = keyAt(mid, &klen);
-        if (klen <= depth || key[depth] <= c) {
-          a = mid + 1;
-        } else {
-          b = mid;
-        }
-      }
-      hi = a;
-      if (lo >= hi) break;
-
-      // Exact match of length depth+1 sits at the range start (sorted order
-      // puts shorter keys before their extensions).
-      uint8_t klen;
-      const uint8_t* key = keyAt(lo, &klen);
-      if (klen == depth + 1) {
-        const uint8_t* vals = key + klen;  // klen+1 values follow the key
-        for (uint32_t v = 0; v <= klen; ++v) {
-          if (vals[v] > values[start + v]) values[start + v] = vals[v];
-        }
-      }
+      if (at >= markedLen) break;
+      uint32_t k = 0;
+      while (k < children && p[k] < marked[at]) ++k;
+      if (k == children || p[k] != marked[at]) break;
+      const uint32_t size = head >> 6;
+      const uint8_t* o = p + children + k * size;
+      uint32_t back = o[0];
+      if (size > 1) back |= static_cast<uint32_t>(o[1]) << 8;
+      if (size > 2) back |= static_cast<uint32_t>(o[2]) << 16;
+      node -= back;
     }
   }
 
@@ -180,7 +158,7 @@ uint8_t Hyphenator::breakPositions(const char* word, uint32_t wordLen, uint8_t* 
     if ((values[v] & 1) == 0) continue;
     if ((static_cast<uint8_t>(word[wordPos]) & 0xC0) == 0x80) continue;  // mid-codepoint
     const uint32_t leftChars = charIndex[wordPos];
-    if (leftChars < kLeftMin || charCount - leftChars < kRightMin) continue;
+    if (leftChars < leftMin_ || charCount - leftChars < rightMin_) continue;
     out[found++] = static_cast<uint8_t>(wordPos);
   }
   return found;

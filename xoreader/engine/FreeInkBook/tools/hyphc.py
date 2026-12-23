@@ -1,101 +1,149 @@
 #!/usr/bin/env python3
-"""hyphc — compiles TeX/hyph-utf8 hyphenation pattern text into FreeInkBook's
-FIBH binary format.
+"""hyphc: compiles TeX hyphenation patterns (hyph-utf8) into FreeInkBook's FIBH
+format, version 2: a tree of letters in which equal parts are stored once.
 
-Input: one pattern per line (e.g. ".ach4", "ab1o"); '%' starts a comment.
-Output layout (little-endian):
-  u32 magic 'FIBH' | u16 version=1 | u8 maxPatLen | u8 reserved
-  u32 patternCount
-  u32 offsets[patternCount]            offsets into the record blob
-  records: per pattern — u8 keyLen, key bytes (no digits, lowercase),
-           u8 values[keyLen + 1] (Liang inter-character values)
-Patterns are sorted bytewise by key so the matcher can binary-search
-incrementally per added character.
+    hyphc.py LEFT RIGHT patterns.tex... OUT.h|OUT.fibh
 
-Usage: hyphc.py <patterns.txt> <out.fibh|out.h>
-With a .h extension the same bytes are emitted as a C header (a PROGMEM-able
-uint8_t array) so firmware can embed a language without any file on the card.
+LEFT, RIGHT: the fewest letters before the first and after the last hyphen.
+Reads the \\patterns{} and \\hyphenation{} groups of the files.
+
+Little-endian:
+  "FIBH", u8 version 2, u8 left, u8 right, u8 0, u32 root, u32 values
+  nodes from byte 16, children before their parents:
+    u8 head: bits 0-4 number of children (31: a u8 follows), bit 5: a pattern
+             ends here, bits 6-7: bytes of an offset (1 to 3)
+    u16 number of the values, only when a pattern ends here
+    u8 letter for each child (bytes of UTF-8), sorted
+    offsets for each child: from this node back to the child
+  values: u16 number of lists, u16 offset of each one from the first, then the lists:
+    u8 count, then (distance from the last position << 4 | value)
+`root` and `values` are offsets from the start of the data.
 """
-import os
-import re
-import struct
-import sys
+import os, re, struct, sys
 
 
-def compile_patterns(lines):
+def read(files):
+    patterns, words = [], []
+    for name in files:
+        text = re.sub(r"%[^\n]*", "", open(name, encoding="utf-8").read())
+        for body in re.findall(r"\\patterns\s*\{([^}]*)\}", text):
+            patterns += body.split()
+        for body in re.findall(r"\\hyphenation\s*\{([^}]*)\}", text):
+            words += body.split()
+    return patterns, words
+
+
+def compile_patterns(patterns, words):
     table = {}
-    max_len = 0
-    for raw in lines:
-        line = raw.split("%", 1)[0].strip()
-        if not line:
-            continue
-        key = []
-        values = [0]
-        for ch in line:
+
+    def add(chars, values):
+        key, out = b"", []
+        for ch, v in zip(chars, values):  # the matcher walks bytes
+            b = ch.lower().encode("utf-8")
+            key += b
+            out += [v] + [0] * (len(b) - 1)
+        out.append(values[-1])
+        old = table.get(key)
+        table[key] = [max(a, b) for a, b in zip(old, out)] if old else out
+
+    for p in patterns:
+        chars, values = [], [0]
+        for ch in p.replace("'", "’") if "'" in p else p:
             if ch.isdigit():
                 values[-1] = int(ch)
             else:
-                key.append(ch.lower())
+                chars.append(ch)
                 values.append(0)
-        key_bytes = "".join(key).encode("utf-8")
-        if not key_bytes or len(key_bytes) > 255:
-            continue
-        # The matcher walks UTF-8 BYTES, so expand the per-character values
-        # to byte positions: each character's leading value sits at its first
-        # byte, zeros pad continuation bytes. len(values) == len(key_bytes)+1.
-        byte_values = []
-        for ch, val in zip(key, values[:-1]):
-            byte_values.append(val)
-            byte_values.extend([0] * (len(ch.encode("utf-8")) - 1))
-        byte_values.append(values[-1])
-        # Keep the max on duplicate keys.
-        old = table.get(key_bytes)
-        if old is None:
-            table[key_bytes] = byte_values
-        else:
-            table[key_bytes] = [max(a, b) for a, b in zip(old, byte_values)]
-        max_len = max(max_len, len(key_bytes))
-    return sorted(table.items()), max_len
+        add(chars, values)
+    for w in words:  # an exception is a pattern for the whole word
+        parts = w.split("-")
+        chars = "." + "".join(parts) + "."
+        values = [0] + [10] * (len(chars) - 1) + [0]  # stronger than every pattern (at most 9)
+        at = 1
+        for part in parts[:-1]:
+            at += len(part)
+            values[at] = 11
+        add(chars, values)
+    return table
+
+
+def build(table, left, right):
+    root = {}
+    for key, values in table.items():
+        node = root
+        for b in key:
+            node = node.setdefault(b, {})
+        node[-1] = tuple(values)
+    lists, order = {}, []
+
+    def number(values):
+        data, last = [], 0
+        for at, v in enumerate(values):
+            if v == 0:
+                continue
+            while at - last > 15:
+                data.append(15 << 4)
+                last += 15
+            data.append((at - last) << 4 | v)
+            last = at
+        data = bytes([len(data)] + data)
+        if data not in lists:
+            lists[data] = len(order)
+            order.append(data)
+        return lists[data]
+
+    out, done = bytearray(16), {}
+
+    def emit(node):
+        children = [(b, emit(node[b])) for b in sorted(k for k in node if k >= 0)]
+        value = number(node[-1]) if -1 in node else None
+        same = (tuple(children), value)
+        if same in done:
+            return done[same]
+        at = len(out)
+        far = max([at - c for _, c in children], default=1)
+        size = 1 if far < 256 else 2 if far < 65536 else 3
+        n = len(children)
+        out.append((n if n < 31 else 31) | (32 if value is not None else 0) | size << 6)
+        if n >= 31:
+            out.append(n)
+        if value is not None:
+            out.extend(struct.pack("<H", value))
+        out.extend(b for b, _ in children)
+        for _, c in children:
+            out.extend((at - c).to_bytes(size, "little"))
+        done[same] = at
+        return at
+
+    sys.setrecursionlimit(5000)
+    start = emit(root)
+    at, offsets = 0, []
+    for data in order:
+        offsets.append(at)
+        at += len(data)
+    if at > 65535:
+        sys.exit("too many different values")
+    out[0:16] = b"FIBH" + bytes([2, left, right, 0]) + struct.pack("<II", start, len(out))
+    return bytes(out) + struct.pack("<H", len(order)) + b"".join(struct.pack("<H", o) for o in offsets) + b"".join(order)
 
 
 def main():
-    if len(sys.argv) != 3:
-        print(__doc__)
-        return 2
-    with open(sys.argv[1], encoding="utf-8") as f:
-        patterns, max_len = compile_patterns(f)
-
-    blob = bytearray()
-    offsets = []
-    for key, values in patterns:
-        offsets.append(len(blob))
-        blob.append(len(key))
-        blob.extend(key)
-        blob.extend(values)
-
-    payload = (b"FIBH" + struct.pack("<HBB", 1, max_len, 0)
-               + struct.pack("<I", len(patterns))
-               + struct.pack(f"<{len(offsets)}I", *offsets) + blob)
-    if sys.argv[2].endswith(".h"):
-        name = re.sub(r"\W", "_", os.path.basename(sys.argv[2])[:-2])
-        lines = ["#pragma once", "",
-                 "// Generated by tools/hyphc.py — FIBH hyphenation data. Do not edit.",
-                 "#include <stdint.h>", "",
-                 "namespace freeink { namespace book {", "",
-                 f"inline constexpr uint32_t k_{name}_size = {len(payload)};",
-                 f"inline const uint8_t k_{name}[] = {{"]
-        for i in range(0, len(payload), 16):
-            lines.append("    " + ", ".join(f"0x{b:02X}" for b in payload[i:i+16]) + ",")
-        lines += ["};", "", "}}  // namespace freeink::book", ""]
-        open(sys.argv[2], "w").write("\n".join(lines))
+    left, right, *files, target = sys.argv[1:]
+    patterns, words = read(files)
+    data = build(compile_patterns(patterns, words), int(left), int(right))
+    if target.endswith(".h"):
+        name = re.sub(r"\W", "_", os.path.basename(target)[:-2])
+        with open(target, "w") as f:
+            f.write("// Generated by tools/hyphc.py from %s of hyph-utf8 (licenses: LICENSES.md).\n#pragma once\n#include <stdint.h>\n"
+                    % ", ".join(os.path.basename(x) for x in files))
+            f.write("namespace freeink { namespace book { namespace hyph {\ninline const uint8_t %s[%d] = {\n" % (name, len(data)))
+            for i in range(0, len(data), 32):
+                f.write(",".join(map(str, data[i:i + 32])) + ",\n")
+            f.write("};\n}}}\n")
     else:
-        with open(sys.argv[2], "wb") as out:
-            out.write(payload)
-
-    size = 12 + 4 * len(offsets) + len(blob)
-    print(f"hyphc: {len(patterns)} patterns, max key {max_len}, {size} bytes")
-    return 0
+        open(target, "wb").write(data)
+    print("%s: %d patterns, %d words, %d bytes" % (os.path.basename(target), len(patterns), len(words), len(data)))
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

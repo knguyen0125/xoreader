@@ -53,8 +53,14 @@ const EntryArray& entries() {
 }  // namespace
 
 const LanguageHyphenator* getLanguageHyphenatorForPrimaryTag(const std::string& primaryTag) {
+#if XO_ENGINE
+  // XOReader's engine has its own patterns: these take 355 KB of flash.
+  (void)primaryTag;
+  return nullptr;
+#else
   const auto& allEntries = entries();
   const auto it = std::find_if(allEntries.begin(), allEntries.end(),
                                [&primaryTag](const LanguageEntry& entry) { return primaryTag == entry.primaryTag; });
   return (it != allEntries.end()) ? it->hyphenator : nullptr;
+#endif
 }

@@ -125,6 +125,10 @@ class Checker {
   // The line of a run: a new one where the layout started one, else the last
   // one when the run is beside it.
   void assign(const Page& page, const PageTextRun& run) {
+    // The reading of a ruby, above its line: ink, but not a part of the line.
+    above_ = (run.styleFlags & StyleSuperscript) != 0 && !lines_.empty() && run.sizePx <= lines_.back().size * 3 / 4 &&
+             lines_.back().baseline - run.baselineY > lines_.back().size * 6 / 10;
+    if (above_) return;
     const LineIntent* intent = nullptr;
     if (run.place != PageTextRun::kNoPlace) {
       const auto it = intents.find(page.firstChar + run.place);
@@ -197,8 +201,10 @@ class Checker {
     uint16_t kernAt = 0;
     uint32_t skip = run.kernCount > 0 ? run.kerns[0] : UINT32_MAX;
     bool any = false;
-    if (!line.text.empty() && run.x * 16 > line.end16() + run.sizePx * 2) line.text += ' ';
-    line.text.append(run.text, run.len);
+    if (!above_) {
+      if (!line.text.empty() && run.x * 16 > line.end16() + run.sizePx * 2) line.text += ' ';
+      line.text.append(run.text, run.len);
+    }
     for (uint32_t i = 0; i < run.len;) {
       const uint32_t cp = decode(run.text, run.len, i);
       int32_t kern = 0;
@@ -227,7 +233,7 @@ class Checker {
         pen16 += family_->fine()->advance16(cp, run.sizePx, run.styleFlags) + run.letterSpacingQ * 4;
         prev = cp;
       }
-      line.letters.push_back({cp, from16, pen16});
+      if (!above_) line.letters.push_back({cp, from16, pen16});
     }
     const int bottom = h_ - reader_.params().marginBottom;
     if (any && run.baselineY > bottom) add("low", run.x, run.baselineY - run.sizePx, 40, run.sizePx, line.text);
@@ -325,6 +331,7 @@ class Checker {
   std::unordered_map<uint64_t, Ink*> inks_;
   std::vector<Line> lines_;
   std::vector<std::pair<const PageTextRun*, uint16_t>> large_;  // the drop caps of the page, their lines
+  bool above_ = false;  // the run is the reading of a ruby
   std::vector<PageImage> images_;
   std::vector<Fault>* faults_ = nullptr;
 };

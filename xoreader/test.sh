@@ -123,6 +123,10 @@ echo "== chapters ahead"
 c++ -std=c++17 -Wall -Wextra -Werror tests/prepare-plan/plan.cpp -o build/xo/bin/prepare-plan
 build/xo/bin/prepare-plan || fail=1
 
+echo "== hyphenation"
+c++ -std=c++17 -O1 -Wall -Wextra -Iengine/FreeInkBook/include tests/hyphenation/words.cpp build/xo/obj/Hyphenator.o build/xo/obj/Languages.o -o build/xo/bin/hyph-words
+build/xo/bin/hyph-words || fail=1
+
 echo "== CSS probe"
 rm -rf "$OUT"
 mkdir -p "$OUT/renders"

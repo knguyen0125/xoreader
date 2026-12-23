@@ -1036,6 +1036,11 @@ class LayoutEngine : public XmlHandler {
     const bool tracked = cssOpen(local, atts);
     CssDecl decl = tracked ? cssCascade(hasInline ? &inlineDecl : nullptr) : CssDecl{};
     if (decl.hidden()) decl.displayNone = 1;
+    // Words of another language ("je ne sais quoi"): no hyphens of this one.
+    if (params_.hyphenator != nullptr && params_.language != nullptr) {
+      const char* lang = attrLocal(atts, "lang");
+      if (lang != nullptr && lang[0] != 0 && !sameLanguage(lang, params_.language)) decl.hyphens = 0;
+    }
     const bool block = (isBlockElement(local) && decl.displayBlock != 0) || decl.displayBlock == 1;
     if (tracked) cssBlock_[cssDepth_ - 1] = block;
     // XOReader: white space before an inline element is outside of it: a
@@ -1146,8 +1151,188 @@ class LayoutEngine : public XmlHandler {
       if (boxed) boxStart(decl);
     } else {
       noteStyleChange();  // inline element may have changed flags/size
+      if (strcmp(local, "ruby") == 0) {
+        rubyEnd();
+        ++rubyDepth_;
+        rubyBase_ = kNoRuby;
+      } else if (strcmp(local, "rt") == 0 && rubyDepth_ > 0 && !stack_[stackTop_].displayNone) {
+        rubyEnd();
+        rubyOpen_ = true;
+        rubyTextLen_ = 0;
+        rubyPlace_ = sourceChars_;
+      }
     }
     if ((generated_ & kPseudoBefore) != 0 && tracked && !isVoidElement(local)) placeGenerated(kPseudoBefore);
+  }
+
+  // --- XOReader: ruby -----------------------------------------------------------
+  // <ruby>base<rt>reading</rt></ruby>: the reading stands above its base, in
+  // half the size. A reading that is wider than the base gets space at both
+  // sides of it: a filler (an "image" without a file) after the base, and the
+  // base moves by half of that. A reading that is too long, or without a base,
+  // goes into the text in brackets. The brackets of <rp> are for readers
+  // without ruby.
+  struct Ruby {
+    uint16_t from, to;  // the base, in parText_
+    uint16_t text;      // in rubyPool_
+    uint8_t len;
+    int16_t w, pad;     // of the reading; the space that the base lacks
+    uint32_t place;     // of the reading in the source
+    bool placed;        // it is on the page
+  };
+  static constexpr uint16_t kNoRuby = 0xFFFF;
+  static constexpr uint8_t kMaxRuby = 20;
+  static constexpr uint16_t kRubyPool = 320;
+  Ruby ruby_[kMaxRuby];
+  char rubyPool_[kRubyPool];
+  uint8_t rubyCount_ = 0;
+  uint16_t rubyPoolUsed_ = 0;
+  char rubyText_[64];  // of the open <rt>
+  uint8_t rubyTextLen_ = 0;
+  uint8_t rubyDepth_ = 0;
+  bool rubyOpen_ = false;    // the text goes to rubyText_
+  bool rubyInText_ = false;  // a long reading: the text goes to the paragraph, in brackets
+  uint16_t rubyBase_ = kNoRuby;
+  uint32_t rubyPlace_ = 0;
+  int32_t rubyX16_ = 0;  // where the base of the open one starts on the line
+  uint16_t rubySizePx(uint32_t at) const {
+    const int32_t px = spanSizePx(spanAt(at)) / 2;
+    return static_cast<uint16_t>(px < 8 ? 8 : px);
+  }
+
+  // Returns the bytes that it took. Less than `len`: the reading is too long
+  // for a place above the base, and the rest goes into the text.
+  int rubyTextAdd(const char* text, int len, uint32_t place) {
+    for (int i = 0; i < len; ++i) {
+      const auto c = static_cast<uint8_t>(text[i]);
+      const bool lead = (c & 0xC0) != 0x80;
+      const bool space = c == ' ' || c == '\n' || c == '\t' || c == '\r';
+      if (space && rubyTextLen_ == 0) {
+        ++place;
+        continue;
+      }
+      if (rubyTextLen_ == 0) rubyPlace_ = place;
+      if (lead && rubyTextLen_ + 4u > sizeof(rubyText_)) {
+        rubyOpen_ = false;
+        rubyInText_ = true;
+        rubyBase_ = kNoRuby;
+        rubyBracket('(');
+        rubyIntoText(rubyTextLen_);
+        return i;
+      }
+      rubyText_[rubyTextLen_++] = space ? ' ' : text[i];
+      if (lead) ++place;
+    }
+    return len;
+  }
+  void rubyBracket(char c) {  // it has no place in the source
+    if (genCount_ >= kMaxGen) flushAndContinue();
+    keepPlaces_ = true;
+    appendRaw(c);
+    keepPlaces_ = false;
+    const auto end = static_cast<uint16_t>(parLen_);
+    if (genCount_ < kMaxGen) gen_[genCount_++] = {static_cast<uint16_t>(end - 1), end};
+  }
+  void rubyIntoText(uint8_t len) {
+    for (uint8_t i = 0; i < len; ++i) {
+      if ((static_cast<uint8_t>(rubyText_[i]) & 0xC0) != 0x80) place_ = rubyPlace_++;
+      appendRaw(rubyText_[i]);
+    }
+  }
+  // The reading is complete: `</rt>`, or what ends it without one.
+  void rubyEnd() {
+    if (rubyInText_) {
+      rubyInText_ = false;
+      pendingSpace_ = false;
+      rubyBracket(')');
+      rubyBase_ = kNoRuby;
+    }
+    if (!rubyOpen_) return;
+    rubyOpen_ = false;
+    uint8_t n = rubyTextLen_;
+    while (n > 0 && rubyText_[n - 1] == ' ') --n;
+    const uint16_t base = rubyBase_;
+    rubyBase_ = kNoRuby;
+    if (n == 0) return;
+    if (base != kNoRuby && base < parLen_ && rubyCount_ < kMaxRuby && rubyPoolUsed_ + n <= kRubyPool && inlineCount_ < kMaxInline &&
+        genCount_ < kMaxGen && !para_.preserved && parLen_ + 8 < kParTextCap && placeStepCount_ < kMaxPlaceSteps) {
+      Ruby r{base, static_cast<uint16_t>(parLen_), rubyPoolUsed_, n, 0, 0, rubyPlace_, false};
+      const PageTextRun run{rubyText_, n, 0, 0, rubySizePx(base), spanAt(base).flags};
+      r.w = static_cast<int16_t>(runWidth(run));
+      const int32_t lack = r.w - measureRange(base, parLen_);
+      if (r.w <= params_.baseSizePx * 6) {
+        if (lack > 0) {
+          r.pad = static_cast<int16_t>(lack + 2);
+          inline_[inlineCount_] = {0, r.pad, 0, 0, 0};
+          keepPlaces_ = true;
+          const uint32_t from = parLen_;
+          appendCodepoint(kInlineBase + inlineCount_);
+          keepPlaces_ = false;
+          ++inlineCount_;
+          gen_[genCount_++] = {static_cast<uint16_t>(from), static_cast<uint16_t>(parLen_)};
+        }
+        memcpy(rubyPool_ + rubyPoolUsed_, rubyText_, n);
+        rubyPoolUsed_ = static_cast<uint16_t>(rubyPoolUsed_ + n);
+        ruby_[rubyCount_++] = r;
+        return;
+      }
+    }
+    rubyBracket('(');
+    rubyIntoText(n);
+    rubyBracket(')');
+    rubyBase_ = kNoRuby;
+  }
+  void shiftRuby(uint32_t by) {  // the first bytes of the paragraph's text are gone
+    uint8_t n = 0;
+    for (uint8_t k = 0; k < rubyCount_; ++k) {
+      if (ruby_[k].to <= by) continue;
+      Ruby r = ruby_[k];
+      r.from = static_cast<uint16_t>(r.from > by ? r.from - by : 0);
+      r.to = static_cast<uint16_t>(r.to - by);
+      ruby_[n++] = r;
+    }
+    rubyCount_ = n;
+    if (n == 0) rubyPoolUsed_ = 0;
+    if (rubyBase_ != kNoRuby) rubyBase_ = static_cast<uint16_t>(rubyBase_ > by ? rubyBase_ - by : 0);
+  }
+  bool rubyEdge(uint32_t byte) const {
+    for (uint8_t k = 0; k < rubyCount_; ++k) {
+      if (byte == ruby_[k].from || byte == ruby_[k].to) return true;
+    }
+    return false;
+  }
+  // The space above the line that the reading of `r` needs.
+  int32_t rubyAbove(const Ruby& r) const {
+    const uint16_t small = rubySizePx(r.from), size = spanSizePx(spanAt(r.from));
+    return params_.font->ascent(size) * 9 / 10 + params_.font->ascent(small) + 1 - baselineOffset(gridPx_);
+  }
+  bool placeRuby(Ruby& r, int32_t from16, int32_t to16, int16_t& baselineY) {
+    r.placed = true;
+    char* text = runCount_ < kMaxRunsPerPage ? static_cast<char*>(pageArena_.alloc(r.len + 1u, 1)) : nullptr;
+    if (text == nullptr) {  // the page's memory is full
+      emitPage(false);
+      if (stopParse) return false;
+      startPage(r.place);
+      baselineY = static_cast<int16_t>(pageY_ + baselineOffset(gridPx_) + rubyAbove(r));
+      text = static_cast<char*>(pageArena_.alloc(r.len + 1u, 1));
+      if (text == nullptr) {
+        failed_ = true;
+        return false;
+      }
+    }
+    memcpy(text, rubyPool_ + r.text, r.len);
+    text[r.len] = 0;  // no place steps
+    const uint16_t size = spanSizePx(spanAt(r.from));
+    const uint32_t delta = r.place >= pageFirstChar_ ? r.place - pageFirstChar_ : PageTextRun::kNoPlace;
+    runs_[runCount_++] = {text,
+                          r.len,
+                          static_cast<int16_t>(round16((from16 + to16) / 2) - r.w / 2),
+                          static_cast<int16_t>(baselineY - params_.font->ascent(size) * 9 / 10 - 1),
+                          rubySizePx(r.from),
+                          static_cast<uint8_t>((spanAt(r.from).flags & (StyleBold | StyleItalic)) | StyleSuperscript),
+                          0,
+                          static_cast<uint16_t>(delta < PageTextRun::kNoPlace ? delta : PageTextRun::kNoPlace)};
+    return true;
   }
 
   // XOReader: the text of ::before and ::after. It is not in the source.
@@ -1226,6 +1411,8 @@ class LayoutEngine : public XmlHandler {
     if (depth_ > 0) --depth_;
     if (!inBody_ || suppress_ > 0) return;
     if (rubyParens_ > 0 && strcmp(local, "rp") == 0) --rubyParens_;
+    if (strcmp(local, "rt") == 0 || strcmp(local, "ruby") == 0) rubyEnd();
+    if (rubyDepth_ > 0 && strcmp(local, "ruby") == 0) --rubyDepth_;
     const bool block = cssOverflow_ == 0 && cssDepth_ > 0 ? cssBlock_[cssDepth_ - 1] : isBlockElement(local);
     if ((generated_ & kPseudoAfter) != 0 && cssOverflow_ == 0) placeGenerated(kPseudoAfter);
     if (!block && pendingSpace_) appendPendingSpace();
@@ -1275,6 +1462,14 @@ class LayoutEngine : public XmlHandler {
     uint32_t place = sourceChars_;
     if (rubyParens_ == 0) sourceChars_ += countChars(text, static_cast<uint32_t>(len));
     if (stack_[stackTop_].displayNone) return;
+    if (rubyDepth_ > 0 && rubyParens_ > 0) return;
+    if (rubyOpen_) {
+      const int used = rubyTextAdd(text, len, place);
+      if (used == len) return;
+      place += countChars(text, static_cast<uint32_t>(used));
+      text += used;
+      len -= used;
+    }
     int counted = 0;
     for (int i = 0; i < len; ++i) {
       const char c = text[i];
@@ -1752,6 +1947,7 @@ class LayoutEngine : public XmlHandler {
     if (parLen_ + 1 >= kParTextCap || (lead && (parLen_ + 4 >= kParTextCap || placeStepCount_ == kMaxPlaceSteps))) {
       flushAndContinue();  // a very long paragraph
     }
+    if (rubyDepth_ > 0 && rubyBase_ == kNoRuby && c != ' ' && !keepPlaces_) rubyBase_ = static_cast<uint16_t>(parLen_);
     if (spanCount_ == 0) {
       spans_[spanCount_++] = {0, currentFlags(), currentSizePct(),
                               currentPendingMarginRootPct(), currentLink_, stack_[stackTop_].letterSpacingPct,
@@ -1814,6 +2010,7 @@ class LayoutEngine : public XmlHandler {
       gen_[gens++] = {static_cast<uint16_t>(gen_[k].from > from ? gen_[k].from - from : 0), static_cast<uint16_t>(gen_[k].to - from)};
     }
     genCount_ = gens;
+    shiftRuby(from);
 
     parLen_ -= from;
     memmove(parText_, parText_ + from, parLen_);
@@ -2536,6 +2733,12 @@ class LayoutEngine : public XmlHandler {
         if (breaks_[k] == LINEBREAK_ALLOWBREAK && !(parText_[k] == ' ' && k == from)) breaks_[k] = LINEBREAK_NOBREAK;
       }
     }
+    for (uint8_t k = 0; k < rubyCount_; ++k) {
+      const uint32_t to = ruby_[k].to + (ruby_[k].pad > 0 ? 4u : 0u);
+      for (uint32_t b = ruby_[k].from; b + 1 < to && b < parLen_; ++b) {
+        if (breaks_[b] == LINEBREAK_ALLOWBREAK) breaks_[b] = LINEBREAK_NOBREAK;
+      }
+    }
     const uint16_t sizePx = paragraphSizePx();
     const int32_t textIndentPx = firstLineIndent(sizePx);
 
@@ -2864,6 +3067,11 @@ class LayoutEngine : public XmlHandler {
       }
       prev = cp;
     }
+    for (uint8_t k = 0; k < rubyCount_; ++k) {
+      if (ruby_[k].from < start || ruby_[k].from >= end) continue;
+      const int32_t above = rubyAbove(ruby_[k]);
+      if (above > rec.above) rec.above = static_cast<int16_t>(above);
+    }
     const int32_t width = width16 != kMeasure ? round16(width16) : measureRange(start, end);
     rec.naturalWidth = static_cast<int16_t>(width < INT16_MAX ? width : INT16_MAX);
 #if defined(XO_CHECK_WIDTHS)
@@ -2915,7 +3123,8 @@ class LayoutEngine : public XmlHandler {
         if (at == parLen_ || parText_[at] == ' ') {
           const Inline only = *image;
           parLen_ = 0;
-          spanCount_ = inlineCount_ = genCount_ = 0;
+          spanCount_ = inlineCount_ = genCount_ = rubyCount_ = 0;
+          rubyPoolUsed_ = 0;
           pendingSpace_ = false;
           placeImage(only.hash, only.w, only.h, only.ownTop);
           continued_ = false;
@@ -2982,6 +3191,7 @@ class LayoutEngine : public XmlHandler {
           gen_[gens++] = {static_cast<uint16_t>(gen_[k].from > at ? gen_[k].from - at : 0), static_cast<uint16_t>(gen_[k].to - at)};
         }
         genCount_ = gens;
+        shiftRuby(at);
         uint16_t steps = 1;
         for (uint16_t k = 1; k < placeStepCount_; ++k) {
           if (placeSteps_[k].at > at) placeSteps_[steps++] = {static_cast<uint16_t>(placeSteps_[k].at - at), placeSteps_[k].add};
@@ -3119,6 +3329,9 @@ class LayoutEngine : public XmlHandler {
     parLen_ = 0;
     genCount_ = 0;
     inlineCount_ = 0;
+    rubyCount_ = 0;
+    rubyPoolUsed_ = 0;
+    rubyBase_ = kNoRuby;
     spanCount_ = 0;
     pendingMarginRootPct_ = 0;
     pendingSpace_ = false;
@@ -3129,6 +3342,7 @@ class LayoutEngine : public XmlHandler {
   uint32_t wordsOf(const LineRec& rec) const {
     uint32_t count = 2u + rec.spaceCount + rec.cjkGaps + rec.hangulGaps;
     for (uint16_t k = 0; k < spanCount_; ++k) count += spans_[k].start > rec.start && spans_[k].start < rec.end;
+    for (uint8_t k = 0; k < rubyCount_; ++k) count += ruby_[k].from >= rec.start && ruby_[k].from < rec.end ? 3 : 0;
     return count < 64 ? count : 64;
   }
 
@@ -3250,7 +3464,7 @@ class LayoutEngine : public XmlHandler {
         // places again.
         const bool afterTab = para_.preserved && linePrev == ' ' && placeStepAt(charStart);
         if (span != segSpan || level != segLevel || extra != segExtra || cjkGap || mixGap ||
-            compGap || (charStart > segStart && (afterTab || (genCount_ > 0 && genEdge(charStart))))) {
+            compGap || (charStart > segStart && (afterTab || (genCount_ > 0 && genEdge(charStart)) || (rubyCount_ > 0 && rubyEdge(charStart))))) {
           close(charStart, cjkGap, false, mixGap, compGap);
           segStart = charStart;
           segSpan = span;
@@ -3339,7 +3553,18 @@ class LayoutEngine : public XmlHandler {
       }
       const bool lastLogical = sg.end == rec.end;
       const bool addHyphen = lastLogical && (rec.flags & kLineHyphen) != 0 && !paraRtl_;
+      for (uint8_t k = 0; k < rubyCount_; ++k) {
+        if (ruby_[k].from != sg.start) continue;
+        x16 += ruby_[k].pad * 8;
+        rubyX16_ = x16;
+      }
       if (!emitSeg(sg, addHyphen, baselineY, x16)) return;
+      for (uint8_t k = 0; k < rubyCount_; ++k) {
+        if (ruby_[k].to == sg.end && ruby_[k].from >= rec.start && !placeRuby(ruby_[k], rubyX16_, x16, baselineY)) return;
+      }
+    }
+    for (uint8_t k = 0; k < rubyCount_; ++k) {  // the base goes on in the next line
+      if (!ruby_[k].placed && ruby_[k].from >= rec.start && ruby_[k].from < rec.end && !placeRuby(ruby_[k], rubyX16_, x16, baselineY)) return;
     }
     placedEnd_ = placeOf(rec.end > 0 ? rec.end - 1 : 0) + 1;
     pageY_ = static_cast<int16_t>(pageY_ + lineHeight + rec.below);
@@ -3365,6 +3590,13 @@ class LayoutEngine : public XmlHandler {
           baselineY = static_cast<int16_t>(pageY_ + baselineOffset(gridPx_));
         }
         const char* name = imageName(image->hash);
+        if (image->hash == 0) {  // the filler of a ruby: the base has moved by half of it
+          x16 += image->w * 8;
+          if (at >= sg.end) return true;
+          Seg rest = sg;
+          rest.start = at;
+          return emitSeg(rest, addHyphen, baselineY, x16);
+        }
         if (name == nullptr && runCount_ > 0) {  // the page's memory is full
           emitPage(false);
           if (stopParse) return false;

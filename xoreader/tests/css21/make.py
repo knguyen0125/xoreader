@@ -318,6 +318,17 @@ CHAPTERS["epigraph"] = (CENTER, "<section><blockquote><p>Expected: three lines<b
                         "<cite>And the source below them</cite></blockquote></section>")
 
 
+RUBY = ("<ruby>吾輩<rp>(</rp><rt>わがはい</rt><rp>)</rp></ruby>は<ruby>猫<rt>ねこ</rt></ruby>である。<ruby>名前<rt>なまえ</rt></ruby>はまだ<ruby>無<rt>な</rt></ruby>い。"
+        "どこで<ruby>生<rt>うま</rt></ruby>れたかとんと<ruby>見当<rt>けんとう</rt></ruby>がつかぬ。")
+CHAPTERS["ruby"] = ("", """
+<p class="x">Expected: small readings above the words, no brackets. (The letters need a font with Japanese.)</p>
+<h2>""" + RUBY[:RUBY.index("である")] + """</h2>
+<p>""" + RUBY * 2 + """</p>
+<p>Two readings in one word: <ruby>漢<rt>かん</rt>字<rt>じ</rt></ruby>. A wide one has space: <ruby>承<rt>うけたまわ</rt></ruby>る.</p>
+<p>Latin letters: <ruby>Tokyo<rt>capital</rt></ruby>. In brackets: <ruby>a<rt>a very long note, much wider than its base</rt></ruby>, and <ruby><rt>one without a base</rt></ruby>.</p>
+""")
+
+
 def main():
     entries = [("META-INF/container.xml",
                 '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>'

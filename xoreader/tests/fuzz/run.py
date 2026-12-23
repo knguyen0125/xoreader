@@ -81,6 +81,11 @@ def one(seed):
             source = re.sub(r"(?s)<style>.*?</style>", " ", source)
             shown = shown_text(places)
             pages = "".join(re.findall(r"^W \d+ \d+ \d (.*)$", places, re.M)).lower()  # as they are on the pages
+            # The reading of a ruby can stand between two parts of its base.
+            readings = set(re.findall(r"q[a-z]{4}", re.sub(r"<[^>]*>", " ", " ".join(re.findall(r"(?s)<rt>(.*?)</rt>", source)))))
+            alone = lambda text: re.sub("|".join(readings), "", text) if readings else text
+            shown += " " + alone(shown)
+            pages += " " + alone(pages)
             words = [w for w in re.findall(r"q[a-z]{4}", re.sub(r"<[^>]*>", " ", source)) if w not in shown]
             # Without the text that is not from the book there: a repeated table header can stand between two parts of a word.
             own = "".join(w for a, b, w in re.findall(r"^W (\d+) (\d+) \d (.*)$", places, re.M) if a != b).lower()

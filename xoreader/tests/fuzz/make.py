@@ -80,6 +80,8 @@ def inline(depth=0):
         return R.choice(["<br/>", "<br/><br/>", "<br/>" * 40])
     if k < 0.75:
         return '<img src="%s"%s%s alt="%s"/>' % (R.choice(["i0.png", "i1.png", "i2.png", "i3.gif", "gone.png", "", "../x.jpg", "c0.xhtml"]), cls(), style(), "A picture")
+    if k < 0.76:
+        return "<ruby>%s<rt>%s</rt>%s</ruby>" % (word(), " ".join(word() for _ in range(R.choice([0, 1, 1, 3, 20]))), R.choice(["", word(), "%s<rt>%s</rt>" % (word(), word())]))
     if k < 0.77:
         return '<a href="%s">%s</a>' % (R.choice(["c0.xhtml", "#n1", "c0.xhtml#n2", "http://example.com", "", "%zz", "c9.xhtml#x"]), inline(depth + 1))
     if k < 0.78:

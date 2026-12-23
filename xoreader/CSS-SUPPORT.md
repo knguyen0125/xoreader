@@ -31,7 +31,7 @@ This table shows what XOReader does with the CSS of a book. It supports goal 1 i
 | `text-decoration` | 🟡 | 255 | `underline`, `line-through`. Not: `overline`, line styles. |
 | `vertical-align` | 🟡 | 453 | Text: `super`, `sub`. Both also take a length or %, up to 1 em. Images in a line: also `middle`, `top`, `bottom`. |
 | `white-space` | ✅ | 272 | `pre`, `nowrap`, `pre-wrap`, `pre-line`. A long line of `pre` wraps, because a page cannot scroll. |
-| `hyphens` | 🟡 | 287 | `none` and `manual` forbid hyphens. `auto` does not turn them on: that is a setting of the reader, off by default. |
+| `hyphens` | 🟡 | 287 | `none` and `manual` forbid hyphens. `auto` does not turn them on: that is a setting of the reader, off by default. 14 languages have patterns, English in two kinds. Other languages, and words with another `lang` than the book, get no hyphens. |
 | `word-break`, `overflow-wrap` | ❌ | 26 | A word that is too long is always cut |
 | `text-wrap`, `hanging-punctuation` | ❌ | 224 | |
 | `visibility` | ✅ | 28 | `hidden` keeps its space |
@@ -122,7 +122,7 @@ A rule with a selector that is not supported is ignored completely, as CSS deman
 |---|---|---|
 | `<img>`, `<image>` in SVG | ✅ | JPEG, PNG, GIF (not interlaced) |
 | Other SVG drawings | ❌ | Text in a drawing shows as ordinary text |
-| `<ruby>` | 🟡 | The reading stands after the word, not above it |
+| `<ruby>` | ✅ | The reading stands above the word, in half the size. A reading wider than 6 letters of the text goes into the text, in brackets. |
 | `<math>` | ❌ | 8 books. The letters show in one line. |
 | `<audio>`, `<video>`, scripts | – | |
 

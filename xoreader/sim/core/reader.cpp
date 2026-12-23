@@ -4,7 +4,6 @@
 
 #include <render/ImageRenderer.h>
 #include <render/PageRenderer.h>
-#include <text/hyph_en_us.h>
 
 #include <algorithm>
 #include <chrono>
@@ -368,7 +367,6 @@ bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& op
   initRenderArena(false);
 
   if (!loadFonts(error)) return false;
-  if (options_.hyphenate) loadHyphenation();
 
   params_.pageWidth = options_.pageWidth;
   params_.pageHeight = options_.pageHeight;
@@ -387,7 +385,8 @@ bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& op
   params_.fine = family_->fine();
   language_ = book_.language()[0] != '\0' ? book_.language() : "en";
   params_.language = language_.c_str();
-  if (hyphenator_.ready()) params_.hyphenator = &hyphenator_;
+  if (options_.hyphenate) loadHyphenation();
+  params_.hyphenator = hyphenator_.ready() ? &hyphenator_ : nullptr;
 
   generation_ = layoutGenerationHash(params_, fontPrint_);
 
@@ -718,7 +717,9 @@ const ChapterInfo& Reader::buildToAnchor(size_t index, const char* id, uint32_t 
 }
 
 void Reader::loadHyphenation() {
-  if (!hyphenator_.ready()) hyphenator_.init(k_hyph_en_us, k_hyph_en_us_size);
+  uint32_t len = 0;
+  const uint8_t* data = freeink::book::hyphenationFor(language_.c_str(), &len);
+  hyphenator_.init(data, len);
 }
 
 const ChapterInfo& Reader::buildToChar(size_t index, uint32_t at, uint32_t morePages) {

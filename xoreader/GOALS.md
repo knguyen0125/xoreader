@@ -35,7 +35,7 @@ Each goal below has its meaning, the work that makes it possible (the enablers),
 - Fonts inside the book are not used. Code has no monospace font.
 - Narrow table columns cut words. In novels, this concerns plays that are set as a table.
 - An underline has gaps between the words of justified text.
-- Hyphenation knows English only, and a book cannot turn it on.
+- Hyphenation knows 14 languages. Czech is missing, because its patterns are under the GPL. A book cannot turn it on.
 
 ## 2. Delightful: fast and seamless
 
