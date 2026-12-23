@@ -54,3 +54,4 @@ Chosen option: **2, one TypeScript program, and the format stays `.cpfont` versi
 
 * Changes [ADR 0001](0001-render-text-with-a-hybrid-glyph-path.md): no new format and no shaper on the X4
 * FreeType part and lists of characters from [crosspoint-tools](https://github.com/crosspoint-reader/crosspoint-tools) (MIT)
+* Changed by [ADR 0006](0006-shape-indic-scripts-on-the-device.md): a shaper on the X4 for Indic scripts only

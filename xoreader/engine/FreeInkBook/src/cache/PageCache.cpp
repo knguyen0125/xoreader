@@ -67,7 +67,7 @@ static BookStatus decodePageBlob(const uint8_t* blob, uint32_t blobLen, uint32_t
 // breaking rules, spacing math) — stale caches would otherwise render with
 // mismatched widths after a firmware update.
 // XOReader: 1000+ marks the XOReader engine; bump on every layout behavior change.
-constexpr uint32_t kLayoutRevision = 1053;  // 1001: XOReader CSS cascade, insets, rules, margin carry; 1002: 1/16 px advances; 1003: text-transform, superscript raise; 1004: sup and sub at .75em; 1005: old-style and fraction figures; 1006: right insets, centered blocks, chapter-start top margin; 1007: % top margins; 1008: list markers, table columns; 1009: automatic column widths; 1010: measured column widths; 1011: small-cap widths; 1012: list indent on ol and ul; 1013: table borders; 1014: whole tables, repeated headers; 1015: whole rows; 1016: important declarations stored apart; 1017: built-in sheet from tables; 1018, 1019: none (rebuild caches for cold-layout tests); 1020: visibility, zero-width characters; 1021: missing-glyph boxes; 1022: table and image margins; 1023: image width, max-width, top margin; 1024: collapsed bottom margins; 1025: row fit from the last row; 1026: built-in sheet field order fixed; 1027: letter-spacing, % text-indent, negative margin-left; 1028: line-height, :not(), ^= $= *=; 1029: :has(); 1030: drop caps; 1031: source positions; 1032: pen in 1/16 px on a line; 1033: font file at most 10 % too large, drop caps of two lines; 1034: white-space, pre; 1035: page breaks; 1036: generated text, @media, line-through, borders, padding; 1037: images in lines, floats; 1038: even lines; 1039: all links of a paragraph; 1040: wide words in headings; 1041: smaller parts of long paragraphs; 1042: keys of CSS rules; 1043: headings, side margins; 1044: invisible signs; 1045: drop cap with its quote, equal compounds once; 1046: column widths; 1047: marks and tails of drop caps; 1048: paragraphs of more than 111 lines, spaces at line ends; 1049: wide list numbers; 1050: a heading at the end of a chapter, no empty pages, extreme CSS; 1051: vertical-align lengths, hyphens: none, quotes: none, blocks in the middle of a page, widths of blocks, negative margins and letter-spacing, border styles; 1052: hyphens by language, ruby; 1053: letters with separate marks
+constexpr uint32_t kLayoutRevision = 1054;  // 1001: XOReader CSS cascade, insets, rules, margin carry; 1002: 1/16 px advances; 1003: text-transform, superscript raise; 1004: sup and sub at .75em; 1005: old-style and fraction figures; 1006: right insets, centered blocks, chapter-start top margin; 1007: % top margins; 1008: list markers, table columns; 1009: automatic column widths; 1010: measured column widths; 1011: small-cap widths; 1012: list indent on ol and ul; 1013: table borders; 1014: whole tables, repeated headers; 1015: whole rows; 1016: important declarations stored apart; 1017: built-in sheet from tables; 1018, 1019: none (rebuild caches for cold-layout tests); 1020: visibility, zero-width characters; 1021: missing-glyph boxes; 1022: table and image margins; 1023: image width, max-width, top margin; 1024: collapsed bottom margins; 1025: row fit from the last row; 1026: built-in sheet field order fixed; 1027: letter-spacing, % text-indent, negative margin-left; 1028: line-height, :not(), ^= $= *=; 1029: :has(); 1030: drop caps; 1031: source positions; 1032: pen in 1/16 px on a line; 1033: font file at most 10 % too large, drop caps of two lines; 1034: white-space, pre; 1035: page breaks; 1036: generated text, @media, line-through, borders, padding; 1037: images in lines, floats; 1038: even lines; 1039: all links of a paragraph; 1040: wide words in headings; 1041: smaller parts of long paragraphs; 1042: keys of CSS rules; 1043: headings, side margins; 1044: invisible signs; 1045: drop cap with its quote, equal compounds once; 1046: column widths; 1047: marks and tails of drop caps; 1048: paragraphs of more than 111 lines, spaces at line ends; 1049: wide list numbers; 1050: a heading at the end of a chapter, no empty pages, extreme CSS; 1051: vertical-align lengths, hyphens: none, quotes: none, blocks in the middle of a page, widths of blocks, negative margins and letter-spacing, border styles; 1052: hyphens by language, ruby; 1053: letters with separate marks; 1054: shaped Indic words
 constexpr uint16_t kSameTarget = 0xFFFF;  // a link to the file of the link before it
                                           // (previously always 0, unlike TtfFont's own check)
                                           // (9: uniform per-paragraph line grid (CrossPoint parity),
@@ -213,7 +213,7 @@ bool PageCacheWriter::writeKerns(const PageTextRun& run) {
       ++count;
     };
     uint32_t prev = 0, skip = 0;
-    for (uint32_t i = 0; store && i < run.len;) {
+    for (uint32_t i = run.letterSpacingQ == kShapedRun ? run.len : 0; store && i < run.len;) {
       const uint32_t cp = nextCodepoint(run.text, run.len, i);
       const int32_t k = prev != 0 ? fine_->kerning16(prev, cp, run.sizePx, run.styleFlags) : 0;
       prev = cp;
@@ -310,6 +310,10 @@ bool PageCacheWriter::onPage(const Page& page) {
     if (!writeRaw(run.text, run.len)) return false;
     const auto* steps = reinterpret_cast<const uint8_t*>(run.text + run.len);
     const uint8_t none = 0;
+    if (run.letterSpacingQ == kShapedRun) {
+      if (!writeRaw(steps, 2u + steps[1]) || !writeKerns(run)) return false;
+      continue;
+    }
     if (run.place == PageTextRun::kNoPlace) steps = &none;
     if (!writeRaw(steps, 1u + steps[0] * 2u)) return false;
     if (!writeKerns(run)) return false;
@@ -800,8 +804,13 @@ static BookStatus decodePageBlob(const uint8_t* blob, uint32_t blobLen, uint32_t
     if (pos + run.len > blobLen) return BookStatus::Stale;
     run.text = reinterpret_cast<const char*>(blob + pos);  // in-place, no copy
     pos += run.len;
-    if (pos + 1 > blobLen || pos + 1 + blob[pos] * 2u > blobLen) return BookStatus::Stale;
-    pos += 1 + blob[pos] * 2u;
+    if (run.letterSpacingQ == kShapedRun) {
+      if (pos + 2 > blobLen || pos + 2 + blob[pos + 1] > blobLen) return BookStatus::Stale;
+      pos += 2 + blob[pos + 1];
+    } else {
+      if (pos + 1 > blobLen || pos + 1 + blob[pos] * 2u > blobLen) return BookStatus::Stale;
+      pos += 1 + blob[pos] * 2u;
+    }
     if (pos + 2 > blobLen) return BookStatus::Stale;
     const uint16_t kernCount = getU16(blob + pos);
     pos += 2;

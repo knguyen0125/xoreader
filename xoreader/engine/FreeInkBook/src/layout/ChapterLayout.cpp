@@ -29,6 +29,7 @@
 #include "text/FigureBlock.h"
 #include "text/SmallCapsBlock.h"
 #include "text/Compose.h"
+#include "text/Indic.h"
 #include "text/arab_shaping.h"
 
 namespace freeink {
@@ -276,6 +277,7 @@ uint8_t bidiClass(uint32_t cp) {
     return kBidiR;  // Arabic block (reorder-only; no shaping)
   }
   if (cp >= '0' && cp <= '9') return kBidiEN;
+  if (cp >= 0x0900 && cp <= 0x1FFF) return kBidiL;  // Indic, Thai, Georgian, Ethiopic, Khmer and others
   if ((cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') || (cp >= 0x00C0 && cp <= 0x024F) ||
       (cp >= 0x0370 && cp <= 0x058F) || cp >= 0x2E80) {
     return kBidiL;  // Latin/Greek/Cyrillic/CJK — strong L for our purposes
@@ -394,6 +396,7 @@ void reverseUtf8(char* s, uint32_t len) {
 // bits 0-2 bidi level, bits 3-5 form.
 enum : uint8_t {
   kBidiLevelMask = 0x07,
+  kShapedWord = 0x80,  // XOReader: an entry of Indic::words starts at this byte
   kFocusBold = 0x40,  // focus reading: byte belongs to a word's bold prefix
   kFormShift = 3,
   kFormNone = 0,
@@ -871,6 +874,7 @@ class LayoutEngine : public XmlHandler {
     free(styleHeap_);
     free(styleSheetHeap_);
     free(words_);
+    free(indic_);
   }
 
   // What init() takes from the buffer arena.
@@ -1559,9 +1563,13 @@ class LayoutEngine : public XmlHandler {
       if (i + 2 < len && ((u[0] == 0xEF && u[1] == 0xBB && u[2] == 0xBF) || (u[0] == 0xEF && u[1] == 0xB8 && u[2] <= 0x8F) ||
                           (u[0] == 0xE2 && u[1] == 0x81 && u[2] >= 0xA0 && u[2] <= 0xAF) ||
                           (u[0] == 0xE2 && u[1] == 0x80 && ((u[2] >= 0x8C && u[2] <= 0x8F) || (u[2] >= 0xAA && u[2] <= 0xAE))))) {
-        i += 2;
-        continue;
+        const bool joiner = u[0] == 0xE2 && u[1] == 0x80 && (u[2] == 0x8C || u[2] == 0x8D);
+        if (!joiner || pendingSpace_ || !endsIndic()) {
+          i += 2;
+          continue;
+        }
       }
+      if (indicText::isLead(u[0], i + 1 < len ? u[1] : 0)) hasIndic_ = true;
       // XOReader: a mark (or a Korean part) that joins the character before it.
       if ((u[0] == 0xCC || u[0] == 0xCD || u[0] == 0xD9 || (u[0] == 0xE1 && i + 2 < len && u[1] >= 0x85 && u[1] <= 0x87) ||
            (u[0] == 0xE3 && i + 2 < len && u[1] == 0x82)) && i + 1 < len) {
@@ -1987,6 +1995,12 @@ class LayoutEngine : public XmlHandler {
   uint8_t rubyParens_ = 0;    // in <rp>: shown, but no source position
 
   // XOReader: text-transform: capitalize: the next letter starts a word.
+  bool endsIndic() const {
+    if (!hasIndic_ || parLen_ < 3) return false;
+    uint32_t at = lastLetter(parLen_);
+    const uint32_t cp = decodeUtf8(parText_, parLen_, at);
+    return indicText::scriptOf(cp) >= 0 || indicText::isShared(cp);
+  }
   // The letter after text-transform and small caps; `end`: of the text before it.
   uint32_t casedLetter(uint32_t cp, uint32_t end) const {
     const uint8_t transform = stack_[stackTop_].transform;
@@ -2016,6 +2030,8 @@ class LayoutEngine : public XmlHandler {
   void notePlace() {  // before a character goes to parText_[parLen_]
     if (parLen_ == 0) {
       placeStepCount_ = 0;
+      hasIndic_ = false;
+      if (indic_ != nullptr) indic_->count = 0;
       clearJoined(0);
       paraPlace_ = nextPlace_ = place_;
       placeSteps_[placeStepCount_++] = {0, 0};
@@ -2709,8 +2725,14 @@ class LayoutEngine : public XmlHandler {
   // and baked run text always agree.
   uint32_t decodeShaped(uint32_t end, uint32_t& i, const Span& span) const {
     const uint32_t pos = i;
+    if ((levels_[pos] & kShapedWord) != 0) {
+      if (const int k = shapedAt(pos); k >= 0 && indic_->words[k].to <= end) {
+        i = indic_->words[k].to;
+        return kShapedBase + static_cast<uint32_t>(k);
+      }
+    }
     uint32_t cp = decodeUtf8(parText_, end, i);
-    uint8_t form = static_cast<uint8_t>(levels_[pos] >> kFormShift);
+    uint8_t form = static_cast<uint8_t>((levels_[pos] >> kFormShift) & 7);
     if (form == kFormSkip) {
       // An alef whose lam sits outside this walk's bounds (pathological
       // split): render it joined to that lam.
@@ -2754,6 +2776,122 @@ class LayoutEngine : public XmlHandler {
     return cp;
   }
 
+  // --- XOReader: Indic scripts --------------------------------------------------
+  // The letters of a word change their shape and their sequence together, so a
+  // word is one unit for measuring and drawing: decodeShaped() gives
+  // kShapedBase + its number. A word that is wider than the line is divided
+  // between its syllables; each part is shaped with its neighbours.
+  static constexpr uint32_t kShapedBase = 0x110000;  // behind the last character of Unicode
+  static constexpr uint32_t kMaxShapedWords = kParTextCap / 4;  // each has at least a letter and a space
+  static constexpr uint32_t kMaxShapedBytes = 180;  // of a word: its glyphs and its text go into one run
+  struct Indic {
+    struct Word {
+      uint16_t from, to;       // in parText_
+      uint16_t width16;        // 1/16 px
+      uint8_t before, after;   // characters at both sides that belong to the word
+    } words[kMaxShapedWords];
+    uint16_t count;
+    ShapedGlyph glyphs[160];
+  };
+  Indic* indic_ = nullptr;  // on the heap, only for text of these scripts
+  bool hasIndic_ = false;
+
+  int shapedAt(uint32_t byte) const {
+    if (indic_ == nullptr) return -1;
+    uint32_t lo = 0, hi = indic_->count;
+    while (lo < hi) {
+      const uint32_t mid = (lo + hi) / 2;
+      if (indic_->words[mid].from < byte) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo < indic_->count && indic_->words[lo].from == byte ? static_cast<int>(lo) : -1;
+  }
+  // The glyphs of a word or a part of it, in indic_->glyphs. -1: not shaped.
+  int shapeWord(const Indic::Word& w, const Span& span) {
+    uint32_t from = w.from, to = w.to;
+    for (uint8_t k = 0; k < w.before; ++k) from = lastLetter(from);
+    for (uint8_t k = 0; k < w.after; ++k) decodeUtf8(parText_, parLen_, to);
+    return params_.fine->shape(parText_ + from, to - from, w.before, w.after, params_.language, spanSizePx(span), span.flags, indic_->glyphs,
+                               sizeof(indic_->glyphs) / sizeof(indic_->glyphs[0]));
+  }
+  bool addShaped(Indic::Word w, const Span& span) {
+    if (indic_->count >= kMaxShapedWords) return false;
+    const int n = shapeWord(w, span);
+    if (n < 0) return false;
+    int32_t width16 = letterSpacing16(span);
+    for (int k = 0; k < n; ++k) width16 += indic_->glyphs[k].advance16;
+    w.width16 = static_cast<uint16_t>(width16 < 0 ? 0 : width16 < 0xFFFF ? width16 : 0xFFFF);
+    indic_->words[indic_->count++] = w;
+    levels_[w.from] |= kShapedWord;
+    return true;
+  }
+  void shapeIndic(int32_t maxWidth) {
+    if (params_.fine == nullptr) return;
+    if (indic_ == nullptr) {
+      indic_ = static_cast<Indic*>(malloc(sizeof(Indic)));
+      if (indic_ == nullptr) return;
+    }
+    indic_->count = 0;
+    for (uint32_t i = 0; i < parLen_;) {
+      // A word: one script and the signs that all scripts share, in one span.
+      const uint32_t from = i;
+      const Span& span = spanAt(from);
+      const int script = indicText::scriptOf(decodeUtf8(parText_, parLen_, i));
+      if (script < 0) continue;
+      uint32_t before = 0, to = i, cut = i;  // cut: the last place between two syllables
+      for (uint32_t at = i, last = decodeAt(from); at < parLen_ && &spanAt(at) == &span;) {
+        uint32_t next = at;
+        const uint32_t cp = decodeUtf8(parText_, parLen_, next);
+        const int s = indicText::scriptOf(cp);
+        if (s != script && !(s < 0 && indicText::isShared(cp))) break;
+        if (indicText::isDanda(last) && !indicText::isDanda(cp) && !indicText::isSign(cp)) break;  // the end of a sentence without a space
+        // The text of a word must be one piece of the book: it ends before an
+        // invisible character that was left out, and at generated text.
+        if ((placeStepCount_ > 1 && placeStepAt(at)) || (genCount_ > 0 && genEdge(at)) || at == markerEnd_ || (rubyCount_ > 0 && rubyEdge(at))) break;
+        if (indicText::syllableEnds(last, cp)) cut = at;
+        if (next - from > kMaxShapedBytes) {
+          to = cut > from + 3 ? cut : at;  // 60 letters without an end: a syllable of nonsense is cut anywhere
+          break;
+        }
+        last = cp;
+        at = to = next;
+      }
+      i = to;
+      Indic::Word word{static_cast<uint16_t>(from), static_cast<uint16_t>(to), 0, 0, 0};
+      const uint16_t was = indic_->count;
+      if (!addShaped(word, span)) continue;  // no such letters in the font: they stay as they are
+      if (round16(indic_->words[was].width16) <= maxWidth) continue;
+      // Too wide for a line: its syllables.
+      indic_->count = was;
+      levels_[from] &= static_cast<uint8_t>(~kShapedWord);
+      uint32_t syllable = from;
+      while (syllable < to) {
+        uint32_t end = nextSyllable(syllable, to), n = 0;
+        const uint32_t next = end < to ? nextSyllable(end, to) : end;
+        for (uint32_t at = end; at < next; ++n) decodeUtf8(parText_, parLen_, at);
+        Indic::Word part{static_cast<uint16_t>(syllable), static_cast<uint16_t>(end), 0, static_cast<uint8_t>(before), static_cast<uint8_t>(n)};
+        if (!addShaped(part, span)) {
+          part.before = part.after = 0;
+          addShaped(part, span);
+        }
+        before = countChars(parText_ + syllable, end - syllable);
+        syllable = end;
+      }
+    }
+  }
+  uint32_t decodeAt(uint32_t at) const { return decodeUtf8(parText_, parLen_, at); }
+  uint32_t nextSyllable(uint32_t at, uint32_t to) const {
+    uint32_t last = decodeUtf8(parText_, parLen_, at);
+    while (at < to) {
+      uint32_t next = at;
+      const uint32_t cp = decodeUtf8(parText_, parLen_, next);
+      if (indicText::syllableEnds(last, cp)) return at;
+      last = cp;
+      at = next;
+    }
+    return to;
+  }
+
   // The focus-reading bold prefix rides in the levels array; every
   // measurement site resolves its char's effective flags through this.
   uint8_t focusExtra(uint32_t pos) const {
@@ -2764,6 +2902,9 @@ class LayoutEngine : public XmlHandler {
   // fractional values; without, whole pixels times 16.
   int32_t advance16For(uint32_t cp, uint32_t prevCp, const Span& span,
                        uint8_t extraFlags = 0) const {
+    if (cp >= kShapedBase) return indic_->words[cp - kShapedBase].width16;
+    if (prevCp >= kShapedBase) prevCp = 0;
+    if (indicText::isJoiner(cp)) return 0;  // only in Indic text: unshaped, it has no width
     // Soft hyphen: invisible until a break uses it. XOReader: zero-width
     // space, word joiner and BOM take no width either.
     if (cp == '\n' || cp == 0xAD || cp == 0x200B || cp == 0x2060 || cp == 0xFEFF) return 0;
@@ -2907,6 +3048,9 @@ class LayoutEngine : public XmlHandler {
     }
     const uint16_t sizePx = paragraphSizePx();
     const int32_t textIndentPx = firstLineIndent(sizePx);
+    if (hasIndic_) {  // the narrowest line
+      shapeIndic(baseMaxWidth - float_[0].w - float_[1].w - (para_.dropCapCp != 0 ? para_.dropCapW : textIndentPx > 0 && !continued_ ? textIndentPx : 0));
+    }
 
     uint32_t lineStart = 0;
     uint32_t i = 0;
@@ -3345,7 +3489,12 @@ class LayoutEngine : public XmlHandler {
       // "A lamp": the space is part of the distance to the letter. In the
       // line it would count for the width, and the line would end too early.
       while (cp != '\n' && at + 1 < parLen_ && parText_[at] == ' ') ++at;
-      if (cp != '\n' && at < parLen_) {
+      // A letter that belongs together with the next ones has no drop cap: a
+      // syllable of an Indic script, a Thai letter, a letter with a separate mark.
+      uint32_t behind = at;
+      const uint32_t next = at < parLen_ ? decodeUtf8(parText_, parLen_, behind) : 0;
+      const bool alone = !(cp >= 0x0900 && cp <= 0x109F) && !indicText::isShared(cp) && !joinsBefore(next) && !indicText::isJoiner(next);
+      if (cp != '\n' && at < parLen_ && alone) {
         para_.dropCapCp = cp;
         // Text from ::before has no place.
         dropCapNoPlace_ = inGenerated(letterAt) ? 2 : letterAt > 0 && inGenerated(0) ? 1 : 0;
@@ -3465,7 +3614,11 @@ class LayoutEngine : public XmlHandler {
       for (uint32_t l = 0; l < take && !failed_ && !stopParse; ++l) {
         placeIdx_ = idx + l;
         // A page has a limit of words. The line that is too much goes whole.
-        if (runCount_ + wordsOf(lines_[idx + l]) > kMaxRunsPerPage) emitPage();
+        const LineRec& line = lines_[idx + l];
+        if (runCount_ + wordsOf(line) > kMaxRunsPerPage ||
+            (hasIndic_ && runCount_ > 0 && pageArena_.mark() + (line.end - line.start) * 3u + 64 > kPageArenaCap)) {  // shaped words: their glyphs and their text
+          emitPage();
+        }
         placeLine(lines_[idx + l], sizePx, lineHeight, idx + l == 0);
       }
       if (keepDepth_ == 0) keep_.on = false;  // the block before has its next lines
@@ -3612,7 +3765,7 @@ class LayoutEngine : public XmlHandler {
         uint32_t next = charStart;
         const uint32_t cp = decodeShaped(rec.end, next, *span);
 
-        if ((justify || params_.wordSpacingPct != 100) && cp == ' ') {
+        if ((justify || params_.wordSpacingPct != 100 || hasIndic_) && cp == ' ') {
           close(charStart, true, true, false, false);
           spaceSpan = span;
           segStart = next;
@@ -3632,6 +3785,7 @@ class LayoutEngine : public XmlHandler {
         // places again.
         const bool afterTab = para_.preserved && linePrev == ' ' && placeStepAt(charStart);
         if (span != segSpan || level != segLevel || extra != segExtra || cjkGap || mixGap ||
+            (charStart > segStart && (cp >= kShapedBase || linePrev >= kShapedBase || charStart - segStart >= 240)) ||  // a step counts to 255
             compGap || (charStart > segStart && (afterTab || (genCount_ > 0 && genEdge(charStart)) || (rubyCount_ > 0 && rubyEdge(charStart))))) {
           close(charStart, cjkGap, false, mixGap, compGap);
           segStart = charStart;
@@ -3789,12 +3943,16 @@ class LayoutEngine : public XmlHandler {
       }
     }
     int32_t segWidth = 0;
+    const int shaped = (levels_[sg.start] & kShapedWord) != 0 ? shapedAt(sg.start) : -1;
     const uint8_t runFlags = static_cast<uint8_t>(((sg.span->flags | sg.extraFlags) & ~kStyleLineThrough) |
                                                   (sg.span->lineThrough ? kStyleLineThrough : 0));
     const uint32_t segLen = sg.end - sg.start;
     // 2x: plain-text input is not validated UTF-8, and a stray continuation
     // byte re-encodes as two bytes.
-    const uint32_t copyLen = segLen * 2 + (addHyphen ? 1u : 0u) + 5 +  // and a byte for the place steps
+    int shapedCount = 0;
+    if (shaped >= 0 && indic_->words[shaped].to == sg.end) shapedCount = shapeWord(indic_->words[shaped], *sg.span);
+    if (shapedCount < 0) shapedCount = 0;  // it was possible for the width, so there is no memory now
+    const uint32_t copyLen = shapedCount > 0 ? static_cast<uint32_t>(shapedCount) * 6 + 2 + segLen : segLen * 2 + (addHyphen ? 1u : 0u) + 5 +  // and a byte for the place steps
                              (sg.start < markerEnd_ ? 2u * kMarkerSteps : 0u);  // one for each character of a list number
     if (runCount_ >= kMaxRunsPerPage) {
       emitPage(false);
@@ -3802,12 +3960,14 @@ class LayoutEngine : public XmlHandler {
       startPage(placeOf(sg.start));
       baselineY = static_cast<int16_t>(pageY_ + baselineOffset(gridPx_));
     }
+    size_t before = pageArena_.mark();
     char* copy = static_cast<char*>(pageArena_.alloc(copyLen, 1));
     if (copy == nullptr) {
       emitPage(false);
       if (stopParse) return false;
       startPage(placeOf(sg.start));
       baselineY = static_cast<int16_t>(pageY_ + baselineOffset(gridPx_));
+      before = pageArena_.mark();
       copy = static_cast<char*>(pageArena_.alloc(copyLen, 1));
       if (copy == nullptr) {
         failed_ = true;
@@ -3820,6 +3980,14 @@ class LayoutEngine : public XmlHandler {
     // start, matching natural width accounting at gap boundaries).
     uint32_t outLen = 0;
     uint32_t ci = sg.start;
+    if (shapedCount > 0) {
+      for (int k = 0; k < shapedCount; ++k) outLen += writeShaped(indic_->glyphs[k], copy + outLen);
+      copy[outLen] = static_cast<char>(sourceCount(sg.start, segLen));
+      copy[outLen + 1] = static_cast<char>(segLen);
+      memcpy(copy + outLen + 2, parText_ + sg.start, segLen);
+      segWidth = indic_->words[shaped].width16;
+      ci = sg.end;
+    }
     uint32_t prevShaped = 0;
     // XOReader: the run's place steps (PageTextRun::place).
     uint8_t steps[2 * kMaxRunSteps];
@@ -3839,6 +4007,10 @@ class LayoutEngine : public XmlHandler {
       }
       const uint32_t at = ci;
       uint32_t cp2 = decodeShaped(sg.end, ci, *sg.span);
+      if (cp2 >= kShapedBase) {  // no memory for the glyphs now: its letters, as they are
+        ci = at;
+        cp2 = decodeUtf8(parText_, sg.end, ci);
+      }
       if (at < markerEnd_) {
         if (stepCount < kMarkerSteps) {
           steps[stepCount * 2] = static_cast<uint8_t>(shown);
@@ -3882,7 +4054,7 @@ class LayoutEngine : public XmlHandler {
       outLen += encodeUtf8(cp2, copy + outLen);
     }
     if ((sg.level & 1) && outLen > 1) reverseUtf8(copy, outLen);  // store visual order (L2)
-    if (addHyphen) {
+    if (addHyphen && shapedCount == 0) {
       copy[outLen++] = '-';
       if (stepCount < kMaxRunSteps && shown < 256) {
         steps[stepCount * 2] = static_cast<uint8_t>(shown);
@@ -3891,10 +4063,15 @@ class LayoutEngine : public XmlHandler {
       }
       segWidth += params_.font->advance('-', spanSizePx(*sg.span), runFlags) * 16;
     }
-    const uint32_t room = (copyLen - outLen - 1) / 2;  // copyLen has space for it: the text is mostly half of it
-    if (stepCount > room) stepCount = static_cast<uint8_t>(room);
-    copy[outLen] = static_cast<char>(stepCount);
-    memcpy(copy + outLen + 1, steps, stepCount * 2u);
+    if (shapedCount == 0) {
+      const uint32_t room = (copyLen - outLen - 1) / 2;  // copyLen has space for it: the text is mostly half of it
+      if (stepCount > room) stepCount = static_cast<uint8_t>(room);
+      copy[outLen] = static_cast<char>(stepCount);
+      memcpy(copy + outLen + 1, steps, stepCount * 2u);
+    }
+    // The text needs about half of the space: a dense page has room for more.
+    const uint32_t behind = shapedCount > 0 ? 2u + segLen : 1u + static_cast<uint8_t>(copy[outLen]) * 2u;
+    pageArena_.release(before + outLen + behind);
     const int32_t x = round16(x16);
     int16_t runBaseline = baselineY;
     if (sg.span->vertShift != 0) {
@@ -3912,7 +4089,7 @@ class LayoutEngine : public XmlHandler {
                           runBaseline,
                           spanSizePx(*sg.span),
                           runFlags,
-                          static_cast<int8_t>(letterSpacingQ(*sg.span)),
+                          shapedCount > 0 ? kShapedRun : static_cast<int8_t>(letterSpacingQ(*sg.span)),
                           placeInPage(sg.start, sg.end)};
     if (sg.span->link != 0) {
       const char* target = linkPool_ + linkPath_[sg.span->link - 1];
@@ -4224,7 +4401,9 @@ class LayoutEngine : public XmlHandler {
   int32_t runWidth(const PageTextRun& run) const {
     int32_t w16 = 0;
     uint32_t prev = 0;
-    for (uint32_t i = 0; i < run.len;) {
+    ShapedGlyph g;
+    for (uint32_t i = 0; run.letterSpacingQ == kShapedRun && readShaped(run.text, run.len, i, &g);) w16 += g.advance16;
+    for (uint32_t i = run.letterSpacingQ == kShapedRun ? run.len : 0; i < run.len;) {
       const uint32_t cp = decodeUtf8(run.text, run.len, i);
       if (params_.fine != nullptr) {
         if (prev != 0) w16 += params_.fine->kerning16(prev, cp, run.sizePx, run.styleFlags);
@@ -4403,7 +4582,8 @@ class LayoutEngine : public XmlHandler {
       const char* link = l < linkCount_ ? links_[l].fragment : nullptr;
       if (run != nullptr && (image == nullptr || run < image) && (link == nullptr || run < link)) {
         PageTextRun& to = runs_[r - tail.run] = runs_[r];
-        to.text = down(run, to.len + 1u + 2u * static_cast<uint8_t>(run[to.len]));
+        to.text = down(run, to.len + (to.letterSpacingQ == kShapedRun ? 2u + shapedSource(run, to.len).bytes
+                                                                      : 1u + 2u * static_cast<uint8_t>(run[to.len])));
         to.baselineY = static_cast<int16_t>(to.baselineY + dy);
         if (to.place != PageTextRun::kNoPlace) {
           const uint32_t place = oldFirstChar + to.place;
@@ -4934,11 +5114,12 @@ class LayoutEngine : public XmlHandler {
     headTextLen_ = 0;
     for (uint16_t k = t->headRunStart; k < runCount_ && headRunCount_ < kHeadRuns; ++k) {
       const PageTextRun& r = runs_[k];
-      if (headTextLen_ + r.len > sizeof(headText_)) break;
-      memcpy(headText_ + headTextLen_, r.text, r.len);
+      const uint32_t bytes = r.len + (r.letterSpacingQ == kShapedRun ? 2u + shapedSource(r.text, r.len).bytes : 0u);
+      if (headTextLen_ + bytes > sizeof(headText_)) break;
+      memcpy(headText_ + headTextLen_, r.text, bytes);
       headRuns_[headRunCount_] = r;
       headRuns_[headRunCount_].text = headText_ + headTextLen_;
-      headTextLen_ += r.len;
+      headTextLen_ = static_cast<uint16_t>(headTextLen_ + bytes);
       ++headRunCount_;
     }
     for (uint16_t k = t->headImageStart; k < imageCount_ && headLineCount_ < kHeadLines; ++k) {

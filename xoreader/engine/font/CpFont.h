@@ -32,6 +32,13 @@ class FontFileSource {
   virtual ~FontFileSource() = default;
   virtual int32_t readAt(uint32_t offset, void* dst, uint32_t len) = 0;
   virtual uint32_t size() const = 0;
+  // Optional: `len` bytes from `offset` as memory that needs no RAM (a copy in
+  // flash). `key` tells the content. nullptr: read them into RAM. unmap() ends it.
+  virtual const uint8_t* map(uint32_t offset, uint32_t len, uint32_t key) {
+    (void)offset, (void)len, (void)key;
+    return nullptr;
+  }
+  virtual void unmap(const uint8_t* data) { (void)data; }
   // Optional: free the open file handle; the next readAt opens it again.
   // The family keeps only the most recently read files open.
   virtual void release() {}
@@ -160,6 +167,8 @@ class CpFamily {
   const uint8_t* pageGlyph(const SizeFile& f, uint8_t style, uint32_t cp);
   uint32_t ligature(const SizeFile& f, uint8_t style, uint32_t left, uint32_t right);
   uint8_t resolveStyle(const SizeFile& f, uint8_t style) const;
+  int shape(const SizeFile& f, uint8_t style, const char* text, uint32_t len, uint8_t before, uint8_t after, const char* language,
+            freeink::book::ShapedGlyph* out, uint32_t cap);
   uint8_t kernClass(const SizeFile& f, const Style& s, bool left, uint32_t cp);
   Style* styleTables(const SizeFile& f, uint8_t style);
   Style* layoutTables(const SizeFile& f, uint8_t style);
@@ -169,6 +178,12 @@ class CpFamily {
  private:
   class Face;
   class Fine;
+  // The shaping tables that a layout uses (Indic scripts), until endLayout().
+  struct Shaping;
+  struct ShapingDeleter {
+    void operator()(Shaping* s) const;
+  };
+  std::unique_ptr<Shaping, ShapingDeleter> shaping_;
   bool read(const SizeFile& f, uint32_t offset, void* dst, uint32_t len, Stats::Kind kind = Stats::kTables);
 
   std::vector<std::unique_ptr<SizeFile>> files_;

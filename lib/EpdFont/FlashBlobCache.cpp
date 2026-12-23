@@ -9,6 +9,7 @@
 
 #if CROSSPOINT_FLASH_BLOBS
 
+#include <mutex>
 #include <Logging.h>
 
 #include <cstring>
@@ -65,6 +66,16 @@ void unmap(const uint32_t handle) { esp_partition_munmap(static_cast<esp_partiti
 #endif
 
 namespace FlashBlobCache {
+
+#if XO_ENGINE
+namespace {
+// XOReader's engine shapes text in the render task while a menu can do the same.
+std::recursive_mutex& storeMutex() {
+  static std::recursive_mutex mutex;
+  return mutex;
+}
+}  // namespace
+#endif
 namespace {
 
 constexpr uint32_t kMagic = 0x32465043;  // "CPF2": 128 KB slots (a "CPFB" directory had 64 KB slots)
@@ -169,6 +180,9 @@ bool copyIn(const uint32_t slot, const uint32_t length, const Reader read, void*
 }  // namespace
 
 const uint8_t* acquire(const uint32_t key, const uint32_t length, const Reader read, void* ctx) {
+#if XO_ENGINE
+  std::lock_guard<std::recursive_mutex> guard(storeMutex());
+#endif
   if (!canHold(key, length)) return nullptr;
 
   DirEntry dir[kSlots];
@@ -224,10 +238,16 @@ const uint8_t* acquire(const uint32_t key, const uint32_t length, const Reader r
 }
 
 bool canHold(const uint32_t key, const uint32_t length) {
+#if XO_ENGINE
+  std::lock_guard<std::recursive_mutex> guard(storeMutex());
+#endif
   return key != 0 && length != 0 && length <= kSlotSize && !isRejected(key) && usable();
 }
 
 void release(void* data) {
+#if XO_ENGINE
+  std::lock_guard<std::recursive_mutex> guard(storeMutex());
+#endif
   for (uint8_t i = 0; i < gMappingCount; i++) {
     if (gMappings[i].data != data) continue;
     backend::unmap(gMappings[i].handle);

@@ -354,7 +354,10 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
     uint16_t kernAt = 0;
     uint32_t kernSkip = run.kernCount > 0 ? run.kerns[0] : UINT32_MAX;
     while (i < run.len) {
-      const uint32_t cp = decodeUtf8(run.text, run.len, i);
+      ShapedGlyph shaped{0, 0, 0, 0};
+      const bool isShaped = run.letterSpacingQ == kShapedRun;
+      if (isShaped && !readShaped(run.text, run.len, i, &shaped)) break;
+      const uint32_t cp = isShaped ? kGlyphBase + shaped.glyph : decodeUtf8(run.text, run.len, i);
       int32_t storedKern = 0;
       if (kernSkip == 0) {
         storedKern = static_cast<int8_t>(run.kerns[kernAt * 2 + 1]);
@@ -377,7 +380,7 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
         if (missing++ == 0 && firstMissingOut != nullptr) *firstMissingOut = cp;
       }
       if (glyph != nullptr) {
-        int32_t glyphX = penX + glyph->xoff, glyphY = run.baselineY + glyph->yoff;
+        int32_t glyphX = penX + glyph->xoff + shaped.dx, glyphY = run.baselineY + glyph->yoff + shaped.dy;
         if (cp >= 0x0300 && cp <= 0x036F) letter.placeMark(cp, *glyph, run.baselineY, &glyphX, &glyphY);
         else letter = LetterBox{glyphX, glyph->width, glyphY, glyphY + glyph->height};
         // Synthetic bold (double-strike, +1 px) when the run wants bold but
@@ -402,6 +405,10 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
             }
           }
         }
+      }
+      if (isShaped) {
+        pen16 += shaped.advance16;
+        continue;
       }
       if (glyph == nullptr && missingGlyph::showsBox(cp)) {
         // XOReader: no font covers cp: a hollow box (as layout measured it).

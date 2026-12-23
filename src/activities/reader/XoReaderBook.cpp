@@ -2,6 +2,7 @@
 
 #if XO_ENGINE
 
+#include <FlashBlobCache.h>
 #include <BuildScratch.h>
 #include <FontCacheManager.h>
 #include <GfxRenderer.h>
@@ -105,6 +106,22 @@ class SdFontFile : public xo::FontFileSource {
     return file_.read(dst, len);
   }
   uint32_t size() const override { return size_; }
+  // The shaping tables of an Indic font (up to 97 KB): a copy in flash, the
+  // same one that CrossPoint uses for its menus. It costs no heap.
+  const uint8_t* map(uint32_t offset, uint32_t len, uint32_t key) override {
+    struct From {
+      SdFontFile* file;
+      uint32_t offset;
+    } from{this, offset};
+    return FlashBlobCache::acquire(
+        key, len,
+        [](void* ctx, uint32_t at, uint8_t* buf, uint32_t n) {
+          const From& f = *static_cast<From*>(ctx);
+          return f.file->readAt(f.offset + at, buf, n) == static_cast<int32_t>(n);
+        },
+        &from);
+  }
+  void unmap(const uint8_t* data) override { FlashBlobCache::release(const_cast<uint8_t*>(data)); }
   void release() override {
     if (file_) file_.close();
     file_ = HalFile();  // frees the handle's memory too

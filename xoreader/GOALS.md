@@ -61,7 +61,8 @@ Each goal below has its meaning, the work that makes it possible (the enablers),
 - Scripts: Latin, Greek, Cyrillic, Chinese, Japanese and Korean are complete, also when a file stores the marks apart from the letters.
   - Hebrew: the letters stand in the correct sequence. In a mixed line, brackets, numbers and English words can be in a wrong place, and short lines start at the left. `dir` and `direction` are ignored. `XO-Bitter-CJK` has the letters, Noto Sans does not.
   - Arabic: the engine joins the letters, but no XO font has them, so boxes show.
-  - Hindi and other Indic scripts, and Thai marks, need a text shaper, which the engine does not have (ADR 0004).
+  - Hindi, Bengali, Tamil and seven more Indic scripts are complete, with a font for the script on the card (`scripts/build-indic-fonts.sh`, or Manage Fonts). XO fonts and Noto Sans do not have these letters. A family has one script.
+  - Thai: the marks do not find their places, and lines do not break between words.
 - Hyphenation knows 14 languages. Czech is missing, because its patterns are under the GPL. A book cannot turn it on.
 
 ## 2. Delightful: fast and seamless

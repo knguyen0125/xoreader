@@ -9,6 +9,8 @@
 
 #include <stdint.h>
 
+#include "text/Shaped.h"
+
 namespace freeink {
 namespace book {
 
@@ -37,6 +39,15 @@ class FineMetrics {
     (void)above;
     (void)below;
     return false;
+  }
+  // Shapes a word of an Indic script: its glyphs, and how many. The first
+  // `before` and the last `after` characters only help: their glyphs are not
+  // in the result. -1: the font has no shaping data for it (or there is no
+  // memory), so the letters stay as they are.
+  virtual int shape(const char* text, uint32_t len, uint8_t before, uint8_t after, const char* language, uint16_t sizePx, uint8_t styleFlags,
+                    ShapedGlyph* out, uint32_t cap) {
+    (void)text, (void)len, (void)before, (void)after, (void)language, (void)sizePx, (void)styleFlags, (void)out, (void)cap;
+    return -1;
   }
   // The size of a drop cap: the font's size, larger than the text's, with
   // capitals of about `capPx` and not visibly higher. 0: there is none.

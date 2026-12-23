@@ -77,6 +77,7 @@ A *place* counts the characters of the XHTML body with all white space, without 
 | text | bytes | UTF-8. Small capitals, figures and ligatures are private characters (see `.cpfont`). |
 | stepCount | `u8` | |
 | steps | (`u8` at, `u8` n) | Before character `at` of the run, the book has `n` more characters. `n` = 0: this character is not in the book. `n` = 251 to 254: the character `at` stands for `n` - 249 characters of the book (a letter that the book stores with separate marks). `n` = 255: the ligature `at` is one character in the book too. |
+| shaped word | see below | Only when `letterSpacing` is -128: in place of `text` and `steps`. |
 | kernCount | `u16` | 65535: not stored, ask the font |
 | kerns | (`u8` skip, `i8` value) | Skip so many characters, then move the pen by value / 16 pixel before the next one |
 
@@ -98,6 +99,8 @@ A *place* counts the characters of the XHTML body with all white space, without 
 | targetBytes | `u16` | 65535: the same target as the link before, no bytes follow |
 | idBytes | `u16` | |
 | target, id | bytes | Path in the EPUB ("" is this chapter), and the `id` of the element |
+
+**A shaped word** (Indic scripts, `text/Shaped.h`). `len` bytes of glyphs, each: `u16` (bits 0-13 the glyph, which is character U+F0000 + number in the `.cpfont`; bit 14: no advance follows; bit 15: an offset follows), `u16` advance in 1/16 px, `i8` to the right and `i8` down in px. Behind them the text of the book: `u8` characters, `u8` bytes, UTF-8. The count of `kerns` is 0.
 
 **Blocks between the pages.** A chapter with many pages or many `id`s does not fit in the memory of the writer. Then parts of the index and of the anchor table go into the file early. A reader needs only the anchor blocks: `u32` offset of the block before (0: none), `u32` 0, then pairs (`u32` hash of the id, `u32` place).
 
@@ -189,7 +192,7 @@ Version 4, the format of CrossPoint. One file has one size and up to 4 styles. T
 | 21, 22 | `u8` × 2 | Number of left and right classes |
 | 23 | `u8` | Number of ligatures |
 | 24 | `u32` | Where the tables of the style start |
-| 28 | `u32` | CrossPoint's shaping section, 0: none. XOReader does not read it. |
+| 28 | `u32` | Where the shaping section starts, 0: none: `CPSH`, `u16` version (2), `u16` 0, `u32` pixels of an em × 64, `u32` bytes, `u32` hash (FNV-1a, last bit set), then a small OpenType font with the layout tables (Indic scripts, ADR 0006) |
 
 **Tables of a style**, one after the other:
 
@@ -205,6 +208,7 @@ Version 4, the format of CrossPoint. One file has one size and up to 4 styles. T
 |---|---|
 | U+E800 and following | Small capitals, in the sequence of `SmallCapsBlock.h` |
 | U+EB00-U+EB09 | Old-style figures 0 to 9 |
+| U+F0000 and following | Glyph 0, 1, 2... of the shaping section |
 | U+EB10-U+EB19, U+EB20-U+EB29 | Figures above and below a fraction line |
 
 They occur in page files and fonts, never in a clipping or a search: `Reader::plainText` changes them back.

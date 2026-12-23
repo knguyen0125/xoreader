@@ -157,6 +157,7 @@ class Checker {
   // ink of other lines around it.
   void near(const PageTextRun& run, uint16_t id) {
     int32_t pen16 = run.x * 16;
+    if (run.letterSpacingQ == kShapedRun) return;  // no drop cap
     for (uint32_t i = 0; i < run.len;) {
       const uint32_t cp = decode(run.text, run.len, i);
       const Ink& ink = inkOf(cp, run.sizePx, run.styleFlags);
@@ -203,9 +204,22 @@ class Checker {
     bool any = false;
     if (!above_) {
       if (!line.text.empty() && run.x * 16 > line.end16() + run.sizePx * 2) line.text += ' ';
-      line.text.append(run.text, run.len);
+      if (run.letterSpacingQ == kShapedRun) {
+        const ShapedSource source = shapedSource(run.text, run.len);
+        line.text.append(source.text, source.bytes);
+      } else {
+        line.text.append(run.text, run.len);
+      }
     }
-    for (uint32_t i = 0; i < run.len;) {
+    ShapedGlyph g;
+    for (uint32_t i = 0; run.letterSpacingQ == kShapedRun && readShaped(run.text, run.len, i, &g);) {
+      const Ink& ink = inkOf(kGlyphBase + g.glyph, run.sizePx, run.styleFlags);
+      any = any || !ink.pixels.empty();
+      paint(ink, ((pen16 + 8) >> 4) + ink.x + g.dx, run.baselineY + ink.y + g.dy, id, page, line);
+      line.letters.push_back({kGlyphBase + g.glyph, pen16, pen16 + g.advance16});
+      pen16 += g.advance16;
+    }
+    for (uint32_t i = run.letterSpacingQ == kShapedRun ? run.len : 0; i < run.len;) {
       const uint32_t cp = decode(run.text, run.len, i);
       int32_t kern = 0;
       if (skip == 0) {

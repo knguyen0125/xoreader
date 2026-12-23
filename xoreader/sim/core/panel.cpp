@@ -4,6 +4,8 @@
 #include "reader.h"
 
 
+#include <text/Indic.h>
+#include <text/Shaped.h>
 #include <algorithm>
 #include <cctype>
 #include <cstring>
@@ -811,7 +813,7 @@ bool isWordChar(uint32_t cp) {
   if (cp < 0x80) return (cp >= '0' && cp <= '9') || (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') || cp == '\'' || cp == '-';
   if (cp == 0x2019 || cp == 0xAD || cp == 0x2011) return true;        // apostrophe, soft and no-break hyphen
   if (cp < 0xC0) return cp == 0xAA || cp == 0xB5 || cp == 0xBA;
-  if (cp == 0xD7 || cp == 0xF7) return false;
+  if (cp == 0xD7 || cp == 0xF7 || cp == 0x964 || cp == 0x965) return false;  // the full stops of the Indic scripts too
   if (cp >= 0x2000 && cp < 0x2C00) return false;                      // punctuation, arrows, symbols
   if (cp >= 0x3000 && cp < 0x3005) return false;                      // CJK punctuation
   if (cp >= 0x3008 && cp < 0x3021) return false;
@@ -847,6 +849,7 @@ void Reader::plainText(uint32_t cp, std::string* out) {
 // The run is stored as it is drawn, from left to right: right-to-left text is
 // in the reverse sequence.
 static bool isRightToLeft(const PageTextRun& run) {
+  if (run.letterSpacingQ == freeink::book::kShapedRun) return false;
   for (uint32_t i = 0; i < run.len;) {
     const uint32_t cp = decode(run.text, run.len, i);
     if ((cp >= 0x590 && cp <= 0x8FF) || (cp >= 0xFB1D && cp <= 0xFDFF) || (cp >= 0xFE70 && cp <= 0xFEFC)) return true;
@@ -858,6 +861,11 @@ static bool isRightToLeft(const PageTextRun& run) {
 void Reader::runPlaces(const PageTextRun& run, std::vector<std::pair<uint32_t, uint32_t>>* out) const {
   out->clear();
   if (run.place == PageTextRun::kNoPlace) return;
+  if (run.letterSpacingQ == freeink::book::kShapedRun) {  // each character of the book, not each glyph
+    const uint32_t from = openPage_.firstChar + run.place;
+    for (uint32_t k = 0; k < freeink::book::shapedSource(run.text, run.len).chars; ++k) out->push_back({from + k, from + k + 1});
+    return;
+  }
   std::vector<uint8_t> letters;  // a ligature is more than one character
   for (uint32_t i = 0; i < run.len;) {
     const uint32_t cp = decode(run.text, run.len, i);
@@ -883,6 +891,13 @@ void Reader::runPlaces(const PageTextRun& run, std::vector<std::pair<uint32_t, u
   if (rtl) std::reverse(out->begin(), out->end());
 }
 
+// Whether character `nth` (from 1) of the text is a danda, the full stop of these scripts.
+static bool isDandaAt(const freeink::book::ShapedSource& source, uint32_t nth) {
+  uint32_t cp = 0;
+  for (uint32_t i = 0; i < source.bytes && nth > 0; --nth) cp = decode(source.text, source.bytes, i);
+  return freeink::book::indicText::isDanda(cp);
+}
+
 void Reader::openPageWords(std::vector<PageWord>* out) {
   out->clear();
   if (!pageOpen_) return;
@@ -891,6 +906,36 @@ void Reader::openPageWords(std::vector<PageWord>* out) {
     const PageTextRun& run = openPage_.runs[r];
     if (run.styleFlags & kStyleInvisible) continue;
     runPlaces(run, &places);
+    if (run.letterSpacingQ == freeink::book::kShapedRun) {
+      // A word of an Indic script, or a part of one: with another style, or cut between two lines.
+      const auto source = freeink::book::shapedSource(run.text, run.len);
+      uint32_t chars = source.chars, width16 = 0;
+      while (chars > 0 && isDandaAt(source, chars)) --chars;
+      freeink::book::ShapedGlyph g;
+      for (uint32_t i = 0; freeink::book::readShaped(run.text, run.len, i, &g);) width16 += static_cast<uint32_t>(g.advance16);
+      const uint32_t from = places.empty() ? 0 : places[0].first, to = places.empty() ? 0 : from + chars;
+      if (chars == 0) continue;
+      const bool shapedBefore = r > 0 && openPage_.runs[r - 1].letterSpacingQ == freeink::book::kShapedRun;
+      if (shapedBefore && !out->empty() && out->back().lastRun == r - 1 && out->back().baselineY == run.baselineY && out->back().to == from &&
+          from < to) {
+        out->back().lastRun = r;
+        out->back().end = run.len;
+        out->back().to = to;
+        out->back().width = static_cast<int16_t>(run.x + width16 / 16 + 1 - out->back().x);
+        continue;
+      }
+      PageWord word{};
+      word.run = word.lastRun = r;
+      word.end = run.len;
+      word.x = run.x;
+      word.width = static_cast<int16_t>(width16 / 16 + 1);
+      word.baselineY = run.baselineY;
+      word.sizePx = run.sizePx;
+      word.from = from;
+      word.to = to;
+      out->push_back(word);
+      continue;
+    }
     size_t nth = 0;  // character of the run
     // The pen moves as in PageRenderer::renderText.
     int32_t pen16 = run.x * 16;
@@ -908,7 +953,13 @@ void Reader::openPageWords(std::vector<PageWord>* out) {
       word.x = static_cast<int16_t>(from16 / 16);
       word.width = static_cast<int16_t>(pen16 / 16 - word.x + 1);
       // The second part of a word with two styles: directly after the first.
-      if (word.start == 0 && r > 0 && !out->empty()) {
+      const auto stopBefore = [&] {  // "word।word": two words
+        const PageTextRun& b = openPage_.runs[r - 1];
+        if (b.letterSpacingQ != freeink::book::kShapedRun) return false;
+        const auto source = freeink::book::shapedSource(b.text, b.len);
+        return isDandaAt(source, source.chars);
+      };
+      if (word.start == 0 && r > 0 && !out->empty() && !stopBefore()) {
         PageWord& w = out->back();
         const int gap = word.x - (w.x + w.width);
         // A drop cap and the rest of its word, on the first of its lines: one
@@ -994,6 +1045,11 @@ void Reader::openPageWiden(uint32_t* from, uint32_t* to) const {
   for (uint16_t r = 0; r < openPage_.runCount; ++r) {
     const PageTextRun& run = openPage_.runs[r];
     runPlaces(run, &places);
+    if (run.letterSpacingQ == freeink::book::kShapedRun) {
+      const auto source = freeink::book::shapedSource(run.text, run.len);
+      for (size_t k = source.chars; k > 0 && k <= places.size() && isDandaAt(source, static_cast<uint32_t>(k)); --k) marks.push_back(places[k - 1]);
+      continue;
+    }
     size_t nth = 0;
     for (uint32_t i = 0; i < run.len && nth < places.size(); ++nth) {
       const uint32_t cp = decode(run.text, run.len, i);
@@ -1039,11 +1095,14 @@ bool Reader::openPageText(uint32_t from, uint32_t to, std::string* out) const {
     size_t nth = 0;
     uint32_t first = UINT32_MAX, runEnd = 0, lastHere = 0, firstHere = 0;
     bool cutHere = false;
-    for (uint32_t i = 0; i < run.len; ++nth) {
-      const uint32_t cp = decode(run.text, run.len, i);
+    const bool shaped = run.letterSpacingQ == freeink::book::kShapedRun;
+    const auto source = shaped ? freeink::book::shapedSource(run.text, run.len) : freeink::book::ShapedSource{run.text, 0, 0};
+    const uint32_t bytes = shaped ? source.bytes : run.len;
+    for (uint32_t i = 0; i < bytes && nth < places.size(); ++nth) {
+      const uint32_t cp = decode(source.text, bytes, i);
       const auto [a, b] = places[nth];
       if (a == b) {
-        cutHere = i >= run.len;
+        cutHere = i >= bytes;
         continue;
       }
       if (a < from || a >= to) continue;
@@ -1076,7 +1135,10 @@ bool Reader::openPageText(uint32_t from, uint32_t to, std::string* out) const {
       } else if (first > end) {
         int32_t pen16 = before->x * 16;
         uint32_t prev = 0;
-        for (uint32_t i = 0; i < before->len;) {
+        const bool shapedBefore = before->letterSpacingQ == freeink::book::kShapedRun;
+        freeink::book::ShapedGlyph g;
+        for (uint32_t i = 0; shapedBefore && freeink::book::readShaped(before->text, before->len, i, &g);) pen16 += g.advance16;
+        for (uint32_t i = shapedBefore ? before->len : 0; i < before->len;) {
           const uint32_t cp = decode(before->text, before->len, i);
           if (prev != 0) pen16 += params_.fine->kerning16(prev, cp, before->sizePx, before->styleFlags);
           pen16 += params_.fine->advance16(cp, before->sizePx, before->styleFlags) + before->letterSpacingQ * 4;
@@ -1101,6 +1163,14 @@ std::string Reader::openPageWordText(const PageWord& word) const {
   for (uint32_t r = word.run; r <= word.lastRun && r < openPage_.runCount; ++r) {
     const PageTextRun& run = openPage_.runs[r];
     const uint32_t end = r == word.lastRun ? word.end : run.len;
+    if (run.letterSpacingQ == freeink::book::kShapedRun) {
+      const auto source = freeink::book::shapedSource(run.text, run.len);
+      uint32_t chars = source.chars, i = 0;
+      while (chars > 0 && isDandaAt(source, chars)) --chars;
+      for (; chars > 0 && i < source.bytes; --chars) decode(source.text, source.bytes, i);
+      s.append(source.text, i);
+      continue;
+    }
     const bool rtl = isRightToLeft(run);
     const size_t before = s.size();
     for (uint32_t i = r == word.run ? word.start : 0; i < end && i < run.len;) {

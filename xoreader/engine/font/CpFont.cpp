@@ -1,5 +1,8 @@
 #include "CpFont.h"
 
+#include <OtShaper.h>
+#include <text/Indic.h>
+
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -130,6 +133,7 @@ struct CpFamily::ClassTables {
 struct CpFamily::Style {
   uint32_t base = 0;  // file offset of the style's data (0: the file has no such style)
   uint32_t glyphCount = 0;
+  uint32_t shapingAt = 0;  // file offset of the shaping data; 0: none
   uint32_t lastUse = 0;
   uint32_t tablesHash = 0;  // of the character and ligature tables, once read
   SharedTables* tables = nullptr;          // shared with the sizes that have the same tables
@@ -280,6 +284,7 @@ void CpFamily::beginLayout() {
 
 void CpFamily::endLayout() {
   drawOnly_ = true;
+  shaping_.reset();
   for (auto& f : files_) {
     for (auto& s : f->styles) dropLayout(s);
   }
@@ -787,6 +792,7 @@ const uint8_t* CpFamily::glyphRecord(const SizeFile& f, uint8_t style, uint32_t 
 }
 
 int8_t CpFamily::kern(const SizeFile& f, uint8_t style, uint32_t left, uint32_t right) {
+  if (left > 0xFFFF || right > 0xFFFF) return 0;  // the classes have 16 bits
   Style* s = layoutTables(f, style);
   if (s == nullptr || s->leftClasses == 0 || s->rightClasses == 0) return 0;
   const uint8_t l = kernClass(f, *s, true, left);
@@ -1108,7 +1114,13 @@ void CpFamily::prewarmPage(const freeink::book::Page& page) {
       const auto* u = reinterpret_cast<const uint8_t*>(run.text + i);
       uint32_t cp = u[0];
       uint32_t k = 1;
-      if (u[0] >= 0xF0 && i + 3 < run.len) {
+      if (run.letterSpacingQ == freeink::book::kShapedRun) {
+        freeink::book::ShapedGlyph g;
+        uint32_t next = i;
+        if (!freeink::book::readShaped(run.text, run.len, next, &g)) break;
+        cp = freeink::book::kGlyphBase + g.glyph;
+        k = next - i;
+      } else if (u[0] >= 0xF0 && i + 3 < run.len) {
         cp = (u[0] & 0x07u) << 18 | (u[1] & 0x3Fu) << 12 | (u[2] & 0x3Fu) << 6 | (u[3] & 0x3Fu);
         k = 4;
       } else if (u[0] >= 0xE0 && i + 2 < run.len) {
@@ -1321,6 +1333,11 @@ class CpFamily::Fine : public freeink::book::FineMetrics {
     *below = static_cast<int16_t>(record[1] - *above);
     return true;
   }
+  int shape(const char* text, uint32_t len, uint8_t before, uint8_t after, const char* language, uint16_t sizePx, uint8_t styleFlags,
+            freeink::book::ShapedGlyph* out, uint32_t cap) override {
+    const SizeFile* f = family_->pick(sizePx);
+    return f != nullptr ? family_->shape(*f, family_->resolveStyle(*f, styleFlags & 3), text, len, before, after, language, out, cap) : -1;
+  }
   uint16_t dropCapSize(int32_t capPx, uint16_t textPx, uint8_t styleFlags) override {
     const SizeFile* text = family_->pick(textPx);
     const SizeFile* best = nullptr;
@@ -1341,6 +1358,143 @@ class CpFamily::Fine : public freeink::book::FineMetrics {
  private:
   CpFamily* family_;
 };
+
+// --- Shaping (Indic scripts) -------------------------------------------------
+//
+// A .cpfont of these scripts has, for each style, a small OpenType font with the
+// layout tables ("CPSH", made by CrossPoint's converter), and an image for each
+// glyph at kGlyphBase + its number. engine/shaper reads the tables in place.
+struct CpFamily::Shaping {
+  struct Tables {
+    const FontFileSource* source = nullptr;
+    uint32_t key = 0;
+    const uint8_t* data = nullptr;
+    FontFileSource* mapped = nullptr;     // data is a copy in flash
+    std::unique_ptr<uint8_t[]> owned;     // or in RAM
+    ot::Face face;
+    struct Planned {
+      int script = -1;
+      bool ok = false;
+      std::unique_ptr<ot::Plan> plan;
+    } plans[2];
+    uint32_t used = 0;
+    ~Tables() {
+      if (mapped != nullptr) mapped->unmap(data);
+    }
+  };
+  std::unique_ptr<Tables> tables[2];  // for example regular and bold
+  uint32_t refused[4] = {};           // keys that cannot be used
+  uint8_t refusedCount = 0;
+  ot::Buffer buffer;
+  std::vector<uint32_t> letters;
+  std::string language;
+  uint32_t clock = 0;
+};
+void CpFamily::ShapingDeleter::operator()(Shaping* s) const { delete s; }
+
+int CpFamily::shape(const SizeFile& f, uint8_t style, const char* text, uint32_t len, uint8_t before, uint8_t after, const char* language,
+                    freeink::book::ShapedGlyph* out, uint32_t cap) {
+  using freeink::book::ShapedGlyph;
+  const Style& st = f.styles[style & 3];
+  if (st.shapingAt == 0) return -1;
+  uint8_t head[20];
+  // "CPSH", u16 version, u16 0, u32 px of an em * 64, u32 bytes, u32 hash of the tables
+  if (!read(f, st.shapingAt, head, sizeof(head)) || memcmp(head, "CPSH", 4) != 0 || rd16(head + 4) != 2) return -1;
+  const uint32_t em = rd32(head + 8), bytes = rd32(head + 12), key = rd32(head + 16) | 1u;
+  if (em < 64 || em > 512 * 64 || bytes < 64 || bytes > 512 * 1024) return -1;
+  if (shaping_ == nullptr) shaping_.reset(new (std::nothrow) Shaping());
+  if (shaping_ == nullptr) return tablesMissing_ = true, -1;
+  Shaping& s = *shaping_;
+  for (uint8_t k = 0; k < s.refusedCount; ++k) {
+    if (s.refused[k] == key) return -1;
+  }
+  const auto refuse = [&] {
+    if (s.refusedCount < 4) s.refused[s.refusedCount++] = key;
+    return -1;
+  };
+  if (language == nullptr) language = "";
+  if (s.language != language) {
+    s.language = language;
+    for (auto& t : s.tables) t.reset();
+  }
+
+  Shaping::Tables* t = nullptr;
+  for (auto& one : s.tables) {
+    if (one != nullptr && one->key == key) t = one.get();
+  }
+  if (t == nullptr) {
+    auto& slot = s.tables[0] == nullptr ? s.tables[0] : s.tables[1] == nullptr ? s.tables[1] : s.tables[s.tables[0]->used > s.tables[1]->used];
+    slot.reset();
+    std::unique_ptr<Shaping::Tables> made(new (std::nothrow) Shaping::Tables());
+    if (made == nullptr) return tablesMissing_ = true, -1;
+    made->key = key;
+    made->data = f.file->map(st.shapingAt + sizeof(head), bytes, key);
+    if (made->data != nullptr) {
+      made->mapped = f.file.get();
+    } else {
+      constexpr size_t kLeave = 24 * 1024;  // for the rest of the layout
+      if (memoryLeft_ != nullptr && memoryLeft_() < bytes + kLeave) return tablesMissing_ = true, -1;
+      made->owned.reset(new (std::nothrow) uint8_t[bytes]);
+      if (made->owned == nullptr) return tablesMissing_ = true, -1;
+      if (!read(f, st.shapingAt + sizeof(head), made->owned.get(), bytes)) return -1;
+      uint32_t hash = 2166136261u;
+      for (uint32_t k = 0; k < bytes; ++k) hash = (hash ^ made->owned[k]) * 16777619u;
+      if ((hash | 1u) != key) return refuse();  // a damaged file
+      made->data = made->owned.get();
+    }
+    ot::FaceTables views;
+    if (!ot::tablesFromSfnt(made->data, bytes, &views) || !made->face.init(views)) return refuse();
+    slot = std::move(made);
+    t = slot.get();
+  }
+  t->used = ++s.clock;
+
+  s.letters.clear();
+  int script = -1;
+  for (uint32_t i = 0; i < len;) {
+    const auto* u = reinterpret_cast<const uint8_t*>(text + i);
+    uint32_t cp = u[0], n = 1;
+    if (u[0] >= 0xE0 && u[0] < 0xF0 && i + 2 < len) {
+      cp = (u[0] & 0x0Fu) << 12 | (u[1] & 0x3Fu) << 6 | (u[2] & 0x3Fu);
+      n = 3;
+    }
+    if (script < 0) script = freeink::book::indicText::scriptOf(cp);
+    s.letters.push_back(cp);
+    i += n;
+  }
+  if (script < 0 || s.letters.size() > 250u || static_cast<uint32_t>(before) + after >= s.letters.size()) return -1;
+  uint32_t probe = 0;
+  static constexpr uint16_t kKa[] = {0x0915, 0x0995, 0x0A15, 0x0A95, 0x0B15, 0x0B95, 0x0C15, 0x0C95, 0x0D15, 0x0D9A};
+  if (!t->face.nominalGlyph(kKa[script], &probe)) return -1;  // the font is for another script
+  auto* p = t->plans[0].script == script ? &t->plans[0] : t->plans[1].script == script ? &t->plans[1] : nullptr;
+  if (p == nullptr) {
+    p = t->plans[0].script < 0 ? &t->plans[0] : &t->plans[1];
+    p->plan.reset(new (std::nothrow) ot::Plan());
+    if (p->plan == nullptr) return tablesMissing_ = true, -1;
+    p->script = script;
+    const uint32_t* tags = ot::languageTagsFor(language);
+    p->ok = p->plan->load(t->face, static_cast<ot::Script>(script), tags) || p->plan->build(t->face, static_cast<ot::Script>(script), tags);
+  }
+  if (!p->ok) return -1;
+
+  ot::Scale scale;
+  scale.set(static_cast<int32_t>(em), (em + 32) >> 6, t->face.upem());
+  ot::RunContext context;
+  context.before = before;
+  context.after = after;
+  if (!ot::shape(t->face, scale, *p->plan, s.letters.data(), static_cast<unsigned>(s.letters.size()), s.buffer, context)) return -1;
+  const auto px = [](int32_t v) { return v >= 0 ? (v + 32) >> 6 : -((-v + 32) >> 6); };
+  const auto byte = [](int32_t v) { return static_cast<int8_t>(v < -127 ? -127 : v > 127 ? 127 : v); };
+  uint32_t n = 0;
+  for (unsigned k = 0; k < s.buffer.len(); ++k) {
+    const uint32_t glyph = s.buffer.info[k].codepoint;
+    if (n >= cap || glyph > freeink::book::kMaxShapedGlyph) return -1;
+    const int32_t advance = (s.buffer.pos[k].xAdvance + 2) >> 2;  // 26.6 to 1/16 px
+    out[n++] = ShapedGlyph{static_cast<uint16_t>(glyph), static_cast<int16_t>(advance < 0 ? 0 : advance > 8191 ? 8191 : advance),
+                           byte(px(s.buffer.pos[k].xOffset)), byte(-px(s.buffer.pos[k].yOffset))};
+  }
+  return static_cast<int>(n);
+}
 
 CpFamily::CpFamily() = default;  // each cache is made on its first use
 CpFamily::~CpFamily() {
@@ -1375,6 +1529,7 @@ bool CpFamily::addFile(const std::string& name, std::unique_ptr<FontFileSource> 
     st.rightClasses = t[22];
     st.ligatureCount = t[23];
     st.base = rd32(t + 24);
+    st.shapingAt = rd32(t + 28);
   }
   if (!f->styles[0].present()) return false;
   smallCaps_ = smallCaps_ && (f->flags & 0x0002) != 0;

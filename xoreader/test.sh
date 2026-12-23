@@ -127,7 +127,7 @@ scripts/gen-builtin-sheet.sh --check
 
 echo "== font sizes"
 c++ -std=c++17 -O1 -Iengine/font -Iengine/FreeInkBook/include -I../freeink-sdk/libs/font/FreeInkFont/include \
-  tests/fonts-engine/sizes.cpp build/xo/obj/CpFont.o -o build/xo/bin/font-sizes
+  tests/fonts-engine/sizes.cpp build/xo/obj/CpFont.o build/xo/obj/Ot*.o -o build/xo/bin/font-sizes
 build/xo/bin/font-sizes | sed 's/^/   /'
 build/xo/bin/font-sizes >/dev/null || fail=1
 
@@ -142,6 +142,19 @@ build/xo/bin/hyph-words || fail=1
 echo "== letters with separate marks"
 tests/marks/run.sh out/fonts/XO-Bitter out/fonts/XO-NotoSans || fail=1
 python3 -I tests/fractions.py || fail=1
+
+# The shaper is a copy of CrossPoint's: the firmware links that one.
+echo "== Indic scripts"
+if [ -d "$ROOT/../lib/OtShaper" ]; then
+  for f in "$ROOT"/../lib/OtShaper/*.cpp "$ROOT"/../lib/OtShaper/*.h; do cmp -s "$f" "engine/shaper/$(basename "$f")" || { echo "   engine/shaper/$(basename "$f") is not the file of lib/OtShaper"; fail=1; }; done
+fi
+if [ -d out/indic-fonts/NotoSerifSinhala ]; then
+  c++ -std=c++17 -O1 -Iengine/FreeInkBook/include -Iengine/font -Iengine/shaper -I../freeink-sdk/libs/font/FreeInkFont/include tests/indic/shape.cpp \
+    build/xo/obj/*.o -o build/xo/bin/indic-shape || fail=1
+  out/font-venv/bin/python tests/indic/compare.py --count 1500 out/indic-fonts/Noto* || fail=1
+else
+  echo "   NOT TESTED: no fonts. Build them once: scripts/build-indic-fonts.sh"
+fi
 
 echo "== CSS probe"
 rm -rf "$OUT"
@@ -274,6 +287,10 @@ python3 -I tests/fuzz/run.py --count 60 --keep "$OUT/fuzz" >"$OUT/fuzz.txt" 2>&1
 grep -v " x page: " "$OUT/fuzz.txt" | sed 's/^/   /'
 python3 -I tests/marks/strange.py --count 60 --keep "$OUT/marks-strange" >"$OUT/marks-strange.txt" 2>&1 || fail=1
 grep -v ": page: " "$OUT/marks-strange.txt"
+if [ -d out/indic-fonts/NotoSerifSinhala ]; then
+  python3 -I tests/indic/strange.py --count 60 --keep "$OUT/indic-strange" >"$OUT/indic-strange.txt" 2>&1 || fail=1
+  tail -8 "$OUT/indic-strange.txt"
+fi
 
 # The memory set-up of the CrossPoint firmware must give the same pages.
 echo "== CrossPoint set-up"
