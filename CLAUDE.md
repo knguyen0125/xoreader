@@ -159,6 +159,7 @@ Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the no
 | Prepare Books on 2026-12-23 (CSS 2.1, new pages, most images from an earlier run): Book Q, 127 chapters, 5,697 pages | text 4.3 min (36 ms of layout for a page); lowest free memory 39,596 B |
 | The same run: a technical book, 57 chapters, 3,590 pages, about 1,000 images | text 6.6 min (87 ms for a page); lowest free memory 20,128 B |
 | The same book after the smaller font tables (commit `d1cb6e4d`, empty cache, from the settings; about 10 KB more from the reader menu) | text 7.8 min with the unzip, images 8.3 min; lowest free memory 34,704 B in a layout, 41,964 B with images |
+| Book E, 103 chapters, in the same run | lowest free memory 35,184 B (11.9 KB before the index of a book) |
 | Book Q, layout of a chapter with 55 pages, before and after the smaller book data | 35.5 s, 2.1 s |
 | Book Q, a note, with 749 files in the cache | 0.31 s + 0.14 s to draw; 1.54 s with all files in one folder (first: not enough memory, the reader jumped to the note file) |
 | Book Q, a page with more than 6 KB of data | draw 570 ms, now 107-118 ms; with smooth text the full turn 2.8 s, now 1.1 s |
@@ -201,7 +202,6 @@ New after the night of 2026-12-22:
 - **CSS that is left:** a monospace font for code, counters, embedded fonts (90 of 632 books), language rules other than English for hyphenation, `float` of a block without a width (an ordinary block now).
 - **Characters for the font builder** (count of 632 books): `XO-Bitter` has no U+21A9 (the back arrow of notes, 89 books; the CJK families have it), U+22EE (12) and mathematical signs. No family has U+2308-U+230B, U+2460-U+2465 and U+02DC.
 - **Two of the 632 books have a chapter whose file is missing.** That chapter cannot open.
-- **Measure Book E again** (103 chapters, 28 KB stylesheet block): 11.9 KB free at the lowest during a layout, before the index. About 35 KB are expected now.
 - **Battery use of the background work** is not measured.
 - **Not tested on the X4 yet:** "Go to %", which now goes to the page and not only to the chapter start.
 - **"Links and Footnotes" was missing in the menu once** (2026-12-22): Confirm was pressed while the "Indexing" box showed. Likely the menu was built before the links of the page were read. Not examined further.
