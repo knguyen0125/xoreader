@@ -53,7 +53,7 @@ Each goal below has its meaning, the work that makes it possible (the enablers),
 
 **Known gaps**
 
-- No tool compares a page with KOReader. The comparison is by eye.
+- The comparison with KOReader has only started (`tests/koreader/run.py`).
 - The drop caps of the built-in font (Noto Sans) are small, because its largest letters are 18 pt. The XO fonts on the card have large ones. Its small caps have no Cyrillic letters.
 - Fonts inside the book are not used. Code has no monospace font.
 - Narrow table columns cut words. In novels, this concerns plays that are set as a table.

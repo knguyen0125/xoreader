@@ -228,6 +228,7 @@ New after the night of 2026-12-22:
 - **"Book data" before each new chapter:** the stylesheet comes from `css.bin` now. Measure it again.
 - **Test Up and Down in the word selection by hand.** The serial test keys have only Next and Previous.
 - **EPUB files with copy protection** (CrossPoint's `decryptor`) do not open with the engine: it reads the ZIP itself.
+- **Comparison with KOReader (started 2026-12-24).** `xoreader/tests/koreader/run.py BOOK...` draws chapter openings with KOReader's engine and with ours, and lists the largest differences (pictures in `out/koreader/compare`, not for git). First finds, not repaired: `text-align: initial` in a verse is still justified here, a quote has no indent at the right side here, and paragraphs have a gap here when the CSS says nothing.
 - **Right-to-left text works only in part** (list in `xoreader/GOALS.md`). No book of the library needs it. Human did not decide.
 - **Letters with separate marks are tested on the Mac only.** The X4 has the code since 2026-12-24: open a book of this kind there.
 - **Test the first real KOReader sync** (Human).
