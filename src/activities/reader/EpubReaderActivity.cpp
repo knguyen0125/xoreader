@@ -4059,9 +4059,14 @@ void EpubReaderActivity::showGrayPageXo(XoReaderBook& book) {
   } else {
     renderer.displayGrayscaleBase(HalDisplay::FAST_REFRESH);
   }
-  const auto pressed = [this] { return pendingManualTurn != 0 || buttonContactClosed(); };
+  // The main loop looks at the buttons (noteInputXo). Two tasks that measure
+  // them at the same moment disturb each other: one of them sees a press.
+  xoStop = false;
+  xoGrays = true;
   book.drawPageGrays(renderer, static_cast<size_t>(xoDrawnSpine), SETTINGS.smoothText != 0,
-                     [this] { renderStatusBar(); }, pressed);
+                     [this] { renderStatusBar(); },
+                     [this] { return pendingManualTurn != 0 || xoStop.load(); });
+  xoGrays = false;
 }
 
 bool EpubReaderActivity::openChapterXo(XoReaderBook& book) {
@@ -4195,7 +4200,7 @@ void EpubReaderActivity::updateTocXo(XoReaderBook& book) {
 }
 
 void EpubReaderActivity::noteInputXo() {
-  if (!xoPreparing.load()) return;
+  if (!xoPreparing.load() && !xoGrays.load()) return;
   if (buttonContactClosed() || anyButtonPressed() || pendingManualTurn != 0) xoStop = true;
 }
 

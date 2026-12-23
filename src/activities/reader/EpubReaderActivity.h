@@ -273,6 +273,7 @@ class EpubReaderActivity final : public ReaderActivity {
   static constexpr uint32_t kXoIdleMs = 700;
   std::atomic<bool> xoPrepareRequested{false};
   std::atomic<bool> xoPreparing{false};
+  std::atomic<bool> xoGrays{false};      // the render task draws the gray levels of a page
   std::atomic<bool> xoStop{false};
   std::atomic<unsigned long> xoStoppedMs{0};
   // The text position that a page was opened with. It stays the reading
