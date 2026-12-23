@@ -80,7 +80,7 @@ The project owner values these two most (2026-12-23). Keep them: a change that n
 **Known gaps**
 
 - The battery use of the background work is not measured.
-- The number of files prepared ahead is fixed (4), so that a reader can turn quickly over the title pages to the first real chapter. This is enough for 82 % of the books in the style of Standard Ebooks, but only for 47 % of the others. Planned: count long chapters only, with a setting.
+- The next 4 files are prepared. This reaches the first real chapter in 82 % of the books in the style of Standard Ebooks, but only in 47 % of the others. Agreed: short files (at most 3 pages) will not count, 2 chapters ahead and 1 behind, with a setting. The plan is in `../CLAUDE.md`.
 - The first pages after a restart are slower, because the letters come from the card.
 - With smooth text (off by default), the gray step takes 0.43 s. CrossPoint needs 0.24 s.
 

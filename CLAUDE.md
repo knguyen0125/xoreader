@@ -199,6 +199,18 @@ The X4 runs the firmware of commit `1b851482` (stress test with random books; co
 
 ### To-do (in priority order)
 
+**Plan for the next firmware (agreed with Human on 2026-12-23, not started).** All points go into one firmware, so that the books are prepared again only once. Each point needs a test. The installation on the X4 needs its own approval.
+
+1. **Prepare chapters by a better rule** (now: the next 4 files, `XoReaderBook::kChaptersAhead`, `prepareAhead`).
+   - Sequence: the current chapter, the next one, the previous one, then the second next.
+   - Default: 2 chapters ahead and 1 behind. The one behind helps after a jump or a change of the settings: a page turn back needs the complete chapter.
+   - A file with at most 3 pages is short and does not count. 20 pages of short files together count as one chapter (one book has 703 short files in a row).
+   - Setting "Prepare ahead": 1, 2 (default), 4 chapters, or the whole book.
+   - Why the number was 4: books start with short files (title, dedication, half title), and a reader who turns quickly to the first real chapter must not wait there. That chapter is in the next 4 files in 82 % of 163 books in the style of Standard Ebooks, but only in 47 % of 476 others (8 files: 90 %). Do not lower the number without the new rule.
+   - Expected: about 45 pages for 2 chapters (median; now 65). Fewer pages save work and battery, not memory.
+2. **Defaults that follow the book:** line spacing and first-line indent "Book's Style", extra space after paragraphs off. Saved settings stay.
+3. **Dictionary:** a word that starts with a drop cap is one word (`openPageWords`, below).
+
 Found by the page check on 2026-12-23 (643 EPUB files; pages with the fault at 10 / 14 / 20 pt after commit "keep the text of long narrow paragraphs"):
 
 - **Words cut in narrow table columns** (2,923 / 11,807 / 33,573), in the worst case one letter in each line. The largest group now.
@@ -209,14 +221,6 @@ Found by the page check on 2026-12-23 (643 EPUB files; pages with the fault at 1
 
 New after the night of 2026-12-22:
 
-- **A setting for how much is prepared ahead** (Human's idea, 2026-12-23). Now fixed: `XoReaderBook::kChaptersAhead = 4`, used in `prepareAhead`. **Why 4:** books start with some short files (title, dedication, half title), and a reader who turns quickly to the first real chapter must not wait there. Do not lower the number without another rule. How often the first long chapter (over 5,000 characters) is in the next N files, from the first file on:
-
-  | Books | N = 1 | 2 | 4 | 6 | 8 |
-  |---|---|---|---|---|---|
-  | 163 in the style of Standard Ebooks | 0 % | 44 % | 82 % | 98 % | 99 % |
-  | 476 others | 6 % | 19 % | 47 % | 67 % | 90 % |
-
-  Proposal: count long chapters, not files. The short files before them cost little (median about 2,000 characters). Then "1 long chapter ahead" is safe in every book, and the setting can offer 1, 2, 4 or the whole book. Fewer chapters save work and battery (not measured), not memory.
 - **An underline has gaps between the words** of justified text.
 - **Wrong places of words in very strange combinations** (stress test: list numbers in `<pre>`, one letter for each line with `::before`): the words show, but a bookmark or a clipping there is some characters off.
 - **Word lookup on a word with a drop cap:** `openPageWords` joins only parts on one baseline, so "T" and "he" are two words (seen in the code, not tested).
