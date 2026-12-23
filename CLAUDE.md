@@ -21,7 +21,7 @@ XOReader is a custom firmware for Xteink-class e-readers that focuses on typogra
 
 `AGENTS.md` is CrossPoint's guide, unchanged. Its technical rules (HAL, activities, memory, translations) are a good reference for work in `src/` and `lib/`. Its process rules (handoff, four reviews, pull requests) are for contributions to CrossPoint, not for XOReader.
 
-The engine was in the repository `crosspoint-plugin` until 2026-12-22. Its history is part of this repository now. Restore points: the tags `v0.1.0-night-100kb` and `before-one-repo` in both old repositories. The history was cleaned on 2026-12-22 (names of books, private links, pictures of book pages): all commits have new numbers. The old ones are only on Human's Mac, in these tags and in `xoreader/out/git-backup/`. **Never push tags or all branches: push only the branch `xoreader-engine`.** The old test firmware for the X4 (the "spike"), the baseline build with the unchanged SDK engine and the POC report are only in the history (`git show bb3c4100:device/x4-spike/README.md`).
+The engine was in the repository `crosspoint-plugin` until 2026-12-22. Its history is part of this repository now. The old folder was deleted on 2026-12-24. Its complete history is in `xoreader/out/git-backup/crosspoint-plugin-2026-12-22.bundle` on Human's Mac (`git clone FILE FOLDER`). Restore points: the tags `v0.1.0-night-100kb` and `before-one-repo` in both old repositories (now in the backup files). The history was cleaned on 2026-12-22 (names of books, private links, pictures of book pages): all commits have new numbers. The old ones are only on Human's Mac, in these tags and in `xoreader/out/git-backup/`. **Never push tags or all branches: push only the branch `xoreader-engine`.** The old test firmware for the X4 (the "spike"), the baseline build with the unchanged SDK engine and the POC report are only in the history (`git show bb3c4100:device/x4-spike/README.md`).
 
 Paths below are relative to `xoreader/`, but `src/...`, `lib/...` and `platformio.ini` are CrossPoint's.
 
@@ -224,7 +224,6 @@ New after the night of 2026-12-22:
 - **Gray step:** the two uploads of the planes take 77 of the 90 ms between the refreshes, because the display bus runs at 10 MHz. The SDK has `FREEINK_X4_OVERCLOCK_SPI` (40 MHz). Its documents name 20 MHz as the write limit of this display controller, so 40 MHz can give wrong pixels. Estimates for the grays after the page: 0.24 s at 10 MHz (measured), 0.20 s at 20 MHz, 0.18 s at 40 MHz. The page itself would show 0.02-0.03 s earlier. Claude recommends 10 MHz: the gain is hard to see.
 - **Not tested on the X4 yet:** "Go to %", which now goes to the page and not only to the chapter start.
 - **"Links and Footnotes" was missing in the menu once** (2026-12-22): Confirm was pressed while the "Indexing" box showed. Likely the menu was built before the links of the page were read. Not examined further.
-- **Old test output:** `~/Projects/crosspoint-plugin/out` holds 48 GB. Delete it only if Human says so.
 - **"Book data" before each new chapter:** the stylesheet comes from `css.bin` now. Measure it again.
 - **Test Up and Down in the word selection by hand.** The serial test keys have only Next and Previous.
 - **EPUB files with copy protection** (CrossPoint's `decryptor`) do not open with the engine: it reads the ZIP itself.
