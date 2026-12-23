@@ -62,6 +62,7 @@ C_OBJS="$BUILD/obj/miniz_impl.o $BUILD/obj/expat_xmlparse.o $BUILD/obj/expat_xml
 c++ $CXX_FLAGS -Werror "$ROOT/sim/headless/xo_render.cpp" $OBJS $C_OBJS -o "$BUILD/bin/xo-render"
 echo "built $BUILD/bin/xo-render (profile ${PROFILE:-small})"
 c++ $CXX_FLAGS -Werror "$ROOT/sim/headless/xo_panel.cpp" $OBJS $C_OBJS -o "$BUILD/bin/xo-panel"
+c++ $CXX_FLAGS -Werror "$ROOT/sim/headless/xo_check.cpp" $OBJS $C_OBJS -o "$BUILD/bin/xo-check"
 
 if [ -f "$ROOT/tests/se-probe/se_probe.cpp" ]; then
   c++ $CXX_FLAGS -Werror "$ROOT/tests/se-probe/se_probe.cpp" $OBJS $C_OBJS -o "$BUILD/bin/se-probe"

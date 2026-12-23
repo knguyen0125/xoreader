@@ -31,7 +31,7 @@ Paths below are relative to `xoreader/`, but `src/...`, `lib/...` and `platformi
 | FreeInk SDK (do not change) | `../freeink-sdk/` (git submodule, the version that CrossPoint uses); the engine takes only FreeInkFont from it |
 | `.cpfont` reader (2-bit pre-rendered glyphs, small caps, kerning classes) | `engine/font/CpFont.{h,cpp}` |
 | Reader core (book open, layout cache, page drawing) | `sim/core/reader.{h,cpp}`, `sim/core/book_index.{h,cpp}` (the index of a book) |
-| Host tools: `xo-render`, `xo-sim`, `se-probe` | `sim/` |
+| Host tools: `xo-render`, `xo-sim`, `se-probe`, `xo-check` | `sim/` |
 | Firmware part | `src/activities/reader/Xo*.{h,cpp}`, `EpubReaderActivity.cpp` (`renderBookXo`, `prepareXo`), `env:xoreader` in `platformio.ini` |
 | Font builder (TypeScript: a page with a preview, and a command line; it downloads the sources) | `fonts/` (`fonts/README.md`) |
 | The engine for a browser (the preview of the font builder) | `sim/web/`, `scripts/build-web.sh` |
@@ -198,6 +198,15 @@ The X4 runs the firmware of commit `2ee32eaa` (drop caps, no lone words; copy: `
 
 ### To-do (in priority order)
 
+Found by the page check on 2026-12-23 (643 EPUB files; pages with the fault at 10 / 14 / 20 pt; nothing of this is fixed):
+
+- **Text is lost in long paragraphs.** After 112 lines (`kMaxLinesPerPar`), the rest of a paragraph becomes one line that leaves the page. A line is 60 px or more too long in 12 books at 14 pt and in 93 at 20 pt. The same in narrow table cells. Use `flushAndContinue` (pitfall 53).
+- **The space after a word counts for the width of a line** (`cp != '\n' && lineWidth + adv > maxWidth`). A word that fits goes to the next line ("early": 1,700 / 16,884 / 50,097), and `evenLines` finds another number of lines and gives up, so one word stands alone ("lone": 8 / 333 / 14,046). A test with `cp != ' '` on 60 books at 14 pt: early 687 to 176, lone 24 to 5, wide gaps 19 % fewer.
+- **Letters outside the page** (485 / 1,986 / 5,837): the lost text above, and a large negative `text-indent` (-8em) when the left margin beside it was made smaller.
+- **Words cut in narrow table columns** (2,900 / 11,702 / 32,902).
+- **Lines over each other** with a small `line-height` of the book in headings (98 / 431 / 442).
+- Small: text over table borders (35 books), empty pages (24 at 14 pt).
+
 New after the night of 2026-12-22:
 
 - **An underline has gaps between the words** of justified text.
@@ -252,6 +261,8 @@ XO_MEM_TRACE=1 build/xo/bin/xo-render ...             # layout block split: engi
 ```
 
 A layout change must give the same pages at `--work 64` and `--work 100` on the whole corpus (303 EPUB files; the folder is in `xoreader/NOTES.local.md`).
+
+**The page check** looks for pages that are wrong, not only different: `scripts/check-pages.py FOLDER` runs `xo-check` (its first lines explain the kinds of faults) at 10, 14 and 20 pt. The complete library takes 7 minutes (3.5 million pages). The report and a picture of the first fault of each kind and book are in `out/check/`. It has names of books: not for git. Run it after a change of the layout, and compare the table at its end. It is not part of `test.sh`.
 
 ## 4. X4 device
 
@@ -350,6 +361,7 @@ These numbers come from the "spike", with another memory set-up. Section 2 has t
 54. **`pngle_feed` can leave bytes.** They must come again before the next ones, or a PNG with many parts fails when a read ends in a header. Other decoders with a "consumed" result work in the same way: look at it.
 55. **The firmware does not use the engine's copy of expat, but CrossPoint's `lib/expat`** (another version; `XO_EXTERNAL_EXPAT`). Do not patch expat. Build the firmware before a commit, also for a change that the host tests cover.
 56. **Technical books are a test of their own:** many font sizes and styles, small images in lines, tables, code. With tables for 6 styles, a chapter read font tables 2,584 times (3.8 s). The number is in `platformio.ini` (`XO_MAX_STYLES`), not only in `CpFont.h`. The `[IO] prep` line has "tables loaded N times": a high number is a warning.
+62. **A place in the page data does not mean that the reader sees the text.** `tests/places.py` found 0 wrong words, but lines of 4,000 px left the page. `xo-check` compares the ink with the page. It needs an empty cache: pages from a cache have no `lineProbe` data (it stops with "no line was compared").
 61. **A limit on a cost makes bad choices equal.** In `evenLines`, one word alone on a line and two words with a very wide gap both had the highest cost, and the word stood alone with an uneven edge. One word alone now always costs more. Seen first at 20 pt: test large text.
 60. **On the X4, count card accesses and divisions first.** A read or write costs about 1 ms, however short, and a search by name 10-20 ms. A 64-bit division costs more than 100 steps. The images were slow because of these three, not because of the decoder.
 59. **Look for chapters with 0 pages in the log of a test** (`NO PAGES`, and the count in the line `[PREP] book N ready`). On 2026-12-23 one chapter of 950 had none at the first try, because its text file was not unpacked (the first cause is not known: the log names the step now, and there is a second try). A summary script had counted it as image work.

@@ -1,0 +1,426 @@
+// xo-check: looks for pages that are wrong, not only different. It lays a
+// book out as the CrossPoint firmware does, computes the ink of every letter
+// of every page, and compares the lines with what the layout wanted.
+//
+//   xo-check [--size PT] [--cpfont DIR] [--out DIR] [--png N] BOOK.epub
+//
+// Kinds of faults:
+//   chapter   a chapter has an error, or a page does not open
+//   empty     a chapter has no pages (some books have files with no content)
+//   blank     a page has no text and no image
+//   edge      a justified line ends more than 4 px before the right edge
+//   over      a line ends more than 4 px after the right edge
+//   lone      one word alone on a justified line, although the next one fits
+//   early     a line that is not justified ends although the next word fits
+//   cut       a word of at most 14 letters is cut at the end of a line, without a hyphen
+//   touch     letters of two lines have ink on the same pixels (6 or more)
+//   near      a drop cap has less than 2 px to a letter of another line
+//   outside   ink of letters outside the page
+//   frame     an image or a border outside the page
+//   high      ink more than 10 px above the text area
+//   low       a line of text below the text area
+//   onimage   text over an image or over a border
+//   missing   no font has the character (a box shows)
+//
+// Output: "F kind chapter page x y w h text" for the first faults of each
+// kind (--examples), "M U+xxxx count" for missing characters, "P kind pages" (how many pages
+// have such a fault) and one line "S" with the totals. --png N: the first N faults of each kind as pictures.
+// scripts/check-pages.py runs it on many books.
+#include "../core/reader.h"
+
+#include <text/MissingGlyph.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <map>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include <sys/stat.h>
+
+#include "../core/png.h"
+
+using namespace freeink::book;
+
+namespace {
+
+std::unordered_map<uint32_t, LineIntent> intents;  // of the chapter, by place
+
+uint32_t decode(const char* s, uint32_t len, uint32_t& i) {
+  const auto b = [&](uint32_t k) { return static_cast<uint8_t>(k < len ? s[k] : 0); };
+  const uint8_t c = b(i);
+  if (c < 0x80) return ++i, c;
+  if (c < 0xE0) return i += 2, (c & 31u) << 6 | (b(i - 1) & 63u);
+  if (c < 0xF0) return i += 3, (c & 15u) << 12 | (b(i - 2) & 63u) << 6 | (b(i - 1) & 63u);
+  return i += 4, (c & 7u) << 18 | (b(i - 3) & 63u) << 12 | (b(i - 2) & 63u) << 6 | (b(i - 1) & 63u);
+}
+
+struct Ink {
+  bool known = false;
+  int w = 0, h = 0, x = 0, y = 0;
+  std::vector<std::pair<int16_t, int16_t>> pixels;  // with ink in black and white (>= 50 %)
+};
+
+struct Letter {
+  uint32_t cp;
+  int32_t from16, to16;
+};
+
+struct Line {
+  const LineIntent* intent = nullptr;
+  int32_t x = 0, baseline = 0, size = 0;
+  std::vector<Letter> letters;
+  std::string text;
+  int32_t end16() const { return letters.empty() ? x * 16 : letters.back().to16; }
+};
+
+struct Fault {
+  std::string kind;
+  int x, y, w, h;
+  std::string text;
+};
+
+class Checker {
+ public:
+  Checker(xo::Reader& reader, int width, int height) : reader_(reader), w_(width), h_(height), owner_(size_t(width) * height) {
+    family_ = const_cast<xo::CpFamily*>(reader.cpfont());
+  }
+
+  void page(const Page& page, std::vector<Fault>* faults) {
+    faults_ = faults;
+    lines_.clear();
+    large_.clear();
+    std::fill(owner_.begin(), owner_.end(), 0);
+    bool ink = page.imageCount > 0;
+    for (uint16_t r = 0; r < page.runCount; ++r) {
+      const PageTextRun& run = page.runs[r];
+      assign(page, run);
+      ink = draw(run, page) || ink;
+    }
+    if (!ink) add("blank", 0, 0, w_, h_, "");
+    for (uint16_t k = 0; k < page.imageCount; ++k) {
+      const PageImage& i = page.images[k];
+      if (i.x < 0 || i.y < 0 || i.x + i.width > w_ || i.y + i.height > h_) add("frame", i.x, i.y, i.width, i.height, "image");
+    }
+    images_.assign(page.images, page.images + page.imageCount);
+    for (const auto& [run, id] : large_) near(*run, id);
+    for (size_t k = 0; k < lines_.size(); ++k) checkLine(lines_[k], k + 1 < lines_.size() ? &lines_[k + 1] : nullptr);
+  }
+
+  uint64_t lines = 0, checked = 0, wide = 0;
+  std::map<uint32_t, uint32_t> missing;
+
+ private:
+  static bool letter(uint32_t cp) {
+    return (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') || (cp >= 0xC0 && cp < 0x2000 && cp != 0xD7 && cp != 0xF7);
+  }
+
+  void add(const char* kind, int x, int y, int w, int h, const std::string& text) {
+    faults_->push_back({kind, x, y, w, h, text});
+  }
+
+  // The line of a run: a new one where the layout started one, else the last
+  // one when the run is beside it.
+  void assign(const Page& page, const PageTextRun& run) {
+    const LineIntent* intent = nullptr;
+    if (run.place != PageTextRun::kNoPlace) {
+      const auto it = intents.find(page.firstChar + run.place);
+      if (it != intents.end()) intent = &it->second;
+    }
+    if (intent == nullptr && !lines_.empty()) {
+      const Line& last = lines_.back();
+      const bool beside = last.intent != nullptr && run.x > last.x + last.intent->width + 2;  // another table cell
+      if (!beside && std::abs(run.baselineY - last.baseline) < std::max<int>(last.size, run.sizePx) * 2 / 3 &&
+          run.x * 16 >= last.end16() - 32) {
+        return;
+      }
+    }
+    lines_.push_back({});
+    Line& line = lines_.back();
+    line.intent = intent;
+    line.x = run.x;
+    line.baseline = run.baselineY;
+    line.size = run.sizePx;
+    if (run.len <= 7 && run.place != PageTextRun::kNoPlace && run.sizePx > reader_.options().sizePx() * 3 / 2) {
+      large_.push_back({&run, static_cast<uint16_t>(lines_.size())});
+    }
+  }
+
+  // The ink of a drop cap (one or two letters in a run of their own), and the
+  // ink of other lines around it.
+  void near(const PageTextRun& run, uint16_t id) {
+    int32_t pen16 = run.x * 16;
+    for (uint32_t i = 0; i < run.len;) {
+      const uint32_t cp = decode(run.text, run.len, i);
+      const Ink& ink = inkOf(cp, run.sizePx, run.styleFlags);
+      const int x0 = ((pen16 + 8) >> 4) + ink.x, y0 = run.baselineY + ink.y;
+      for (const auto& [dx, dy] : ink.pixels) {
+        for (int y = y0 + dy - 1; y <= y0 + dy + 1; ++y) {
+          for (int x = x0 + dx - 1; x <= x0 + dx + 1; ++x) {
+            if (x < 0 || y < 0 || x >= w_ || y >= h_) continue;
+            const uint16_t o = owner_[size_t(y) * w_ + x];
+            if (o == 0 || o == id) continue;
+            return add("near", x - 10, y - 10, 20, 20, lines_[id - 1].text + " | " + lines_[o - 1].text);
+          }
+        }
+      }
+      pen16 += family_->fine()->advance16(cp, run.sizePx, run.styleFlags);
+    }
+  }
+
+  const Ink& inkOf(uint32_t cp, uint16_t sizePx, uint8_t style) {
+    Ink*& ink = inks_[uint64_t(cp) << 24 | uint64_t(sizePx) << 4 | (style & 3)];
+    if (ink != nullptr) return *ink;
+    ink = new Ink;
+    const auto* g = family_->face(style & 3)->rasterize(cp, sizePx);
+    if (g == nullptr) return *ink;
+    ink->known = true;
+    ink->w = g->width, ink->h = g->height, ink->x = g->xoff, ink->y = g->yoff;
+    for (int y = 0; y < g->height; ++y) {
+      for (int x = 0; x < g->width; ++x) {
+        if (g->pixels[y * g->width + x] >= 128) ink->pixels.push_back({int16_t(x), int16_t(y)});
+      }
+    }
+    return *ink;
+  }
+
+  // The pen moves as in PageRenderer::renderText.
+  bool draw(const PageTextRun& run, const Page& page) {
+    if (run.styleFlags & kStyleInvisible) return true;
+    Line& line = lines_.back();
+    const auto id = static_cast<uint16_t>(lines_.size());
+    int32_t pen16 = run.x * 16;
+    uint32_t prev = 0;
+    uint16_t kernAt = 0;
+    uint32_t skip = run.kernCount > 0 ? run.kerns[0] : UINT32_MAX;
+    bool any = false;
+    if (!line.text.empty() && run.x * 16 > line.end16() + run.sizePx * 2) line.text += ' ';
+    line.text.append(run.text, run.len);
+    for (uint32_t i = 0; i < run.len;) {
+      const uint32_t cp = decode(run.text, run.len, i);
+      int32_t kern = 0;
+      if (skip == 0) {
+        kern = static_cast<int8_t>(run.kerns[kernAt * 2 + 1]);
+        ++kernAt;
+        skip = kernAt < run.kernCount ? run.kerns[kernAt * 2] : UINT32_MAX;
+      } else if (skip != UINT32_MAX) {
+        --skip;
+      }
+      if (prev != 0) pen16 += run.kerns != nullptr ? kern : family_->fine()->kerning16(prev, cp, run.sizePx, run.styleFlags);
+      const int32_t penX = pen16 >= 0 ? (pen16 + 8) >> 4 : -((-pen16 + 8) >> 4);
+      const Ink& ink = inkOf(cp, run.sizePx, run.styleFlags);
+      const int32_t from16 = pen16;
+      if (!ink.known && missingGlyph::showsBox(cp)) {
+        ++missing[cp];
+        char name[16];
+        snprintf(name, sizeof(name), "U+%04X", cp);
+        add("missing", penX, run.baselineY - run.sizePx, run.sizePx, run.sizePx, name);
+        pen16 += missingGlyph::advance16(run.sizePx) + run.letterSpacingQ * 4;
+        prev = 0;
+        any = true;
+      } else {
+        any = any || !ink.pixels.empty();
+        paint(ink, penX + ink.x, run.baselineY + ink.y, id, page, line);
+        pen16 += family_->fine()->advance16(cp, run.sizePx, run.styleFlags) + run.letterSpacingQ * 4;
+        prev = cp;
+      }
+      line.letters.push_back({cp, from16, pen16});
+    }
+    const int bottom = h_ - reader_.params().marginBottom;
+    if (any && run.baselineY > bottom) add("low", run.x, run.baselineY - run.sizePx, 40, run.sizePx, line.text);
+    return any;
+  }
+
+  void paint(const Ink& ink, int x0, int y0, uint16_t id, const Page& page, const Line& line) {
+    int touched = 0, outside = 0, tx = 0, ty = 0;
+    for (const auto& [dx, dy] : ink.pixels) {
+      const int x = x0 + dx, y = y0 + dy;
+      if (x < 0 || y < 0 || x >= w_ || y >= h_) {
+        ++outside;
+        continue;
+      }
+      uint16_t& o = owner_[size_t(y) * w_ + x];
+      if (o != 0 && o != id) {
+        ++touched;
+        tx = x, ty = y;
+      }
+      o = id;
+    }
+    if (outside == 0 && !ink.pixels.empty() && y0 < reader_.params().marginTop - 10) add("high", x0, y0, ink.w, ink.h, line.text);
+    if (outside > 0) add("outside", x0, y0, ink.w, ink.h, line.text);
+    if (touched > 5) add("touch", tx - 8, ty - 8, 16, 16, line.text + " (" + std::to_string(touched) + " px)");
+    for (uint16_t k = 0; k < page.imageCount; ++k) {
+      const PageImage& i = page.images[k];
+      if (x0 + ink.w > i.x + 2 && x0 < i.x + i.width - 2 && y0 + ink.h > i.y + 2 && y0 < i.y + i.height - 2 && !ink.pixels.empty()) {
+        add("onimage", x0, y0, ink.w, ink.h, line.text);
+      }
+    }
+  }
+
+  void checkLine(const Line& line, const Line* next) {
+    ++lines;
+    if (line.intent == nullptr || line.letters.empty()) return;
+    ++checked;
+    const LineIntent& want = *line.intent;
+    // The end of the last letter that is no space.
+    int32_t end16 = line.x * 16;
+    for (const Letter& l : line.letters) {
+      if (l.cp != ' ') end16 = l.to16;
+    }
+    // An image in the line can be its end.
+    for (const auto& i : images_) {
+      if (i.width <= 3 || i.x + i.width > line.x + want.width + 2) continue;  // a border, or beside the text
+      if (i.y <= line.baseline && i.y + i.height >= line.baseline - line.size && i.x * 16 >= end16 - 32) {
+        end16 = std::max<int32_t>(end16, (i.x + i.width) * 16);
+      }
+    }
+    const bool image = end16 > line.letters.back().to16;
+    const int32_t end = end16 / 16, edge = line.x + want.width;  // centered: not the real edge, but the width counts
+    const int top = line.baseline - line.size;
+    if (end > edge + 4) return add("over", edge, top, end - edge, line.size + 6, line.text);
+    if (want.last) return;
+    const int32_t space16 = family_->fine()->advance16(' ', static_cast<uint16_t>(line.size), 0);
+    if (next != nullptr && next->intent != nullptr && next->intent->place == want.end && letter(line.letters.back().cp) &&
+        letter(next->letters.front().cp)) {
+      int n = 0;
+      for (size_t k = line.letters.size(); k-- > 0 && letter(line.letters[k].cp);) ++n;
+      for (size_t k = 0; k < next->letters.size() && letter(next->letters[k].cp); ++k) ++n;
+      if (n <= 14 && !image) add("cut", line.x, top, end - line.x, line.size + 6, line.text + " | " + next->text);
+    }
+    if (want.justified && want.gaps > 0) {
+      if (want.leftover > 0 && end < edge - 4) add("edge", end, top, edge - end, line.size + 6, line.text);
+      if (want.leftover * 16 / static_cast<int32_t>(want.gaps) > space16 * 4) ++wide;
+      return;
+    }
+    if (next == nullptr || next->intent == nullptr) return;
+    // The first word of the next line: would it fit here?
+    int32_t word16 = 0;
+    size_t words = 1;
+    for (size_t k = 1; k < next->letters.size(); ++k) {
+      const Letter &a = next->letters[k - 1], &b = next->letters[k];
+      if (a.cp == ' ' || b.from16 > a.to16 + space16 / 2) ++words;
+    }
+    const Letter* before = nullptr;
+    for (const Letter& l : next->letters) {
+      if (l.cp == ' ' || (before != nullptr && l.from16 > before->to16 + space16 / 2)) break;
+      before = &l;
+      word16 = l.to16 - next->x * 16;
+    }
+    const uint32_t lastCp = line.letters.back().cp;
+    const bool joined = lastCp == '-' || lastCp == 0x2010 || lastCp >= 0x2012;  // a hyphen, a dash, CJK: other rules
+    if (joined || word16 == 0 || end16 + space16 + word16 > (edge - 4) * 16) return;
+    // The word that goes up must not leave another one alone.
+    if (want.justified && words < 3 && !next->intent->last) return;
+    add(want.justified ? "lone" : "early", line.x, top, want.width, line.size + 6, line.text + " | " + next->text);
+  }
+
+  xo::Reader& reader_;
+  xo::CpFamily* family_;
+  int w_, h_;
+  std::vector<uint16_t> owner_;  // the line whose ink a pixel has
+  std::unordered_map<uint64_t, Ink*> inks_;
+  std::vector<Line> lines_;
+  std::vector<std::pair<const PageTextRun*, uint16_t>> large_;  // the drop caps of the page, their lines
+  std::vector<PageImage> images_;
+  std::vector<Fault>* faults_ = nullptr;
+};
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  xo::Options options;
+  std::string outDir = "out/check", book;
+  uint32_t examples = 3, pictures = 0;
+  for (int a = 1; a < argc; ++a) {
+    const std::string arg = argv[a];
+    if (arg == "--size" && a + 1 < argc) options.sizePt = static_cast<uint16_t>(atoi(argv[++a]));
+    else if (arg == "--cpfont" && a + 1 < argc) options.cpfontDir = argv[++a];
+    else if (arg == "--out" && a + 1 < argc) outDir = argv[++a];
+    else if (arg == "--png" && a + 1 < argc) pictures = static_cast<uint32_t>(atoi(argv[++a]));
+    else if (arg == "--examples" && a + 1 < argc) examples = static_cast<uint32_t>(atoi(argv[++a]));
+    else if (arg[0] != '-') book = arg;
+    else return fprintf(stderr, "unknown option %s\n", arg.c_str()), 2;
+  }
+  if (book.empty()) return fprintf(stderr, "see the top of sim/headless/xo_check.cpp\n"), 2;
+  mkdir(outDir.c_str(), 0755);
+  options.cacheDir = outDir + "/check-cache";
+  std::filesystem::remove_all(options.cacheDir);  // pages from a cache have no intents
+  mkdir(options.cacheDir.c_str(), 0755);
+  // The set-up of the firmware, as xo-render --crosspoint.
+  options.keptGlyphStore = 18 * 1024;
+  options.leanMemory = true;
+  xo::Reader reader;
+  xo::ArenaBudget b = reader.budget();
+  b.layout = 0;
+  b.render = 28 * 1024;
+  b.sheet = 42 * 1024;
+  b.index = 8 * 1024;
+  reader.setBudget(b);
+  std::vector<uint8_t> lent(64 * 1024);
+  reader.setLayoutScratch(lent.data(), lent.size());
+  std::string error;
+  if (!reader.open(book, options, &error)) {
+    printf("E %s\n", error.c_str());
+    return 1;
+  }
+  lineProbe = [](const LineIntent& line) { intents[line.place] = line; };
+  Checker checker(reader, options.pageWidth, options.pageHeight);
+  std::map<std::string, uint32_t> count, pagesWith;
+  uint64_t pages = 0;
+  const auto report = [&](const Fault& f, size_t c, uint32_t p) {
+    const uint32_t n = count[f.kind]++;
+    if (n < examples) {
+      std::string text = f.text.substr(0, 160);
+      std::replace(text.begin(), text.end(), '\n', ' ');
+      printf("F %s %zu %u %d %d %d %d %s\n", f.kind.c_str(), c, p, f.x, f.y, f.w, f.h, text.c_str());
+    }
+    return n;
+  };
+  for (size_t c = 0; c < reader.chapterCount(); ++c) {
+    intents.clear();
+    const xo::ChapterInfo info = reader.layoutChapter(c);
+    if (info.status != BookStatus::Ok || info.pages == 0) {
+      report({info.status == BookStatus::Ok ? "empty" : "chapter", 0, 0, 0, 0, "status " + std::to_string(static_cast<int>(info.status)) + ", " + std::to_string(info.pages) + " pages"}, c, 0);
+    }
+    for (uint32_t p = 0; p < info.pages; ++p) {
+      if (!reader.beginPage(c, p)) {
+        report({"chapter", 0, 0, 0, 0, "the page does not open"}, c, p);
+        continue;
+      }
+      ++pages;
+      std::vector<Fault> faults;
+      checker.page(reader.openPageData(), &faults);
+      std::vector<std::pair<std::string, Fault>> draw;
+      std::map<std::string, bool> here;
+      for (const Fault& f : faults) {
+        const uint32_t n = report(f, c, p);
+        if (n < pictures && !here[f.kind]) draw.push_back({f.kind + std::to_string(n), f});
+        here[f.kind] = true;
+      }
+      for (const auto& k : here) ++pagesWith[k.first];
+      reader.endPage();
+      for (const auto& [name, f] : draw) {
+        xo::Image image;
+        if (!reader.renderPage(c, p, &image)) continue;
+        for (int y = f.y - 3; y < f.y + f.h + 3; ++y) {
+          for (int x = f.x - 3; x < f.x + f.w + 3; ++x) {
+            const bool border = y < f.y - 1 || y > f.y + f.h || x < f.x - 1 || x > f.x + f.w;
+            if (border && x >= 0 && y >= 0 && x < image.width && y < image.height) image.gray[size_t(y) * image.width + x] = 130;
+          }
+        }
+        xo::writeGrayPng(outDir + "/" + name + ".png", image.gray.data(), image.width, image.height);
+      }
+    }
+  }
+  for (const auto& [cp, n] : checker.missing) printf("M U+%04X %u\n", cp, n);
+  for (const auto& [kind, n] : pagesWith) printf("P %s %u\n", kind.c_str(), n);
+  printf("S chapters %zu pages %llu lines %llu checked %llu wide %llu", reader.chapterCount(), (unsigned long long)pages,
+         (unsigned long long)checker.lines, (unsigned long long)checker.checked, (unsigned long long)checker.wide);
+  for (const auto& [kind, n] : count) printf(" %s %u", kind.c_str(), n);
+  printf("\n");
+  if (checker.lines > 0 && checker.checked == 0) return printf("E no line was compared\n"), 1;
+  return 0;
+}

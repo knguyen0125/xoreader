@@ -98,6 +98,21 @@ constexpr uint8_t kStyleInvisible = 1u << 7;
 // XOReader: a run with a line through it (in the layout, the bit has another meaning).
 constexpr uint8_t kStyleLineThrough = 1u << 6;
 
+#if !defined(ARDUINO)
+// XOReader, host only (sim/headless/xo_check.cpp): what the layout wants for
+// each line, to compare with the finished page.
+struct LineIntent {
+  uint32_t place;     // of its first character in the chapter's text
+  uint32_t end;       // after its last character
+  int32_t width;      // from the start of the line to the edge
+  int32_t leftover;   // of the width, before the gaps get wider
+  uint32_t gaps;
+  bool justified;     // the paragraph's alignment
+  bool last;          // of the paragraph, or before a <br>
+};
+extern void (*lineProbe)(const LineIntent& line);
+#endif
+
 struct PageTextRun {
   const char* text;
   uint16_t len;        // bytes of UTF-8

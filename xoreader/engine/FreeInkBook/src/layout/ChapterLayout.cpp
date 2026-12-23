@@ -33,6 +33,10 @@
 namespace freeink {
 namespace book {
 
+#if !defined(ARDUINO)
+void (*lineProbe)(const LineIntent& line) = nullptr;
+#endif
+
 namespace {
 
 // Fixed working-set sizes. These bound layout memory regardless of chapter
@@ -3158,6 +3162,22 @@ class LayoutEngine : public XmlHandler {
       // RTL first-line indent comes off the right edge: shift line body left.
       // (x already excludes textIndent; the line simply starts at the margin.)
     }
+
+#if !defined(ARDUINO)
+    if (lineProbe != nullptr && !paraRtl_) {
+      uint32_t lastByte = rec.end - 1;
+      while (lastByte > rec.start && (static_cast<uint8_t>(parText_[lastByte]) & 0xC0) == 0x80) --lastByte;
+      // Spaces at the start of the line can be a run or not: both places count.
+      for (uint32_t at = rec.start; at < rec.end; ++at) {
+        const uint16_t place = placeInPage(at, rec.end);
+        if (place != PageTextRun::kNoPlace) {
+          lineProbe({pageFirstChar_ + place, placeOf(lastByte) + 1, maxWidth, leftover, gaps, para_.align == TextAlign::Justify,
+                     (rec.flags & kLineLast) != 0});
+        }
+        if (parText_[at] != ' ') break;
+      }
+    }
+#endif
 
     // --- emit in visual order -------------------------------------------------
     for (uint32_t v = 0; v < segCount; ++v) {
