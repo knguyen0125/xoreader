@@ -66,6 +66,20 @@ The file format is the same (`.cpfont` version 4), so XOReader also reads the fo
 | Equal images | stored once: Chinese letters are the same in regular and italic | stored for each style |
 | Bitter at 14 pt | 1.4 MB, with CJK 17 MB | 1.4 MB, with CJK 24 MB |
 
+## The Noto Sans in the firmware
+
+`src/flash-extra.ts` adds the letters that CrossPoint's Noto Sans lacks. The sizes are for 12, 14, 16 and 18 pt, measured on 2026-12-24:
+
+| Content | Characters | Flash |
+|---|---|---|
+| Small capitals and figures, four styles (in use) | 199 | 125 KB |
+| Small capitals only | 169 | 106 KB |
+| Small capitals only, without the Central European letters | 108 | 71 KB |
+| Small capitals only, regular style | 169 | 25 KB |
+| Small capitals only, a to z | 26 | 19 KB |
+
+The old-style and fraction figures cost only 18 KB, so they stay. If flash gets short, remove bold italic first: about 31 KB, and small capitals in bold italic are very rare. `XoFlashFont.cpp` must then accept a style without these letters. Not included: Cyrillic small capitals (about 39 KB more), and large capitals for drop caps (about 59 KB more).
+
 ## Files
 
 | File | Content |
