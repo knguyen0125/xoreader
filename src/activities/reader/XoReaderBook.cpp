@@ -738,7 +738,9 @@ FrameTarget XoReaderBook::frame(const GfxRenderer& renderer, const FrameFormat f
   return target;
 }
 
-bool XoReaderBook::drawPage(GfxRenderer& renderer, size_t index, uint32_t page, const bool base) {
+bool XoReaderBook::drawPage(GfxRenderer& renderer, size_t index, uint32_t page, const bool base,
+                            const bool grays) {
+  grayPageOpen_ = false;
   if (renderer.getFrameBuffer() == nullptr) return false;
   const uint32_t t0 = millis();
   const IoStats io0 = gIo;
@@ -758,8 +760,11 @@ bool XoReaderBook::drawPage(GfxRenderer& renderer, size_t index, uint32_t page, 
   drawnImages_ = reader_->openPageHasImages();
   drawHighlights(renderer, index);
   const size_t storeUsed = fonts_->pageStoreUsed(), storeCap = fonts_->pageStoreCap();
-  reader_->endPage();
-  releaseFlashImages();
+  grayPageOpen_ = grays && (base || drawnImages());
+  if (!grayPageOpen_) {
+    reader_->endPage();
+    releaseFlashImages();
+  }
   logHeap("after draw");
   logIo("draw", io0, fs0, fonts_->stats());
   LOG_DBG("XO", "[PAGE] ch %u p %u drawn in %u ms, glyph store %u/%u B", static_cast<unsigned>(index),
@@ -768,36 +773,70 @@ bool XoReaderBook::drawPage(GfxRenderer& renderer, size_t index, uint32_t page, 
   return status == freeink::book::BookStatus::Ok;
 }
 
-bool XoReaderBook::drawPageGrays(GfxRenderer& renderer, const size_t index, const uint32_t page, const bool text,
-                                 const std::function<void()>& drawOver) {
+void XoReaderBook::drawPageGrays(GfxRenderer& renderer, const size_t index, const bool text,
+                                 const std::function<void()>& drawOver, const std::function<bool()>& pressed) {
+  if (!grayPageOpen_) {
+    renderer.waitRefreshComplete();
+    renderer.cleanupGrayscaleWithFrameBuffer();
+    return;
+  }
+  grayPageOpen_ = false;
   const uint32_t t0 = millis();
-  bool opened = false;
-  withFrameBufferScratch(renderer, *reader_, [&] { opened = reader_->beginPage(index, page); });
-  if (opened) {
-    FrameTarget target = frame(renderer, FrameFormat::X4GrayLsb);
-    const auto parts = text ? xo::Reader::Parts::All : xo::Reader::Parts::ImagesOnly;
+  FrameTarget target = frame(renderer, FrameFormat::X4GrayLsb);
+  bool drawn = false;
+  const auto plane = [&](const FrameFormat format) {
+    drawn = true;
+    target.format = format;
     renderer.clearScreen(0x00);
-    reader_->drawOpenPage(target, parts);
+    reader_->drawOpenPage(target, text ? xo::Reader::Parts::All : xo::Reader::Parts::ImagesOnly);
+  };
+  // The black and white refresh can still run: the X4 has its data. Both
+  // planes are drawn meanwhile. The first one waits in pieces of 8 KB, or, with
+  // too little memory, it is drawn after the refresh.
+  constexpr uint32_t kHeapLeft = 30000;
+  bool kept = false;
+  bool stop = pressed();
+  if (!stop && display.refreshBusy() && ESP.getFreeHeap() >= renderer.getBufferSize() + kHeapLeft) {
+    plane(FrameFormat::X4GrayMsb);
+    kept = renderer.storeBwBuffer();
+    stop = pressed();
+  }
+  if (!stop) {
+    plane(FrameFormat::X4GrayLsb);
+    while (!(stop = pressed()) && display.refreshBusy()) delay(2);
+  }
+  const uint32_t t1 = millis();
+  uint32_t t2 = t1;
+  if (!stop) {
+    renderer.waitRefreshComplete();
+    t2 = millis();
     renderer.copyGrayscaleLsbBuffers();
-    target.format = FrameFormat::X4GrayMsb;
-    renderer.clearScreen(0x00);
-    reader_->drawOpenPage(target, parts);
+    if (kept) {
+      renderer.restoreBwBuffer(false);  // the first plane
+      kept = false;
+    } else {
+      plane(FrameFormat::X4GrayMsb);
+    }
     renderer.copyGrayscaleMsbBuffers();
-    const uint32_t t1 = millis();
-    renderer.displayGrayBuffer();
-    const uint32_t t2 = millis();
+  }
+  const uint32_t t3 = millis();
+  if (!stop) renderer.displayGrayBuffer();
+  const uint32_t t4 = millis();
+  if (kept) renderer.restoreBwBuffer(false);  // frees it
+  if (drawn) {
     target.format = text ? FrameFormat::X4Bw : FrameFormat::X4Sharp;
     renderer.clearScreen();
     reader_->drawOpenPage(target);
     drawHighlights(renderer, index);
-    reader_->endPage();
-    drawOver();
-    renderer.cleanupGrayscaleWithFrameBuffer();
-    LOG_DBG("XO", "[PAGE] grays of %s: planes %u ms, refresh %u ms, restore %u ms", text ? "the page" : "images",
-            static_cast<unsigned>(t1 - t0), static_cast<unsigned>(t2 - t1), static_cast<unsigned>(millis() - t2));
   }
+  reader_->endPage();
   releaseFlashImages();
-  return opened;
+  if (drawn) drawOver();
+  renderer.waitRefreshComplete();
+  renderer.cleanupGrayscaleWithFrameBuffer();
+  LOG_DBG("XO", "[PAGE] grays of %s: %sbefore the refresh ended %u ms, planes %u ms, refresh %u ms, restore %u ms",
+          text ? "the page" : "images", stop ? "stopped, " : "", static_cast<unsigned>(t2 - t0),
+          static_cast<unsigned>(t3 - t2), static_cast<unsigned>(t4 - t3), static_cast<unsigned>(millis() - t4));
 }
 
 void XoReaderBook::readLinks() {

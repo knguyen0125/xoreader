@@ -259,7 +259,7 @@ class EpubReaderActivity final : public ReaderActivity {
   // it takes longer than kXoBoxAfterMs. False: the end of the book.
   bool openChapterXo(XoReaderBook& book);
   // The page on the screen, drawn into the frame buffer again (no refresh).
-  void redrawPageXo(XoReaderBook& book, bool statusBar);
+  void redrawPageXo(XoReaderBook& book, bool statusBar, bool grays = false);
   void showGrayPageXo(XoReaderBook& book);
   // While the reader reads: completes this chapter and prepares the next ones
   // (render task). prepareTickXo() asks for it in the main loop, and

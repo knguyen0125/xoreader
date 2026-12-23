@@ -107,14 +107,17 @@ class XoReaderBook {
   void trimMemory();
   // Draws page `page` of chapter `index` into the renderer's frame buffer
   // (black and white, portrait). The caller refreshes the display. `base`: the
-  // first frame of a page in gray levels, then drawPageGrays() after its refresh.
-  bool drawPage(GfxRenderer& renderer, size_t index, uint32_t page, bool base = false);
+  // first frame of a page in gray levels. `grays`: drawPageGrays() comes next,
+  // so the page stays open when it has grays.
+  bool drawPage(GfxRenderer& renderer, size_t index, uint32_t page, bool base = false, bool grays = false);
   // Shows the gray levels over that frame, then puts the frame back into the
   // frame buffer; `drawOver` draws what is not the page's (status bar). `text`:
   // also the gray edges of the text (after base = true), else only the images.
   // An image always needs this: in the first frame all its grays are black.
-  bool drawPageGrays(GfxRenderer& renderer, size_t index, uint32_t page, bool text,
-                     const std::function<void()>& drawOver);
+  // The refresh of the first frame can still run (displayBufferAsync). A press
+  // (`pressed`) ends the work early.
+  void drawPageGrays(GfxRenderer& renderer, size_t index, bool text, const std::function<void()>& drawOver,
+                     const std::function<bool()>& pressed);
   // The page that drawPage drew last has an image.
   bool drawnImages() const { return drawnImages_ && !layout_.dotImages; }
 
@@ -217,6 +220,7 @@ class XoReaderBook {
   uint32_t drawnTextFrom_ = 0;
   uint32_t drawnTextEnd_ = 0;
   bool drawnImages_ = false;
+  bool grayPageOpen_ = false;  // drawPage left the page open for drawPageGrays
   std::vector<Link> links_;
   bool cacheDeleted_ = false;
   xo::Reader::PanelPlace place_;

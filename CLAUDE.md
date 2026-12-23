@@ -219,6 +219,7 @@ New after the night of 2026-12-22:
 - **Characters for the font builder** (count of 632 books): `XO-Bitter` has no U+21A9 (the back arrow of notes, 89 books; the CJK families have it), U+22EE (12) and mathematical signs. No family has U+2308-U+230B, U+2460-U+2465 and U+02DC.
 - **Two of the 632 books have a chapter whose file is missing.** That chapter cannot open.
 - **Battery use of the background work** is not measured.
+- **The faster gray step is not measured on the X4** (`drawPageGrays`, 2026-12-23). The planes are drawn while the first refresh runs (`displayBufferAsync`), and the page stays open from the first frame. Expected: the grays about 0.17 s after the page shows, before 0.36 s. Look at the `[PAGE] grays` lines and at the pages (ghosts, wrong grays), also after fast page turns and on image pages.
 - **Not tested on the X4 yet:** "Go to %", which now goes to the page and not only to the chapter start.
 - **"Links and Footnotes" was missing in the menu once** (2026-12-22): Confirm was pressed while the "Indexing" box showed. Likely the menu was built before the links of the page were read. Not examined further.
 - **Old test output:** `~/Projects/crosspoint-plugin/out` holds 48 GB. Delete it only if Human says so.

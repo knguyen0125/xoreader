@@ -4014,7 +4014,7 @@ void EpubReaderActivity::renderBookXo(const int marginTop, const int marginRight
   xoDrawnSerial = book->serial();
   xoDrawnSpine = currentSpineIndex;
   xoDrawnPage = section->currentPage;
-  redrawPageXo(*book, true);
+  redrawPageXo(*book, true, true);
   currentPageVisibleOffset.reset();
   if (xoKeptText.has_value() && xoDrawnSpine == xoKeptSpine && xoDrawnPage == xoKeptPage) {
     currentPageVisibleOffset = xoKeptText;
@@ -4041,22 +4041,27 @@ void EpubReaderActivity::renderBookXo(const int marginTop, const int marginRight
 }
 
 // The page in gray levels: the black and white frame, then the grays in a
-// second, short refresh: of images, and of the text when the setting is on. A
-// press that came meanwhile goes first.
+// second, short refresh: of images, and of the text when the setting is on. On
+// the X4 the engine draws the grays while the first refresh runs. A press goes
+// first.
 void EpubReaderActivity::showGrayPageXo(XoReaderBook& book) {
-  if (pagesUntilFullRefresh <= 1) {
-    renderer.displayBuffer(HalDisplay::HALF_REFRESH);
-    renderer.preconditionGrayscale();
+  const bool clean = pagesUntilFullRefresh <= 1;
+  if (clean) {
     pagesUntilFullRefresh = SETTINGS.getRefreshFrequency();
   } else {
-    renderer.displayGrayscaleBase(HalDisplay::FAST_REFRESH);
     pagesUntilFullRefresh--;
   }
-  if (pendingManualTurn != 0 || buttonContactClosed() ||
-      !book.drawPageGrays(renderer, static_cast<size_t>(xoDrawnSpine), static_cast<uint32_t>(xoDrawnPage),
-                          SETTINGS.smoothText != 0, [this] { renderStatusBar(); })) {
-    renderer.cleanupGrayscaleWithFrameBuffer();
+  if (!gpio.deviceIsX3() && renderer.supportsAsyncRefresh() && renderer.grayscaleCapabilities().asyncBase) {
+    renderer.displayBufferAsync(clean ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH);
+  } else if (clean) {
+    renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+    renderer.preconditionGrayscale();
+  } else {
+    renderer.displayGrayscaleBase(HalDisplay::FAST_REFRESH);
   }
+  const auto pressed = [this] { return pendingManualTurn != 0 || buttonContactClosed(); };
+  book.drawPageGrays(renderer, static_cast<size_t>(xoDrawnSpine), SETTINGS.smoothText != 0,
+                     [this] { renderStatusBar(); }, pressed);
 }
 
 bool EpubReaderActivity::openChapterXo(XoReaderBook& book) {
@@ -4137,16 +4142,16 @@ bool EpubReaderActivity::openChapterXo(XoReaderBook& book) {
   }
 }
 
-void EpubReaderActivity::redrawPageXo(XoReaderBook& book, const bool statusBar) {
+void EpubReaderActivity::redrawPageXo(XoReaderBook& book, const bool statusBar, const bool grays) {
+  if (statusBar) updateTocXo(book);  // before the page is open
   renderer.clearScreen();
   book.setHighlights(static_cast<size_t>(xoDrawnSpine), xoDrawnSpine == currentSpineIndex ? clippingsXo() : std::vector<XoReaderBook::Range>{});
   if (!book.drawPage(renderer, static_cast<size_t>(xoDrawnSpine), static_cast<uint32_t>(xoDrawnPage),
-                     SETTINGS.smoothText != 0)) {
+                     SETTINGS.smoothText != 0, grays)) {
     LOG_ERR("ERS", "XOReader could not draw ch %d p %d", xoDrawnSpine, xoDrawnPage);
   }
   if (statusBar) {
     updateBookmarkFlag();
-    updateTocXo(book);
     renderStatusBar();
   }
   pageBufferStale = false;
