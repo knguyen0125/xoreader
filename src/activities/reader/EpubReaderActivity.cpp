@@ -4199,7 +4199,7 @@ void EpubReaderActivity::prepareTickXo() {
       xoPrepareRequested.load() || isAtEndOfBook() || bleturner::holdsHeap()) {
     return;
   }
-  if (xoPreparedSpine == currentSpineIndex && !section->xoMoreToCome() && !pageBufferStale) return;
+  if (xoPreparedSpine == currentSpineIndex && xoPreparedAhead == SETTINGS.prepareAhead && !section->xoMoreToCome() && !pageBufferStale) return;
   const unsigned long now = millis();
   if (now - lastRenderCompleteMs < kXoIdleMs || now - xoStoppedMs.load() < kXoIdleMs) return;
   if (buttonContactClosed() || anyButtonPressed() || pendingManualTurn != 0 || RenderLock::peek()) return;
@@ -4225,11 +4225,17 @@ bool EpubReaderActivity::prepareXo() {
   xoPreparing = true;
   bool usedScreen = false;
   const bool done = book->prepareAhead(
-      renderer, static_cast<size_t>(currentSpineIndex), [this] { return xoStop.load() || RenderLock::contended(); },
+      renderer, static_cast<size_t>(currentSpineIndex),
+      SETTINGS.prepareAhead == CrossPointSettings::PREPARE_1   ? 1
+      : SETTINGS.prepareAhead == CrossPointSettings::PREPARE_4 ? 4
+      : SETTINGS.prepareAhead == CrossPointSettings::PREPARE_BOOK ? xo::PreparePlan::kWholeBook
+                                                                  : 2,
+      [this] { return xoStop.load() || RenderLock::contended(); },
       &usedScreen);
   setPagesXo(*book);
   if (done) {
     xoPreparedSpine = currentSpineIndex;
+    xoPreparedAhead = SETTINGS.prepareAhead;
   } else {
     xoStoppedMs = millis();
   }

@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "prepare_plan.h"
 #include "reader.h"  // xo::Reader (XoReaderCore)
 
 class GfxRenderer;
@@ -88,18 +89,18 @@ class XoReaderBook {
   bool openChapter(GfxRenderer& renderer, size_t index, const Want& want, uint32_t limitMs);
   const xo::ChapterInfo& chapter(size_t index) { return reader_->findChapter(index); }
 
-  // Completes chapter `current`, then lays out the next kChaptersAhead ones,
-  // with their images. `stop` is asked all the time; after it says yes, the
+  // Completes chapter `current`, then lays out chapters around it, with their
+  // images: `ahead` after it and one before (xo::PreparePlan). `stop` is asked all the time; after it says yes, the
   // work ends in a moment and the next call goes on with it. True: nothing
   // is left to do. `usedScreen`: the frame buffer was used.
-  static constexpr size_t kChaptersAhead = 4;
   // The same for one chapter at a time (XoPrepareActivity): the book data
   // stays in memory until endPrepare(); draw no page of the book in between.
   // False: stopped.
   // images = false: only the text.
   bool prepareChapter(GfxRenderer& renderer, size_t index, const std::function<bool()>& stop, bool images = true);
   void endPrepare();
-  bool prepareAhead(GfxRenderer& renderer, size_t current, const std::function<bool()>& stop, bool* usedScreen);
+  bool prepareAhead(GfxRenderer& renderer, size_t current, unsigned ahead, const std::function<bool()>& stop,
+                    bool* usedScreen);
   // Frees the engine's rebuildable font memory (style tables, open font
   // files); they load again on use. For features that need memory for a
   // while (endnotes, dictionary), and before a layout when memory is low.

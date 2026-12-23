@@ -87,7 +87,7 @@ A *place* counts the characters of the XHTML body with all white space, without 
 | x, y | `i16` × 2 | Top left corner |
 | width, height | `u16` × 2 | On the page |
 | nameBytes | `u16` | |
-| name | bytes | Path in the EPUB. `#xo:rule...` is a black box: a table line, a border. |
+| name | bytes | Path in the EPUB. `#xo:rule` is a black box: a table line, a border. The next character is its style: `.` dotted, `-` dashed, `=` double. |
 
 **Link**
 

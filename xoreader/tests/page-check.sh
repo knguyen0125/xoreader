@@ -63,6 +63,12 @@ for word in Highline Lowline Tabone Tabend Farword Deepword Endheading; do
   n="$(grep -c "^W .* $word\$" "$D/places.txt")"
   [ "$n" = 1 ] || { echo "   the word $word is on $n pages"; bad=1; }
 done
+# A drop cap and the rest of its word are one word: the dictionary looks it up.
+"$BIN/xo-panel" --cpfont "$FONT" --places --out "$D/caps" "$D/dropcaps.epub" >"$D/caps.txt" 2>/dev/null
+for word in Where Winter Quiet Đèn Later Many Stop Perhaps Everything; do
+  grep -q "^W .* $word\$" "$D/caps.txt" || { echo "   the word $word with its drop cap is not one word"; bad=1; }
+done
+grep -q "^W .* Alamp\$" "$D/caps.txt" && { echo "   the letter A and the next word are one word"; bad=1; }
 grep -q '^S chapters 1 pages [5-9][0-9][0-9][0-9] ' "$D/onefile-20.txt" || { echo "   the book in one file: $(tail -1 "$D/onefile-20.txt" | cut -c1-80)"; bad=1; }
 [ "$bad" = 0 ] && echo "   3 books at 10, 14 and 20 pt: no wrong page, no lost text"
 exit "$bad"

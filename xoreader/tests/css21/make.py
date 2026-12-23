@@ -290,6 +290,34 @@ def gif(w, h):
             data + b"\0;")
 
 
+LONG = "A sentence with a number of longer words, for example extraordinary circumstances and unconventional characters, over several lines."
+CHAPTERS["details"] = (""".pct { vertical-align: 35% } .em { vertical-align: 0.4em } .low { vertical-align: -0.2em; font-size: .75em }
+.none { quotes: none } .nohyph { hyphens: none; -webkit-hyphens: none } .box { max-width: 12em; margin: 0 auto } .right { width: 11em; margin-left: auto }""", """
+<p class="x">Expected: the three small numbers 12 at the same height, above the text. Both 2 below it.</p>
+<p>One<sup>12</sup>, two<sup class="pct">12</sup> and three<sup class="em">12</sup>. H<sub>2</sub>O and H<span class="low">2</span>O.</p>
+<p class="x">Expected: quotation marks around "he", none around "she".</p>
+<p>Said <q>he</q> and <q class="none">she</q>.</p>
+<p class="x">Expected, when hyphens are on: none in the heading and in the second paragraph.</p>
+<h2 class="nohyph">Extraordinary Circumstances Unconventionally Represented</h2>
+<p>""" + LONG + """</p>
+<p class="nohyph">""" + LONG + """</p>
+<p class="x">Expected: a narrow block in the middle, then one at the right side.</p>
+<div class="box"><p>""" + LONG + """</p></div>
+<div class="right"><p>At the right side.</p></div>
+<p class="x">Expected: a double, a dotted and a dashed border.</p>
+<p style="border: 5px double">Double</p><p style="border: 3px dotted">Dotted</p><p style="border: 2px dashed">Dashed</p>
+<p class="x">Expected: the lines 1 and 2, and the lines 3 and 4, are close together. No letters touch.</p>
+<p>Line 1</p><p style="margin-top: -0.5em">Line 2</p><p style="margin-bottom: -9em">Line 3</p><p>Line 4</p>
+<p>The first dash has no gaps: <span style="letter-spacing: -.15em">———</span>, the second one has: ———.</p>
+""")
+
+CENTER = """@supports(display: flex) and (min-height: calc(98vh - 3em)) { section { display: flex; flex-direction: column;
+justify-content: center; align-items: center; min-height: calc(98vh - 3em); padding-top: 3em } section > * { margin: 0 } }"""
+CHAPTERS["dedication"] = (CENTER, "<section><p>Expected: this line in the middle.</p></section>")
+CHAPTERS["epigraph"] = (CENTER, "<section><blockquote><p>Expected: three lines<br/>that start below each other,<br/>in the middle.</p>"
+                        "<cite>And the source below them</cite></blockquote></section>")
+
+
 def main():
     entries = [("META-INF/container.xml",
                 '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>'

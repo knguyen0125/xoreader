@@ -907,6 +907,20 @@ void Reader::openPageWords(std::vector<PageWord>* out) {
       if (word.start == 0 && r > 0 && !out->empty()) {
         PageWord& w = out->back();
         const int gap = word.x - (w.x + w.width);
+        // A drop cap and the rest of its word, on the first of its lines: one
+        // word, unless the source has a space there ("A lamp"). The mark goes
+        // over the letter and the rest of the word, on that line.
+        const PageTextRun& cap = openPage_.runs[r - 1];
+        if (w.lastRun == r - 1 && w.run == r - 1 && w.end == cap.len && cap.len <= 7 && cap.sizePx > run.sizePx * 3 / 2 &&
+            word.x > w.x && word.baselineY <= w.baselineY && w.from < w.to && word.from == w.to) {
+          w.lastRun = r;
+          w.end = word.end;
+          w.to = word.to;
+          w.width = static_cast<int16_t>(word.x + word.width - w.x);
+          w.baselineY = word.baselineY;
+          w.sizePx = word.sizePx;
+          return;
+        }
         if (w.lastRun == r - 1 && w.end == openPage_.runs[r - 1].len && w.baselineY == word.baselineY && gap >= -2 &&
             gap <= 1) {
           uint32_t at = 0, last = 0;

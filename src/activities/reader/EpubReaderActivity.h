@@ -284,6 +284,7 @@ class EpubReaderActivity final : public ReaderActivity {
   int xoDrawnSpine = 0;
   int xoDrawnPage = 0;
   int xoPreparedSpine = -1;  // nothing is left to prepare from here
+  uint8_t xoPreparedAhead = 0;  // with this setting (CrossPointSettings::prepareAhead)
   // The table of contents' entries in the chapter on the screen, with their
   // pages (-1: not known yet), and the one of the page on the screen.
   struct XoTocEntry {

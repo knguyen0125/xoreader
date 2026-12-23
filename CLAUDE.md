@@ -136,7 +136,7 @@ Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the no
 
 | Topic | How it works |
 |---|---|
-| While a page shows | After 0.7 s without a press, `EpubReaderActivity::prepareXo` (render task) completes the current chapter, then lays out the next 4, with their images (`XoReaderBook::kChaptersAhead`). It uses the lent frame buffer: the panel keeps its picture. Then the page is drawn into the buffer again, without a refresh. |
+| While a page shows | After 0.7 s without a press, `EpubReaderActivity::prepareXo` (render task) completes the current chapter, then lays out the next, the one before and the second next, with their images. `xo::PreparePlan` (`sim/core/prepare_plan.h`, test: `tests/prepare-plan`) has the rule: a file with at most 3 pages does not count (title, dedication, half title), but 20 pages of short files count as one chapter, because one book has 703 of them in a row. Why: with "the next 4 files", the first real chapter was ready in 82 % of 163 books in the style of Standard Ebooks, but only in 47 % of 476 others. Setting "Prepare Ahead": 1, 2 (default), 4 chapters, the whole book. It uses the lent frame buffer: the panel keeps its picture. Then the page is drawn into the buffer again, without a refresh. |
 | A press | The main loop sets `xoStop` at the first contact of a button; a blocking `RenderLock` (menu, sleep) also stops the work (`RenderLock::contended()`). The engine asks between pages and at every read of an unzip, scan or decode (`Reader::setInterrupt`, `guardReads_`). |
 | Pause | A stopped layout goes on later from the same place: `Reader::pauseBuild` writes the end of a partial page file and keeps it open, and puts the layout's memory (48 KB and 24 KB blocks) into `/.crosspoint/xo/swap.bin`. Its pages can be drawn meanwhile. About 55 KB (book data, font tables) stay in use until the chapter is complete. A note, a panel, an image decode, another chapter or another screen ends the pause (`dropPaused`, `XoReaderBook::freeForOthers`); the pages so far stay. Limit agreed with Human: 0.2 s more for a page turn. Measured: about 0.08 s (table below, `[PREP] pause:` log line). |
 | Opening a chapter that is not ready | Up to 1.3 s without a box. After 0.8 s the layout stops as soon as the page to show exists; the rest is laid out while the reader reads. Longer: the "Indexing" box. The total page count is an estimate until the chapter is complete. |
@@ -199,17 +199,7 @@ The X4 runs the firmware of commit `1b851482` (stress test with random books; co
 
 ### To-do (in priority order)
 
-**Plan for the next firmware (agreed with Human on 2026-12-23, not started).** All points go into one firmware, so that the books are prepared again only once. Each point needs a test. The installation on the X4 needs its own approval.
-
-1. **Prepare chapters by a better rule** (now: the next 4 files, `XoReaderBook::kChaptersAhead`, `prepareAhead`).
-   - Sequence: the current chapter, the next one, the previous one, then the second next.
-   - Default: 2 chapters ahead and 1 behind. The one behind helps after a jump or a change of the settings: a page turn back needs the complete chapter.
-   - A file with at most 3 pages is short and does not count. 20 pages of short files together count as one chapter (one book has 703 short files in a row).
-   - Setting "Prepare ahead": 1, 2 (default), 4 chapters, or the whole book.
-   - Why the number was 4: books start with short files (title, dedication, half title), and a reader who turns quickly to the first real chapter must not wait there. That chapter is in the next 4 files in 82 % of 163 books in the style of Standard Ebooks, but only in 47 % of 476 others (8 files: 90 %). Do not lower the number without the new rule.
-   - Expected: about 45 pages for 2 chapters (median; now 65). Fewer pages save work and battery, not memory.
-2. **Defaults that follow the book:** line spacing and first-line indent "Book's Style", extra space after paragraphs off. Saved settings stay.
-3. **Dictionary:** a word that starts with a drop cap is one word (`openPageWords`, below).
+**The next firmware collects layout changes** (work of 2026-12-23, agreed with Human). Done: nine CSS rules, chapters ahead by a better rule, defaults that follow the book, the dictionary for drop caps. In work: hyphenation in more languages, ruby, a faster gray step, small capitals in Noto Sans. The installation on the X4 needs its own approval.
 
 Found by the page check on 2026-12-23 (643 EPUB files; pages with the fault at 10 / 14 / 20 pt after commit "keep the text of long narrow paragraphs"):
 
@@ -223,7 +213,6 @@ New after the night of 2026-12-22:
 
 - **An underline has gaps between the words** of justified text.
 - **Wrong places of words in very strange combinations** (stress test: list numbers in `<pre>`, one letter for each line with `::before`): the words show, but a bookmark or a clipping there is some characters off.
-- **Word lookup on a word with a drop cap:** `openPageWords` joins only parts on one baseline, so "T" and "he" are two words (seen in the code, not tested).
 - **CSS that is left:** a monospace font for code, counters, embedded fonts (90 of 632 books), language rules other than English for hyphenation, `float` of a block without a width (an ordinary block now).
 - **Characters for the font builder** (count of 632 books): `XO-Bitter` has no U+21A9 (the back arrow of notes, 89 books; the CJK families have it), U+22EE (12) and mathematical signs. No family has U+2308-U+230B, U+2460-U+2465 and U+02DC.
 - **Two of the 632 books have a chapter whose file is missing.** That chapter cannot open.
@@ -375,6 +364,7 @@ These numbers come from the "spike", with another memory set-up. Section 2 has t
 55. **The firmware does not use the engine's copy of expat, but CrossPoint's `lib/expat`** (another version; `XO_EXTERNAL_EXPAT`). Do not patch expat. Build the firmware before a commit, also for a change that the host tests cover.
 56. **Technical books are a test of their own:** many font sizes and styles, small images in lines, tables, code. With tables for 6 styles, a chapter read font tables 2,584 times (3.8 s). The number is in `platformio.ini` (`XO_MAX_STYLES`), not only in `CpFont.h`. The `[IO] prep` line has "tables loaded N times": a high number is a warning.
 62. **A place in the page data does not mean that the reader sees the text.** `tests/places.py` found 0 wrong words, but lines of 4,000 px left the page. `xo-check` compares the ink with the page. It needs an empty cache: pages from a cache have no `lineProbe` data (it stops with "no line was compared").
+66. **A space has the style of the text it stands in, not of the next word.** Its width was measured with one style and placed with the other: justified lines with italic or bold words ended 3 px too early or too late, in 200 books. The page check showed it only when a word had letter spacing.
 65. **Books that nobody expects are another test than a library.** `tests/fuzz/run.py --first N --count N` makes books with random structure, CSS, scripts and damage (`tests/fuzz/make.py`), with counted words, and runs them with the memory checker (200 books in 35 s; build first: `BUILD_NAME=asan`, see `test.sh`). On 2026-12-23 it found what 643 real files did not show: a heading at the end of a chapter was on no page (`finish` moved it to a next page), a chapter of more than 4,096 pages showed nothing (now 32,768: 6 MB in one file at 20 pt), an endless loop of `orphans` and a repeated table header, a line higher than the page dropped the rest of its paragraph. A rule that moves content to the next page needs a guard: it moves once.
 64. **Prove a new test on the engine from before the repair.** The first test for the lost text passed there: old-style figures take 3 bytes, so the text was split at 2 KB before it had 112 lines (`git archive OLD | tar x`, build, `tests/page-check.sh OLD/build/xo/bin`).
 63. **A space at the end of a line needs no room.** It counted, and a word that fitted went to the next line. Then `evenLines` found fewer lines than the first pass and gave up for the whole paragraph. Lines with wide gaps: 12 % fewer without it, books about 1 % shorter.

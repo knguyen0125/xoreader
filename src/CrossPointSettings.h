@@ -295,8 +295,14 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // Resetting to 0 (e.g. via the web UI) forces a re-sync on next WiFi connect.
   uint8_t clockHasBeenSynced = 0;
   // Text rendering settings
+#if XO_ENGINE
+  // XOReader: the page as the book has it (xoreader/GOALS.md, goal 4).
+  uint8_t extraParagraphSpacing = 0;
+  uint8_t paragraphIndentSpaces = PARAGRAPH_INDENT_MAX;  // PARAGRAPH_INDENT_BOOK
+#else
   uint8_t extraParagraphSpacing = 1;
   uint8_t paragraphIndentSpaces = 2;
+#endif
 #if XO_ENGINE
   static constexpr uint8_t PARAGRAPH_INDENT_BOOK = PARAGRAPH_INDENT_MAX;  // XOReader: the book's CSS
   // XOReader: typography that a book or its font asks for.
@@ -307,6 +313,10 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // Gray edges for the engine's text: smoother, but a slower page turn. Not
   // textAntiAliasing: that one is on by default.
   uint8_t smoothText = 0;
+  // How many chapters are laid out before the reader needs them
+  // (xo::PreparePlan). The one before the current is always prepared too.
+  enum PREPARE_AHEAD { PREPARE_1 = 0, PREPARE_2 = 1, PREPARE_4 = 2, PREPARE_BOOK = 3 };
+  uint8_t prepareAhead = PREPARE_2;
 #endif
   static constexpr uint8_t WORD_SPACING_MIN = 50;
   static constexpr uint8_t WORD_SPACING_MAX = 200;
@@ -344,7 +354,11 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // are selectable; SdCardFontSystem::ensureLoaded() snaps this to the nearest
   // available size (and persists the snap) whenever the family changes.
   uint8_t fontPointSize = DEFAULT_FONT_POINT_SIZE;
+#if XO_ENGINE
+  uint8_t lineSpacing = LINE_SPACING_BOOK;
+#else
   uint8_t lineSpacing = LINE_SPACING_120;
+#endif
   uint8_t paragraphAlignment = JUSTIFIED;
   // Auto-sleep timeout setting (default 10 minutes). Legacy sleepTimeout enum values are migration-only.
   uint8_t sleepTimeoutMinutes = 10;

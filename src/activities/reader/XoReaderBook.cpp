@@ -696,16 +696,21 @@ void XoReaderBook::endPrepare() {
   logHeap("after preparation");
 }
 
-bool XoReaderBook::prepareAhead(GfxRenderer& renderer, const size_t current, const std::function<bool()>& stop,
-                                bool* usedScreen) {
+bool XoReaderBook::prepareAhead(GfxRenderer& renderer, const size_t current, const unsigned ahead,
+                                const std::function<bool()>& stop, bool* usedScreen) {
   bool done = true;
-  const size_t end = std::min(reader_->chapterCount(), current + 1 + kChaptersAhead);
-  for (size_t i = current; i < end && done; ++i) {
-    if (i > current && preparing_ && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < kAheadMinFree) {
+  xo::PreparePlan plan(reader_->chapterCount(), current, ahead, 1);
+  for (size_t i = plan.next(); i != xo::PreparePlan::kNone && done; i = plan.next()) {
+    if (i != current && stop()) {  // a prepared chapter asks nothing, and a book can have hundreds
+      done = false;
+      break;
+    }
+    if (i != current && preparing_ && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < kAheadMinFree) {
       LOG_INF("XO", "[PREP] not enough memory to lay out ch %u ahead", static_cast<unsigned>(i));
       break;
     }
     done = prepareChapter(renderer, i, stop);
+    plan.done(i, reader_->chapter(i).pages);
   }
   *usedScreen = preparing_;
   endPrepare();

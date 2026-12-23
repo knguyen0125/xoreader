@@ -119,6 +119,10 @@ c++ -std=c++17 -O1 -Iengine/font -Iengine/FreeInkBook/include -I../freeink-sdk/l
 build/xo/bin/font-sizes | sed 's/^/   /'
 build/xo/bin/font-sizes >/dev/null || fail=1
 
+echo "== chapters ahead"
+c++ -std=c++17 -Wall -Wextra -Werror tests/prepare-plan/plan.cpp -o build/xo/bin/prepare-plan
+build/xo/bin/prepare-plan || fail=1
+
 echo "== CSS probe"
 rm -rf "$OUT"
 mkdir -p "$OUT/renders"
@@ -150,8 +154,10 @@ crossbooks="$CSS21
 [ -f "$FEATURE" ] || { echo "no feature book at $FEATURE (run tests/se-features/build.sh)" >&2; exit 1; }
 mkdir -p "$OUT/counts"
 renders=""
-names="css21 feature feature-aa feature-plain feature-spaced feature-nocss"
+names="css21 css21-hyphens feature feature-aa feature-plain feature-spaced feature-nocss"
 render css21 "$CSS21" &
+renders="$renders $!"
+render css21-hyphens "$CSS21" --hyphenate &
 renders="$renders $!"
 render feature "$FEATURE" &
 renders="$renders $!"

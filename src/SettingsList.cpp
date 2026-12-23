@@ -138,6 +138,10 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
            .withTextSettings());
   emit(SettingInfo::Toggle(StrId::STR_LIGATURES, &CrossPointSettings::ligatures, "ligatures", StrId::STR_CAT_READER)
            .withTextSettings());
+  emit(SettingInfo::Enum(StrId::STR_PREPARE_AHEAD, &CrossPointSettings::prepareAhead,
+                         {StrId::STR_PREPARE_AHEAD_1, StrId::STR_PREPARE_AHEAD_2, StrId::STR_PREPARE_AHEAD_4,
+                          StrId::STR_PREPARE_AHEAD_BOOK},
+                         "prepareAhead", StrId::STR_CAT_READER));
 #endif
 #if !XO_ENGINE
   emit(SettingInfo::Toggle(StrId::STR_TEXT_AA, &CrossPointSettings::textAntiAliasing, "textAntiAliasing",

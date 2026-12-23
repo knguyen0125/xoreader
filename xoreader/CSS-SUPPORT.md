@@ -23,15 +23,15 @@ This table shows what XOReader does with the CSS of a book. It supports goal 1 i
 | `font` | 🟡 | 27 | Style, weight, small caps, size and line height. The family is ignored. |
 | `font-family` | ❌ | 275 | The reader selects the family |
 | `line-height` | ✅ | 499 | At least half the text size, at most half a page. The reader's line spacing wins over it. |
-| `letter-spacing` | 🟡 | 50 | 0 to 1 em. Negative values count as 0. |
+| `letter-spacing` | ✅ | 50 | -0.2 to 1 em |
 | `word-spacing` | ❌ | < 9 | The reader has a setting |
 | `text-align` | ✅ | 594 | `left`, `right`, `center`, `justify`, `start`, `end`. Justified headings are set left. |
 | `text-indent` | ✅ | 570 | Negative too. Limited so that no letter leaves the page. |
 | `text-transform` | ✅ | 248 | `uppercase`, `lowercase`, `capitalize` |
 | `text-decoration` | 🟡 | 255 | `underline`, `line-through`. Not: `overline`, line styles. |
-| `vertical-align` | 🟡 | 453 | Text: `super`, `sub`. Images in a line: also `middle`, `top`, `bottom` and lengths. A length has no effect on text. |
+| `vertical-align` | 🟡 | 453 | Text: `super`, `sub`. Both also take a length or %, up to 1 em. Images in a line: also `middle`, `top`, `bottom`. |
 | `white-space` | ✅ | 272 | `pre`, `nowrap`, `pre-wrap`, `pre-line`. A long line of `pre` wraps, because a page cannot scroll. |
-| `hyphens` | ❌ | 287 | The reader has a setting (English only) |
+| `hyphens` | 🟡 | 287 | `none` and `manual` forbid hyphens. `auto` does not turn them on: that is a setting of the reader, off by default. |
 | `word-break`, `overflow-wrap` | ❌ | 26 | A word that is too long is always cut |
 | `text-wrap`, `hanging-punctuation` | ❌ | 224 | |
 | `visibility` | ✅ | 28 | `hidden` keeps its space |
@@ -42,14 +42,14 @@ This table shows what XOReader does with the CSS of a book. It supports goal 1 i
 
 | Property | | Books | Notes |
 |---|---|---|---|
-| `margin` and its four sides | 🟡 | 592 | Margins collapse as in CSS. Negative: only at the left. Large side margins are limited: the text keeps a width of 8 em. |
+| `margin` and its four sides | 🟡 | 592 | Margins collapse as in CSS. Negative at the top, bottom and left, but no line goes into another one. Large side margins are limited: the text keeps a width of 8 em. |
 | `padding` and its four sides | ✅ | 485 | |
-| `border` and its parts | 🟡 | 488 | Width and sides. Every style is a solid black line. |
-| `width` | 🟡 | 546 | Images, table columns, floats, and blocks with a % |
-| `max-width` | 🟡 | 351 | Only % |
+| `border` and its parts | 🟡 | 488 | Width, sides, `solid`, `dotted`, `dashed`, `double`. Tables: solid only. |
+| `width` | 🟡 | 546 | Images, table columns, floats, blocks. A block of text is at least 8 em wide. |
+| `max-width` | ✅ | 351 | |
 | `height` | 🟡 | 493 | Images only |
 | `max-height`, `min-height`, `min-width` | ❌ | 139 | An image is never higher than the page |
-| `display` | 🟡 | 558 | `none`, `block`, `inline`, `inline-block`, `list-item`. `flex` and `grid` are blocks. The table values are ignored: only table elements make a table. |
+| `display` | 🟡 | 558 | `none`, `block`, `inline`, `inline-block`, `list-item`. `flex` and `grid` are blocks. A flex column with `justify-content: center` and most of the screen as `min-height` stands in the middle of its page (dedications of Standard Ebooks). The table values are ignored: only table elements make a table. |
 | `float` | 🟡 | 78 | Images, and blocks with a width. Without a width: an ordinary block. |
 | `clear` | ✅ | 50 | |
 | `page-break-before`, `break-before` | ✅ | 120 | `always`, `avoid`, `left`, `right`, `page` |
@@ -68,7 +68,7 @@ This table shows what XOReader does with the CSS of a book. It supports goal 1 i
 | `list-style-position` | ✅ | 27 | |
 | `list-style-image` | ❌ | 10 | |
 | `content` | 🟡 | 262 | Text of at most 15 bytes, `open-quote`, `close-quote`. Not: counters, `attr()`, images. |
-| `quotes` | ❌ | 20 | Always “ and ” |
+| `quotes` | 🟡 | 20 | `none`, else always “ and ” |
 | `border-collapse`, `border-spacing` | ❌ | 174 | |
 | `caption-side`, `empty-cells`, `table-layout` | ❌ | < 9 | |
 
@@ -97,7 +97,7 @@ A rule with a selector that is not supported is ignored completely, as CSS deman
 | Rule | | Books | Notes |
 |---|---|---|---|
 | `@media` | 🟡 | 273 | `all`, `screen`, `not`, `only`. A condition in brackets does not apply. |
-| `@supports` | ❌ | 201 | Its content is ignored |
+| `@supports` | 🟡 | 201 | Only `(display: flex)`, also with `min-height`. The content of others is ignored. |
 | `@page` | ❌ | 307 | The reader selects the margins |
 | `@font-face` | ❌ | 91 | Fonts inside the book are not used |
 | `@import` | ❌ | 1 | |
@@ -128,21 +128,9 @@ A rule with a selector that is not supported is ignored completely, as CSS deman
 
 ## Reasons for what is missing
 
-A missing rule needs a reason. "Not done yet" is not a reason. The numbers are from 447 novels (214 of them from Standard Ebooks, SE), and only rules that apply to an element of the book count. The state is a proposal of 2026-12-23, to be discussed.
+A missing rule needs a reason. "Not done yet" is not a reason. The numbers are from 447 novels (214 of them from Standard Ebooks, SE), and only rules that apply to an element of the book count. 
 
-### No good reason: to be fixed
-
-| Rule | Novels | What the reader sees today |
-|---|---|---|
-| `vertical-align` with a length on text (`35%`, `0.4em`) | 5 | **Wrong:** a note number stands low, not high. The rule removes the raise of `<sup>` and puts nothing in its place. |
-| `hyphens: none` | 141 with it on headings | When the reader turns hyphenation on, headings and names get hyphens that the book forbids |
-| `hyphens: auto` | 170 | See "To be decided" |
-| `display: flex` with `justify-content: center` and `min-height`, in `@supports` | 63, all SE | A dedication or an epigraph stands at the top, not in the middle of its page |
-| `max-width` and `width` with a length on a block | 4 and 35 | A narrow block is as wide as the page |
-| `quotes: none` | 2 | Quotation marks that the book does not want |
-| `margin-top`, `margin-bottom` below zero | 8 and 6 | Lines that belong together are too far apart |
-| `letter-spacing` below zero | 2 | A long dash has gaps |
-| `border-style: dotted`, `dashed`, `double` | 9 | A single black line. The shape is wrong, the place is right. |
+The rules without a good reason were fixed on 2026-12-23: `vertical-align` with a length, `hyphens: none`, blocks in the middle of a page, `width` and `max-width` with a length, `quotes: none`, negative margins and letter spacing, border styles.
 
 ### A limit of the device
 
@@ -179,7 +167,7 @@ A missing rule needs a reason. "Not done yet" is not a reason. The numbers are f
 
 No novel uses these, or it makes no difference: `:nth-child()`, `:last-child`, `:first-of-type`, `content` with counters or `attr()`, `list-style-image`, `overline`, `table-layout`, `@import`, the units `ex` and `ch`. Two rules are used, with a small effect: `font-variant-numeric: tabular-nums` in tables (8) and `border-spacing` (19).
 
-### To be decided
+### Decided
 
-1. **`hyphens: auto`.** 170 novels ask for hyphenation. The default of the reader is "off" (decision of the project owner). By goal 4, the default should follow the book. Languages other than English have no patterns.
-2. **Hanging punctuation.** It is a sign of good typography, but only SE asks for it, and only for Apple Books.
+1. **`hyphens: auto` does not turn hyphens on** (170 novels ask for it). Hyphenation is a setting of the reader, off by default (project owner, 2026-12-23).
+2. **Hanging punctuation** is not planned: only SE asks for it, and only for Apple Books.

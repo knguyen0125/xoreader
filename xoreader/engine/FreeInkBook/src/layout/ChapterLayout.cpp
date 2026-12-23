@@ -925,6 +925,8 @@ class LayoutEngine : public XmlHandler {
     root.displayNone = false;
     root.insetPx = 0;
     root.letterSpacingPct = 0;
+    root.vertShift = 0;
+    root.noHyphens = root.noQuotes = false;
     root.whiteSpace = 0;
     root.orphans = root.widows = 0;
     root.spaceAfterRootPct = 0;
@@ -1045,7 +1047,10 @@ class LayoutEngine : public XmlHandler {
       decl.sizePct = 0;
       decl.lineHeightPct = -1;
     }
+    narrowBlock_ = block && (decl.widthEm > 0 || decl.maxWidthEm > 0) && decl.floatLeft <= 0 && !inTableRows() && !isVoidElement(local) &&
+                   strcmp(local, "table") != 0 && local[0] != 't';
     pushState(decl, block);
+    narrowBlock_ = false;
     if (block) {
       listStart(local, atts);
       tableStart(local, decl, atts);
@@ -1066,6 +1071,10 @@ class LayoutEngine : public XmlHandler {
               ? static_cast<int32_t>(sizePxForPct(currentSizePct())) * decl.marginBottomPct *
                     params_.paragraphSpacingPct / 10000
               : 0;
+    }
+    if (tracked) {
+      cssPullPx_[cssDepth_ - 1] =
+          decl.marginBottomNegPct > 0 ? static_cast<int16_t>(sizePxForPct(currentSizePct()) * decl.marginBottomNegPct / 100) : 0;
     }
     const bool image = strcmp(local, "img") == 0 || strcmp(local, "image") == 0;
     if (!block && !stack_[stackTop_].displayNone && !(image && (decl.floatLeft > 0 || decl.displayBlock == 1))) {
@@ -1131,6 +1140,7 @@ class LayoutEngine : public XmlHandler {
       if (decl.clear > 0) clearFloats(static_cast<uint8_t>(decl.clear));
       if (tracked) breakStart(decl);
       if (tracked) floatStart(local, decl);
+      if (tracked) centerStart(decl);
       const bool boxed = tracked && boxSides(local, decl);
       latchParagraph(local, decl);
       if (boxed) boxStart(decl);
@@ -1157,7 +1167,11 @@ class LayoutEngine : public XmlHandler {
     const uint32_t from = parLen_;
     place_ = sourceChars_;
     keepPlaces_ = true;
-    for (const char* p = decl.content; *p != '\0'; ++p) appendRaw(*p);
+    for (const char* p = decl.content; *p != '\0'; ++p) {
+      const auto c = static_cast<uint8_t>(*p);
+      if (c != CssDecl::kOpenQuote && c != CssDecl::kCloseQuote) appendRaw(*p);
+      else if (!stack_[stackTop_].noQuotes) appendCodepoint(c == CssDecl::kOpenQuote ? 0x201C : 0x201D);
+    }
     keepPlaces_ = false;
     if (atStart) markerEnd_ = parLen_;
     else if (genCount_ < kMaxGen && parLen_ > from) gen_[genCount_++] = {static_cast<uint16_t>(from), static_cast<uint16_t>(parLen_)};
@@ -1225,6 +1239,7 @@ class LayoutEngine : public XmlHandler {
       if (bottom > carryBeforePx_) carryBeforePx_ = bottom;
     }
     const uint8_t closing = cssOverflow_ == 0 ? cssDepth_ : 0;
+    const int32_t pullAfter = block && closing > 0 ? cssPullPx_[closing - 1] : 0;
     cssClose();
     if (strcmp(local, "a") == 0 && currentLink_ != 0) {
       currentLink_ = 0;
@@ -1233,9 +1248,11 @@ class LayoutEngine : public XmlHandler {
 
     if (block) {
       flushParagraph();
+      if (pullAfter > 0 && pullAfter > pullPx_) pullPx_ = pullAfter;
       if (closing > 0) {
         boxEnd(closing);
         floatEnd(closing);
+        centerEnd(closing);
         breakEnd(static_cast<uint8_t>(closing - 1));
       }
       // Text following the closed block flows in the parent's style with no
@@ -1384,9 +1401,11 @@ class LayoutEngine : public XmlHandler {
     uint16_t sizePct;
     uint16_t marginBeforeRootPct;
     uint8_t link;  // 0 = none, else 1-based index into parLinks_
-    uint8_t letterSpacingPct = 0;  // XOReader: % of em after each character
+    int8_t letterSpacingPct = 0;   // XOReader: % of em after each character
     bool noWrap = false;           // XOReader: white-space: nowrap
     bool lineThrough = false;
+    int8_t vertShift = 0;          // XOReader: vertical-align as a length, % of em upwards; 0: as sup and sub
+    bool noHyphens = false;        // XOReader: hyphens: none
   };
 
   struct LineRec {
@@ -1412,7 +1431,10 @@ class LayoutEngine : public XmlHandler {
     uint8_t transform;  // XOReader: text-transform, 0 none, 1 uppercase, 2 lowercase
     bool oldstyle;      // XOReader: font-variant-numeric: oldstyle-nums
     uint8_t listStyle;  // XOReader: list-style-type (CssDecl::listStyle values)
-    uint8_t letterSpacingPct;  // XOReader: letter-spacing in % of em (inherited)
+    int8_t letterSpacingPct;   // XOReader: letter-spacing in % of em (inherited)
+    int8_t vertShift;          // XOReader: as in Span
+    bool noHyphens;            // XOReader: hyphens: none (inherited)
+    bool noQuotes;             // XOReader: quotes: none (inherited)
     uint16_t lineHeightPct;    // XOReader: CSS line-height in % of the font size; 0 = normal (inherited)
     uint8_t whiteSpace;        // XOReader: CssDecl::whiteSpace (inherited)
     bool lineThrough;
@@ -1455,6 +1477,7 @@ class LayoutEngine : public XmlHandler {
     return static_cast<uint16_t>(scaled < 30 ? 30 : (scaled > 250 ? 250 : scaled));
   }
 
+  bool narrowBlock_ = false;  // for the next pushState: a block of text that takes a width
   void pushState(const CssDecl& decl, bool block) {
     const ElemState& parent = stack_[stackTop_];
     ElemState next = parent;
@@ -1472,10 +1495,16 @@ class LayoutEngine : public XmlHandler {
       next.flags &= static_cast<uint8_t>(~(StyleSuperscript | StyleSubscript));
       if (decl.vertAlign == 1) next.flags |= StyleSuperscript;
       if (decl.vertAlign == 2) next.flags |= StyleSubscript;
+      // A length: as sup or sub, at its own height.
+      const int32_t shift = decl.vertShift;
+      if (shift != 0) next.flags |= shift > 0 ? StyleSuperscript : StyleSubscript;
+      next.vertShift = static_cast<int8_t>(shift > 100 ? 100 : shift < -100 ? -100 : shift);
     }
+    if (decl.hyphens >= 0) next.noHyphens = decl.hyphens == 0;
+    if (decl.quotes >= 0) next.noQuotes = decl.quotes == 0;
     if (decl.align != TextAlign::Inherit) next.align = decl.align;
     if (decl.textIndentSet) next.textIndentPct = decl.textIndentPct;
-    if (decl.letterSpacingPct >= 0) next.letterSpacingPct = static_cast<uint8_t>(decl.letterSpacingPct);
+    if (decl.letterSpacingPct != CssDecl::kUnset) next.letterSpacingPct = static_cast<int8_t>(decl.letterSpacingPct);
     if (decl.lineThrough >= 0) next.lineThrough = decl.lineThrough == 1;
     if (decl.listInside >= 0) next.listInside = decl.listInside == 1;
     if (decl.orphans > 0) next.orphans = static_cast<uint8_t>(decl.orphans);
@@ -1519,6 +1548,20 @@ class LayoutEngine : public XmlHandler {
       int32_t left = next.insetPx;
       const int32_t content = params_.pageWidth - params_.marginLeft - params_.marginRight;
       const int8_t widthPct = decl.maxWidthPct > 0 ? decl.maxWidthPct : decl.widthPct;
+      // A width or max-width as a length, for blocks of text. A narrower one
+      // than the text needs is for something else (a line, an ornament).
+      if (narrowBlock_) {
+        const int32_t em = sizePxForPct(next.sizePct);
+        const int32_t avail = content - left - right;
+        int32_t w = decl.widthEm > 0 ? em * decl.widthEm / 100 : avail;
+        if (decl.maxWidthEm > 0 && em * decl.maxWidthEm / 100 < w) w = em * decl.maxWidthEm / 100;
+        if (w < avail && w >= params_.baseSizePx * 8 && w >= content / 4) {
+          const bool autoL = decl.marginLeftAuto == 1, autoR = decl.marginRightAuto == 1;
+          const int32_t free = avail - w, l = autoL && autoR ? free / 2 : autoL ? free : 0;
+          left += l;
+          right += free - l;
+        }
+      }
       if (decl.marginLeftAuto == 1 && decl.marginRightAuto == 1 && widthPct > 0 && widthPct < 100) {
         const int32_t avail = content - parent.insetPx - parent.rightInsetPx;
         const int32_t extra = avail * (100 - widthPct) / 200;
@@ -1581,7 +1624,7 @@ class LayoutEngine : public XmlHandler {
   // drawing agree.
   int32_t letterSpacingQ(const Span& span) const {
     const int32_t q = static_cast<int32_t>(spanSizePx(span)) * 4 * span.letterSpacingPct / 100 + params_.letterSpacingQ;
-    return q > 127 ? 127 : q;
+    return q > 127 ? 127 : q < -127 ? -127 : q;
   }
   int32_t letterSpacing16(const Span& span) const { return letterSpacingQ(span) * 4; }
 
@@ -1600,11 +1643,14 @@ class LayoutEngine : public XmlHandler {
     const uint16_t sizePct = currentSizePct();
     const uint16_t marginBeforeRootPct = currentPendingMarginRootPct();
     Span& last = spans_[spanCount_ - 1];
-    const uint8_t spacing = stack_[stackTop_].letterSpacingPct;
+    const int8_t spacing = stack_[stackTop_].letterSpacingPct;
+    const int8_t vertShift = stack_[stackTop_].vertShift;
+    const bool noHyphens = stack_[stackTop_].noHyphens;
     const bool noWrap = stack_[stackTop_].whiteSpace == kNoWrap;
     const bool lineThrough = stack_[stackTop_].lineThrough;
     if (last.flags == flags && last.sizePct == sizePct && last.link == currentLink_ &&
         last.letterSpacingPct == spacing && last.noWrap == noWrap && last.lineThrough == lineThrough &&
+        last.vertShift == vertShift && last.noHyphens == noHyphens &&
         marginBeforeRootPct == 0) {
       return;
     }
@@ -1614,6 +1660,8 @@ class LayoutEngine : public XmlHandler {
       last.letterSpacingPct = spacing;
       last.noWrap = noWrap;
       last.lineThrough = lineThrough;
+      last.vertShift = vertShift;
+      last.noHyphens = noHyphens;
       last.link = currentLink_;
       last.marginBeforeRootPct = static_cast<uint16_t>(
           last.marginBeforeRootPct + marginBeforeRootPct > 65535u
@@ -1626,7 +1674,7 @@ class LayoutEngine : public XmlHandler {
         if (spanCount_ == 0 || spanCount_ == kMaxSpans) return;  // the next text starts with this style
       }
       spans_[spanCount_++] = {static_cast<uint16_t>(parLen_), flags, sizePct,
-                              marginBeforeRootPct, currentLink_, spacing, noWrap, lineThrough};
+                              marginBeforeRootPct, currentLink_, spacing, noWrap, lineThrough, vertShift, noHyphens};
       pendingMarginRootPct_ = 0;
     }
   }
@@ -1707,7 +1755,8 @@ class LayoutEngine : public XmlHandler {
     if (spanCount_ == 0) {
       spans_[spanCount_++] = {0, currentFlags(), currentSizePct(),
                               currentPendingMarginRootPct(), currentLink_, stack_[stackTop_].letterSpacingPct,
-                              stack_[stackTop_].whiteSpace == kNoWrap, stack_[stackTop_].lineThrough};
+                              stack_[stackTop_].whiteSpace == kNoWrap, stack_[stackTop_].lineThrough,
+                              stack_[stackTop_].vertShift, stack_[stackTop_].noHyphens};
       pendingMarginRootPct_ = 0;
     }
     if (lead) notePlace();
@@ -1933,6 +1982,7 @@ class LayoutEngine : public XmlHandler {
       if (params_.dropCaps && fl.floatLeft == 1 && fl.sizePct > 100) para_.dropCapPct = fl.sizePct;
     }
     para_.spaceBeforePct = decl.marginTopPct >= 0 ? static_cast<uint16_t>(decl.marginTopPct) : 0;
+    pullUp(decl.marginTopNegPct);
     if (decl.marginTopWidthPct > 0) {  // XOReader: % of the text width
       const int32_t px = (params_.pageWidth - params_.marginLeft - params_.marginRight) * decl.marginTopWidthPct / 100;
       if (px > carryBeforePx_) carryBeforePx_ = px;
@@ -1944,6 +1994,23 @@ class LayoutEngine : public XmlHandler {
     spanCount_ = 0;
     pendingMarginRootPct_ = 0;
     pendingSpace_ = false;
+  }
+
+  // XOReader: a margin below zero makes the space before the next text
+  // smaller, but its line does not go into the line before.
+  int32_t pullPx_ = 0;
+  void pullUp(int32_t negPct) {
+    if (negPct <= 0) return;
+    const int32_t px = static_cast<int32_t>(sizePxForPct(currentSizePct())) * negPct / 100;
+    if (px > pullPx_) pullPx_ = px;
+  }
+  int16_t spaceBefore(int32_t px, int32_t least) {
+    if (pullPx_ > 0) {
+      px -= pullPx_;
+      if (px < -least) px = -least;
+      pullPx_ = 0;
+    }
+    return static_cast<int16_t>(px);
   }
 
   void latchWhiteSpace(const ElemState& state) {
@@ -2394,7 +2461,7 @@ class LayoutEngine : public XmlHandler {
       ++wordChars;
     }
     const uint32_t wordLen = wordEnd - wordStart;
-    if (wordChars < 5) return 0;
+    if (wordChars < 5 || spanAt(wordStart).noHyphens) return 0;
 
     uint8_t positions[16];
     const uint8_t n = params_.hyphenator->breakPositions(parText_ + wordStart, wordLen,
@@ -2878,7 +2945,7 @@ class LayoutEngine : public XmlHandler {
     const int32_t before = pendingSpaceBeforePx();
     lastBlock_ = mark();
     lastBlock_.place = placeOf(0);  // its text is read already
-    advanceY(static_cast<int16_t>(before > carryBeforePx_ ? before : carryBeforePx_));
+    advanceY(spaceBefore(before > carryBeforePx_ ? before : carryBeforePx_, sizePx / 4));
     carryBeforePx_ = 0;
     para_.spaceBeforePct = 0;  // used; a following latch must not carry it again
     noteTop();
@@ -3077,6 +3144,7 @@ class LayoutEngine : public XmlHandler {
     bool scriptGap;       // quarter-em CJK/Latin air precedes it
     bool compressBefore;  // punctuation pair: half an em comes OUT before it
     uint8_t extraFlags;   // style added beyond the span's (focus-reading bold)
+    const Span* spaceSpan;  // the style of the space before it: its width was measured with it
   };
 
   void placeLine(const LineRec& rec, uint16_t sizePx, int16_t lineHeight, bool firstLine) {
@@ -3136,6 +3204,7 @@ class LayoutEngine : public XmlHandler {
       uint8_t segLevel = levels_[rec.start] & kBidiLevelMask;
       uint8_t segExtra = focusExtra(rec.start);
       bool gapBefore = false, spaceBefore = false, scriptGap = false, compressBefore = false;
+      const Span* spaceSpan = nullptr;
       uint32_t linePrev = 0;
       uint32_t i = rec.start;
       auto close = [&](uint32_t endPos, bool nextGap, bool nextSpace, bool nextScript,
@@ -3143,7 +3212,7 @@ class LayoutEngine : public XmlHandler {
         if (endPos > segStart) {
           if (segCount < 64) {
             segs[segCount++] = {segStart, endPos, segSpan, segLevel,
-                                gapBefore, spaceBefore, scriptGap, compressBefore, segExtra};
+                                gapBefore, spaceBefore, scriptGap, compressBefore, segExtra, spaceSpan};
           } else {
             segs[63].end = endPos;  // keep the text; only its per-gap stretch is lost
           }
@@ -3163,6 +3232,7 @@ class LayoutEngine : public XmlHandler {
 
         if ((justify || params_.wordSpacingPct != 100) && cp == ' ') {
           close(charStart, true, true, false, false);
+          spaceSpan = span;
           segStart = next;
           segSpan = &spanAt(next < rec.end ? next : charStart);
           segLevel = next < rec.end ? (levels_[next] & kBidiLevelMask) : level;
@@ -3252,7 +3322,7 @@ class LayoutEngine : public XmlHandler {
         const Seg& logicalOwner = sg;
         if (logicalOwner.gapBefore || logicalOwner.spaceBefore) {
           if (logicalOwner.spaceBefore) {
-            x16 += advance16For(' ', 0, *logicalOwner.span);
+            x16 += advance16For(' ', 0, *logicalOwner.spaceSpan);
           }
           if (justify) {
             x16 += perGap16;
@@ -3414,7 +3484,9 @@ class LayoutEngine : public XmlHandler {
     memcpy(copy + outLen + 1, steps, stepCount * 2u);
     const int32_t x = round16(x16);
     int16_t runBaseline = baselineY;
-    if (sg.span->flags & StyleSuperscript) {
+    if (sg.span->vertShift != 0) {
+      runBaseline = static_cast<int16_t>(baselineY - spanSizePx(*sg.span) * sg.span->vertShift / 100);
+    } else if (sg.span->flags & StyleSuperscript) {
       // XOReader: raise by a third of the paragraph's size, as browsers do
       // (the superscript's own size gives too small a raise).
       runBaseline = static_cast<int16_t>(baselineY - (paragraphSizePx() * 33) / 100);
@@ -3567,6 +3639,7 @@ class LayoutEngine : public XmlHandler {
   struct Box {
     uint8_t at;             // the block's place in the CSS path, + 1
     uint8_t line[4];        // top, right, bottom, left, in px
+    uint8_t style[4];       // CssDecl::borderS
     int16_t x, w;
     int16_t startY;         // of the side lines on this page
     int16_t padBottom;
@@ -3589,6 +3662,7 @@ class LayoutEngine : public XmlHandler {
     bool any = decl.paddingTopPct > 0;
     for (int k = 0; k < 4; ++k) {
       b.line[k] = static_cast<uint8_t>(decl.borderPx(k));
+      b.style[k] = static_cast<uint8_t>(decl.borderS[k] > 0 ? decl.borderS[k] : 0);
       any = any || b.line[k] > 0;
     }
     b.padBottom = static_cast<int16_t>(decl.paddingBottomPct > 0 ? em * decl.paddingBottomPct / 100 : 0);
@@ -3626,13 +3700,13 @@ class LayoutEngine : public XmlHandler {
     b.page = pageCount_;
     b.run = runCount_;
     b.image = imageCount_;
-    if (own > 0 || carryBeforePx_ > 0) advanceY(static_cast<int16_t>(before));
+    if (own > 0 || carryBeforePx_ > 0) advanceY(spaceBefore(before, 0));
     carryBeforePx_ = 0;
     para_.spaceBeforePct = 0;
     if (lines) noteTop();
     b.startY = pageY_;
     if (b.line[0] > 0) {
-      addRuleBox(b.x, pageY_, b.w, b.line[0]);
+      addRuleBox(b.x, pageY_, b.w, b.line[0], b.style[0]);
       pageY_ = static_cast<int16_t>(pageY_ + b.line[0]);
     }
     if (lines) pageY_ = static_cast<int16_t>(pageY_ + pad);
@@ -3648,7 +3722,7 @@ class LayoutEngine : public XmlHandler {
     if (pad > 0) pageY_ = static_cast<int16_t>(pageY_ + pad);
     boxLines(b, pageY_, imageCount_);
     if (b.line[2] > 0) {
-      addRuleBox(b.x, pageY_, b.w, b.line[2]);
+      addRuleBox(b.x, pageY_, b.w, b.line[2], b.style[2]);
       pageY_ = static_cast<int16_t>(pageY_ + b.line[2]);
     }
   }
@@ -3661,7 +3735,7 @@ class LayoutEngine : public XmlHandler {
       memmove(images_ + at + 1, images_ + at, (imageCount_ - at) * sizeof(PageImage));
       PageImage& line = images_[at++];
       ++imageCount_;
-      line.href = kRuleName;  // not in the page's arena: such a line never moves to the next page
+      line.href = kRuleNames[b.style[side]];  // not in the page's arena: such a line never moves to the next page
       line.x = static_cast<int16_t>(side == 3 ? b.x : b.x + b.w - b.line[side]);
       line.y = b.startY;
       line.width = b.line[side];
@@ -3669,7 +3743,86 @@ class LayoutEngine : public XmlHandler {
     }
     return at;
   }
-  static constexpr const char* kRuleName = "#xo:rule";
+  // Black boxes, as "images": solid, dotted, dashed, double (CssDecl::borderS).
+  static constexpr const char* kRuleNames[5] = {"#xo:rule", "#xo:rule", "#xo:rule.", "#xo:rule-", "#xo:rule="};
+  static bool isRuleName(const char* name) {
+    for (const char* n : kRuleNames) {
+      if (name == n) return true;
+    }
+    return false;
+  }
+
+  // --- XOReader: a block in the middle of its page -----------------------------
+  // As Standard Ebooks has its dedications and epigraphs: a flex column with
+  // the height of the screen. The page is laid out from the top, and at its end
+  // everything moves down. The children move to the middle of the line.
+  uint8_t centerAt_ = 0;     // its place in the CSS path, + 1
+  bool centerItems_ = false;
+  uint32_t centerPage_ = 0;
+  uint16_t childRun_ = 0;
+  void centerStart(const CssDecl& decl) {
+    if (centerAt_ != 0) {
+      if (cssDepth_ == centerAt_ + 1) childRun_ = runCount_;
+      return;
+    }
+    if (decl.flex != 1 || decl.flexColumn != 1 || decl.justifyCenter != 1 || decl.fullHeight != 1 || tableDepth_ > 0 ||
+        runCount_ > 0 || imageCount_ > 0) {
+      return;
+    }
+    centerAt_ = cssDepth_;
+    centerItems_ = decl.alignItemsCenter == 1;
+    centerPage_ = pageCount_;
+  }
+  void centerEnd(uint8_t at) {
+    if (centerAt_ == 0) return;
+    if (at == centerAt_ + 1 && centerItems_ && centerPage_ == pageCount_) {
+      int32_t from = INT32_MAX, to = 0;
+      for (uint16_t k = childRun_; k < runCount_; ++k) {
+        const int32_t end = runs_[k].x + runWidth(runs_[k]);
+        if (runs_[k].x < from) from = runs_[k].x;
+        if (end > to) to = end;
+      }
+      const ElemState& state = stack_[stackTop_];  // of the flex block
+      const int32_t left = params_.marginLeft + state.insetPx, right = params_.pageWidth - params_.marginRight - state.rightInsetPx;
+      const int32_t dx = from < to ? (left + right - from - to) / 2 : 0;
+      if (dx > 0) moveRuns(childRun_, dx, 0);
+    }
+    if (at != centerAt_) return;
+    centerAt_ = 0;
+    const int32_t dy = (params_.pageHeight - params_.marginBottom - pageY_) / 2;
+    if (centerPage_ != pageCount_ || dy <= 0) return;  // more than one page
+    moveRuns(0, 0, dy);
+    for (uint16_t k = 0; k < imageCount_; ++k) images_[k].y = static_cast<int16_t>(images_[k].y + dy);
+    pageY_ = static_cast<int16_t>(pageY_ + dy);
+  }
+  void moveRuns(uint16_t from, int32_t dx, int32_t dy) {
+    const int32_t top = from < runCount_ ? runs_[from].baselineY - 2 * runs_[from].sizePx : 0;
+    for (uint16_t k = from; k < runCount_; ++k) {
+      runs_[k].x = static_cast<int16_t>(runs_[k].x + dx);
+      runs_[k].baselineY = static_cast<int16_t>(runs_[k].baselineY + dy);
+    }
+    for (uint16_t k = 0; k < linkCount_; ++k) {
+      if (from > 0 && links_[k].y < top) continue;
+      links_[k].x = static_cast<int16_t>(links_[k].x + dx);
+      links_[k].y = static_cast<int16_t>(links_[k].y + dy);
+    }
+  }
+  int32_t runWidth(const PageTextRun& run) const {
+    int32_t w16 = 0;
+    uint32_t prev = 0;
+    for (uint32_t i = 0; i < run.len;) {
+      const uint32_t cp = decodeUtf8(run.text, run.len, i);
+      if (params_.fine != nullptr) {
+        if (prev != 0) w16 += params_.fine->kerning16(prev, cp, run.sizePx, run.styleFlags);
+        w16 += params_.fine->advance16(cp, run.sizePx, run.styleFlags);
+      } else {
+        w16 += params_.font->advance(cp, run.sizePx, run.styleFlags) * 16;
+      }
+      w16 += run.letterSpacingQ * 4;
+      prev = cp;
+    }
+    return round16(w16);
+  }
 
   // --- XOReader: blocks with float and a width --------------------------------
   // The block is laid out in a column at its side; then the page goes on at
@@ -3826,7 +3979,7 @@ class LayoutEngine : public XmlHandler {
     while (r < runCount_ || i < imageCount_ || l < linkCount_) {
       const char* run = r < runCount_ ? runs_[r].text : nullptr;
       const char* image = i < imageCount_ ? images_[i].href : nullptr;
-      if (image == kRuleName) {
+      if (isRuleName(image)) {
         PageImage& to = images_[i - tail.image] = images_[i];
         to.y = static_cast<int16_t>(to.y + dy);
         ++i;
@@ -3949,6 +4102,7 @@ class LayoutEngine : public XmlHandler {
   uint8_t cssChildCount_[kMaxElemDepth + 1] = {};
   bool cssBlock_[kMaxElemDepth] = {};
   int32_t cssBottomPx_[kMaxElemDepth] = {};
+  int16_t cssPullPx_[kMaxElemDepth] = {};  // XOReader: the same for a margin below zero
   uint8_t cssDepth_ = 0;
   uint16_t cssOverflow_ = 0;
   // --- XOReader: list markers --------------------------------------------------
@@ -4284,9 +4438,9 @@ class LayoutEngine : public XmlHandler {
 
   // A filled box for a table line; like the <hr> rule, a page image with a
   // reserved name. Lines past the page's image capacity are dropped.
-  void addRuleBox(int32_t x, int32_t y, int32_t w, int32_t h) {
+  void addRuleBox(int32_t x, int32_t y, int32_t w, int32_t h, uint8_t style = 1) {
     if (w <= 0 || h <= 0 || imageCount_ >= kMaxImagesPerPage) return;
-    const char* name = pageArena_.strdup("#xo:rule");
+    const char* name = pageArena_.strdup(kRuleNames[style < 5 ? style : 1]);
     if (name == nullptr) return;
     PageImage& img = images_[imageCount_++];
     img.href = name;

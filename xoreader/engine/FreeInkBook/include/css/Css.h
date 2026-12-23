@@ -71,10 +71,10 @@ struct CssDecl {
   int16_t paddingBottomPct = -1;  // XOReader: -1 unset; % of em (table row gaps)
   int16_t paddingTopPct = -1;     // XOReader: -1 unset; % of em (table cells)
   // XOReader: borders at the top, right, bottom and left: width in px and
-  // style (0 none, 1 a line), -1 unset. All lines are solid.
+  // style (0 none, 1 solid, 2 dotted, 3 dashed, 4 double), -1 unset.
   int8_t borderW[4] = {-1, -1, -1, -1};
   int8_t borderS[4] = {-1, -1, -1, -1};
-  int borderPx(int side) const { return borderS[side] == 1 ? (borderW[side] < 0 ? 3 : borderW[side]) : 0; }
+  int borderPx(int side) const { return borderS[side] >= 1 ? (borderW[side] < 0 ? 3 : borderW[side]) : 0; }
   int8_t listStyle = -1;          // XOReader: -1 unset, 0 none, 1 disc, 2 circle, 3 square, 4 decimal,
                                   // 5 lower-roman, 6 upper-roman, 7 lower-alpha, 8 upper-alpha
   int8_t displayNone = -1;        // -1 unset, 1 = display:none, 0 = shown
@@ -87,12 +87,15 @@ struct CssDecl {
   int8_t listInside = -1;         // XOReader: -1 unset, 1 list-style-position: inside (inherited)
   int8_t contentSet = -1;         // XOReader: -1 unset, 0 none, 1 `content` below (::before and ::after)
   char content[16] = {};          // UTF-8, ends with 0; longer texts are cut
+  // XOReader: open-quote and close-quote in `content`: `quotes: none` removes them.
+  static constexpr uint32_t kOpenQuote = 1, kCloseQuote = 2;
   int8_t oldstyleNums = -1;       // XOReader: -1 unset, 0 lining (normal), 1 old-style figures
   int8_t positionAbsolute = -1;   // -1 unset, 1 absolute/fixed, 0 static
   int8_t offscreen = -1;          // 1 = left/top far negative
   int8_t widthPct = -1;           // -1 unset; width in % of the container
   int8_t visibility = -1;         // XOReader: -1 unset, 0 visible, 1 hidden or collapse (keeps its space)
-  int16_t letterSpacingPct = -1;  // XOReader: -1 unset; % of em (normal = 0), inherited
+  static constexpr int16_t kUnset = INT16_MIN;
+  int16_t letterSpacingPct = kUnset;  // XOReader: % of em (normal = 0), inherited; can be negative
   int8_t textIndentWidth = -1;    // XOReader: 1 = textIndentPct is % of the text width (CSS %), 0 = % of em
   int16_t marginLeftNegPct = -1;  // XOReader: -1 unset; a negative margin-left, its size in % of em
   int16_t lineHeightPct = -1;     // XOReader: -1 unset, 0 normal, else % of the font size (inherited)
@@ -108,6 +111,19 @@ struct CssDecl {
   int16_t widthEm = -1;           // XOReader: -1 unset or a %; width in % of em
   int16_t heightEm = -1;
   int16_t vertShift = 0;          // XOReader: vertical-align as a length: % of em upwards
+  int8_t hyphens = -1;            // XOReader: -1 unset, 0 no hyphens (none, manual), 1 as the reader's setting (inherited)
+  int8_t quotes = -1;             // XOReader: -1 unset, 0 none, 1 quotation marks (inherited)
+  // XOReader: a block in the middle of its page: display: flex,
+  // flex-direction: column, justify-content and align-items: center, and a
+  // min-height of most of the screen. -1 unset, 0 no, 1 yes.
+  int8_t flex = -1;
+  int8_t flexColumn = -1;
+  int8_t justifyCenter = -1;
+  int8_t alignItemsCenter = -1;
+  int8_t fullHeight = -1;
+  int16_t marginTopNegPct = -1;     // XOReader: as marginLeftNegPct
+  int16_t marginBottomNegPct = -1;
+  int16_t maxWidthEm = -1;          // XOReader: -1 unset or a %; max-width in % of em
   // Stylesheets store declarations packed by byte position (packCssDecl),
   // the built-in sheet too: after a change to this struct, run
   // scripts/gen-builtin-sheet.sh (test.sh checks it).

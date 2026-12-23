@@ -176,6 +176,27 @@ int8_t parseBorder(const char* value, uint32_t valueLen, bool styleOnly) {
   return static_cast<int8_t>(width > 6 ? 6 : (width < 1 ? 1 : width));
 }
 
+// XOReader: the style of a border value that has a line (CssDecl::borderS).
+int8_t borderStyleOf(const char* value, uint32_t valueLen) {
+  return containsWord(value, valueLen, "dotted")   ? 2
+         : containsWord(value, valueLen, "dashed") ? 3
+         : containsWord(value, valueLen, "double") ? 4
+                                                   : 1;
+}
+
+// XOReader: whether a value asks for most of the screen's height: "100vh",
+// "calc(98vh - 3em)".
+bool mostOfScreen(const char* v, uint32_t len) {
+  for (uint32_t i = 0; i + 3 < len + 1; ++i) {
+    if (v[i] < '0' || v[i] > '9') continue;
+    int n = 0;
+    while (i < len && v[i] >= '0' && v[i] <= '9' && n < 1000) n = n * 10 + (v[i++] - '0');
+    while (i < len && ((v[i] >= '0' && v[i] <= '9') || v[i] == '.')) ++i;
+    if (i + 1 < len && v[i] == 'v' && v[i + 1] == 'h') return n >= 60;
+  }
+  return false;
+}
+
 // XOReader: `content` of ::before and ::after: texts in quotes and the quote
 // words. With attr(), counter() or url() there is no text.
 void parseContent(const char* v, uint32_t len, CssDecl* decl) {
@@ -227,8 +248,8 @@ void parseContent(const char* v, uint32_t len, CssDecl* decl) {
       const char* word = v + i;
       while (i < len && !isSpace(v[i]) && v[i] != '"' && v[i] != '\'') ++i;
       const uint32_t w = static_cast<uint32_t>(v + i - word);
-      if (w == 10 && strncmp(word, "open-quote", 10) == 0) put(0x201C);
-      else if (w == 11 && strncmp(word, "close-quote", 11) == 0) put(0x201D);
+      if (w == 10 && strncmp(word, "open-quote", 10) == 0) put(CssDecl::kOpenQuote);
+      else if (w == 11 && strncmp(word, "close-quote", 11) == 0) put(CssDecl::kCloseQuote);
       else return;
     }
   }
@@ -358,7 +379,7 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
   } else if (propIs("letter-spacing")) {
     // XOReader: extra space after each character, in % of em.
     if (valueIs("normal")) decl->letterSpacingPct = 0;
-    else if (lengthToPct(value, valueLen, &pct)) decl->letterSpacingPct = clampPct(pct, 0, 100);
+    else if (lengthToPct(value, valueLen, &pct)) decl->letterSpacingPct = clampPct(pct, -20, 100);
   } else if (propIs("margin-left")) {
     if (valueIs("auto")) decl->marginLeftAuto = 1;
     else if (lengthToPct(value, valueLen, &pct)) {
@@ -399,7 +420,7 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
       const int8_t px = parseBorder(value, valueLen, false);
       for (int k = from; k < to && px >= 0; ++k) {
         decl->borderW[k] = px;
-        decl->borderS[k] = px > 0 ? 1 : 0;
+        decl->borderS[k] = px > 0 ? borderStyleOf(value, valueLen) : 0;
       }
       return;
     }
@@ -412,7 +433,7 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
       const uint32_t part = to - from == 1 ? 0 : which[k];
       if (styles) {
         const int8_t v = parseBorder(parts[part], lens[part], true);
-        if (v >= 0) decl->borderS[k] = v;
+        if (v >= 0) decl->borderS[k] = v > 0 ? borderStyleOf(parts[part], lens[part]) : 0;
       } else {
         // A width alone: as in "1px solid".
         char text[24];
@@ -467,6 +488,13 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
   } else if (propIs("max-width")) {
     if (valueLen > 1 && value[valueLen - 1] == '%' && lengthToPct(value, valueLen, &pct) && pct > 0) {
       decl->maxWidthPct = static_cast<int8_t>(pct > 100 ? 100 : pct);
+      decl->maxWidthEm = 0;
+    } else if (valueIs("none")) {
+      decl->maxWidthPct = 0;
+      decl->maxWidthEm = 0;
+    } else if (lengthToPct(value, valueLen, &pct) && pct > 0) {
+      decl->maxWidthPct = 0;
+      decl->maxWidthEm = clampPct(pct, 1, 10000);
     }
   } else if (propIs("margin-top")) {
     // XOReader: a % margin is a share of the text width, as in CSS.
@@ -474,10 +502,14 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
       decl->marginTopWidthPct = static_cast<int8_t>(pct < 0 ? 0 : (pct > 100 ? 100 : pct));
     } else if (lengthToPct(value, valueLen, &pct)) {
       decl->marginTopPct = clampPct(pct, 0, 1000);
+      decl->marginTopNegPct = pct < 0 ? clampPct(-pct, 0, 1000) : 0;
       decl->marginTopWidthPct = 0;
     }
   } else if (propIs("margin-bottom")) {
-    if (lengthToPct(value, valueLen, &pct)) decl->marginBottomPct = sideLength(value, valueLen, pct);
+    if (lengthToPct(value, valueLen, &pct)) {
+      decl->marginBottomPct = sideLength(value, valueLen, pct);
+      decl->marginBottomNegPct = pct < 0 ? clampPct(-pct, 0, 1000) : 0;
+    }
   } else if (propIs("padding-left")) {
     if (lengthToPct(value, valueLen, &pct)) decl->paddingLeftPct = sideLength(value, valueLen, pct);
   } else if (propIs("margin") || propIs("padding")) {
@@ -499,9 +531,11 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
         decl->marginTopWidthPct = static_cast<int8_t>(top < 0 ? 0 : top > 100 ? 100 : top);
       } else if (hasTop) {
         decl->marginTopPct = clampPct(top, 0, 1000);
+        decl->marginTopNegPct = top < 0 ? clampPct(-top, 0, 1000) : 0;
         decl->marginTopWidthPct = 0;
       }
       if (hasBottom) decl->marginBottomPct = sideLength(parts[bottomIdx], lens[bottomIdx], bottom);
+      if (hasBottom) decl->marginBottomNegPct = bottom < 0 ? clampPct(-bottom, 0, 1000) : 0;
       if (hasLeft) decl->marginLeftPct = sideLength(parts[leftIdx], lens[leftIdx], left);
       if (hasLeft) decl->marginLeftNegPct = left < 0 ? clampPct(-left, 0, 1000) : 0;  // XOReader
       if (hasRight) decl->marginRightPct = sideLength(parts[rightIdx], lens[rightIdx], right);
@@ -519,6 +553,7 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
       decl->displayNone = 1;
     } else {
       decl->displayNone = 0;
+      decl->flex = valueIs("flex") ? 1 : 0;
       if (valueIs("block") || valueIs("list-item") || valueIs("flex") || valueIs("grid") ||
           valueIs("table") || valueIs("flow-root")) {
         decl->displayBlock = 1;
@@ -543,6 +578,7 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
     else if (valueIs("bottom") || valueIs("text-bottom")) decl->vertAlign = 5;
     else if (lengthToPct(value, valueLen, &pct)) {
       decl->vertAlign = 0;
+      if (value[valueLen - 1] == '%') pct = pct * 6 / 5;  // of the line height
       decl->vertShift = clampPct(pct, -500, 500);
     }
   } else if (propIs("position")) {
@@ -560,6 +596,21 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
     } else if (lengthToPct(value, valueLen, &pct) && pct > 0) {
       decl->widthEm = clampPct(pct, 1, 10000);
     }
+  } else if (propIs("hyphens") || propIs("-webkit-hyphens") || propIs("-moz-hyphens") || propIs("-epub-hyphens") ||
+             propIs("adobe-hyphenate")) {
+    // XOReader: "auto" does not turn hyphens on: that is the reader's setting.
+    if (valueIs("none") || valueIs("manual") || valueIs("explicit")) decl->hyphens = 0;
+    else if (valueIs("auto")) decl->hyphens = 1;
+  } else if (propIs("quotes")) {
+    decl->quotes = valueIs("none") ? 0 : 1;
+  } else if (propIs("flex-direction")) {
+    decl->flexColumn = valueIs("column") ? 1 : 0;
+  } else if (propIs("justify-content")) {
+    decl->justifyCenter = valueIs("center") ? 1 : 0;
+  } else if (propIs("align-items")) {
+    decl->alignItemsCenter = valueIs("center") ? 1 : 0;
+  } else if (propIs("min-height")) {
+    decl->fullHeight = mostOfScreen(value, valueLen) ? 1 : 0;
   } else if (propIs("height")) {
     if (valueLen > 1 && value[valueLen - 1] != '%' && lengthToPct(value, valueLen, &pct) && pct > 0) {
       decl->heightEm = clampPct(pct, 1, 10000);
@@ -632,6 +683,32 @@ bool mediaApplies(const char* s, const char* end) {
     s = next;
   }
   return false;
+}
+
+// XOReader: whether the rules in an @supports block apply: only for the parts
+// of flex that the layout knows (a block in the middle of its page). Every
+// condition, joined by "and", must be one of them.
+bool supportsApplies(const char* s, const char* end) {
+  bool any = false;
+  while (s < end) {
+    while (s < end && isSpace(*s)) ++s;
+    if (s == end) break;
+    if (any) {
+      if (end - s < 4 || strncmp(s, "and", 3) != 0 || !isSpace(s[3])) return false;
+      s += 3;
+      while (s < end && isSpace(*s)) ++s;
+    }
+    if (s == end || *s != '(') return false;
+    const char* from = ++s;
+    for (int depth = 1; s < end && depth > 0; ++s) depth += *s == '(' ? 1 : *s == ')' ? -1 : 0;
+    const auto n = static_cast<uint32_t>(s - from);  // with the closing bracket
+    while (from < s && isSpace(*from)) ++from;
+    const bool display = n > 12 && strncmp(from, "display:", 8) == 0 && containsWord(from + 8, static_cast<uint32_t>(s - 1 - from - 8), "flex");
+    const bool height = n > 12 && strncmp(from, "min-height:", 11) == 0;
+    if (!display && !height) return false;
+    any = true;
+  }
+  return any;
 }
 
 // Parses one compound selector at `p`. Returns false if it uses a feature
@@ -969,6 +1046,16 @@ void CssDecl::applyOver(const CssDecl& over) {
   if (over.clear >= 0) clear = over.clear;
   if (over.widthEm >= 0) widthEm = over.widthEm;
   if (over.heightEm >= 0) heightEm = over.heightEm;
+  if (over.hyphens >= 0) hyphens = over.hyphens;
+  if (over.quotes >= 0) quotes = over.quotes;
+  if (over.flex >= 0) flex = over.flex;
+  if (over.flexColumn >= 0) flexColumn = over.flexColumn;
+  if (over.justifyCenter >= 0) justifyCenter = over.justifyCenter;
+  if (over.alignItemsCenter >= 0) alignItemsCenter = over.alignItemsCenter;
+  if (over.fullHeight >= 0) fullHeight = over.fullHeight;
+  if (over.marginTopNegPct >= 0) marginTopNegPct = over.marginTopNegPct;
+  if (over.marginBottomNegPct >= 0) marginBottomNegPct = over.marginBottomNegPct;
+  if (over.maxWidthEm >= 0) maxWidthEm = over.maxWidthEm;
   if (over.vertAlign >= 0) vertShift = over.vertShift;
   if (over.lineThrough >= 0) lineThrough = over.lineThrough;
   if (over.listInside >= 0) listInside = over.listInside;
@@ -1006,7 +1093,7 @@ void CssDecl::applyOver(const CssDecl& over) {
   if (over.listStyle >= 0) listStyle = over.listStyle;
   if (over.displayNone >= 0) displayNone = over.displayNone;
   if (over.visibility >= 0) visibility = over.visibility;
-  if (over.letterSpacingPct >= 0) letterSpacingPct = over.letterSpacingPct;
+  if (over.letterSpacingPct != kUnset) letterSpacingPct = over.letterSpacingPct;
   if (over.textIndentWidth >= 0) textIndentWidth = over.textIndentWidth;
   if (over.marginLeftNegPct >= 0) marginLeftNegPct = over.marginLeftNegPct;
   if (over.lineHeightPct >= 0) lineHeightPct = over.lineHeightPct;
@@ -1133,10 +1220,13 @@ void CssStylesheetBuilder::addText(const char* css, uint32_t len) {
       inMedia = false;
       continue;
     }
-    if (!inMedia && cur.end - cur.p > 7 && strncmp(cur.p, "@media", 6) == 0) {
-      const char* q = cur.p + 6;
+    const bool media = cur.end - cur.p > 7 && strncmp(cur.p, "@media", 6) == 0;
+    const bool supports = cur.end - cur.p > 10 && strncmp(cur.p, "@supports", 9) == 0;
+    if (!inMedia && (media || supports)) {
+      const char* cond = cur.p + (media ? 6 : 9);
+      const char* q = cond;
       while (q < cur.end && *q != '{' && *q != ';') ++q;
-      if (q < cur.end && *q == '{' && mediaApplies(cur.p + 6, q)) {
+      if (q < cur.end && *q == '{' && (media ? mediaApplies(cond, q) : supportsApplies(cond, q))) {
         cur.p = q + 1;
         inMedia = true;
         continue;

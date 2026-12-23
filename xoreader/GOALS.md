@@ -32,11 +32,10 @@ Each goal below has its meaning, the work that makes it possible (the enablers),
 **Known gaps**
 
 - The built-in font (Noto Sans) has no small caps and no old-style figures, and its drop caps are small. The XO fonts on the card have all of them. So the device without a card font does not reach this goal.
-- Some CSS is missing without a good reason: see "No good reason" in [CSS-SUPPORT.md](CSS-SUPPORT.md).
 - Fonts inside the book are not used. Code has no monospace font.
 - Narrow table columns cut words. In novels, this concerns plays that are set as a table.
 - An underline has gaps between the words of justified text.
-- Hyphenation knows English only, and the CSS property `hyphens` is not read.
+- Hyphenation knows English only, and a book cannot turn it on.
 
 ## 2. Delightful: fast and seamless
 
@@ -44,7 +43,7 @@ Each goal below has its meaning, the work that makes it possible (the enablers),
 
 **The heart of this goal: chapters are ready before the reader needs them.** Two features make reading feel seamless, more than any faster page turn:
 
-- **Preparation in the background:** while a page shows, the next four chapters are laid out, with their images. There is no stop at a new chapter.
+- **Preparation in the background:** while a page shows, the next two chapters and the one before are laid out, with their images. Title pages and other short files do not count, so a reader can turn quickly to the first real chapter. The setting "Prepare Ahead" has 1, 2 or 4 chapters, or the whole book. There is no stop at a new chapter.
 - **Prepare Book and Prepare Books:** a complete book, or the next five, are ready before the reading starts.
 
 The project owner values these two most (2026-12-23). Keep them: a change that needs more memory or time must leave enough for them. Its result must be checked with fast page turns over a chapter end, from an empty cache.
@@ -81,7 +80,6 @@ The project owner values these two most (2026-12-23). Keep them: a change that n
 **Known gaps**
 
 - The battery use of the background work is not measured.
-- The next 4 files are prepared. This reaches the first real chapter in 82 % of the books in the style of Standard Ebooks, but only in 47 % of the others. Agreed: short files (at most 3 pages) will not count, 2 chapters ahead and 1 behind, with a setting. The plan is in `../CLAUDE.md`.
 - The first pages after a restart are slower, because the letters come from the card.
 - With smooth text (off by default), the gray step takes 0.43 s. CrossPoint needs 0.24 s.
 
@@ -102,7 +100,6 @@ The project owner values these two most (2026-12-23). Keep them: a change that n
 
 **Known gaps**
 
-- **The dictionary does not find a word that starts with a drop cap.** It sees "T" and "he" as two words.
 - There is no search in the text of a book. When it is built, it must find words with drop caps, hyphens at a line end, ligatures and small caps.
 - Two of the 643 files have a chapter whose file is missing. The reader sees an empty chapter without an explanation.
 - EPUB files with copy protection do not open.
@@ -117,9 +114,9 @@ The project owner values these two most (2026-12-23). Keep them: a change that n
 | Font family | Noto Sans, or any `.cpfont` family on the card | Noto Sans | No: fonts of the book are not used |
 | Text size | The sizes of the family | 14 pt | Yes: all sizes of the book are relative to it |
 | Alignment | Justified, left, book | Justified | Yes: the book's own rules win over it |
-| Line spacing | 7 steps, or the book | 120 % | **No** |
-| First-line indent | Off, spaces, or the book | 2 spaces | **No** |
-| Extra space after paragraphs | On, off | On | **No** |
+| Line spacing | 7 steps, or the book | The book | Yes |
+| First-line indent | Off, spaces, or the book | The book | Yes |
+| Extra space after paragraphs | On, off | Off | Yes |
 | Word and letter spacing | 50-200 %, 5 steps | 100 %, 0 | Yes |
 | Side margins | Steps | The smallest | - |
 | Drop caps, small caps, old-style figures, ligatures | On, off for each | On | Yes, if the font has them |
@@ -137,7 +134,6 @@ The project owner values these two most (2026-12-23). Keep them: a change that n
 
 **Known gaps**
 
-- **Three defaults do not follow the book:** line spacing, first-line indent and extra space after paragraphs. They come from CrossPoint. This is against the goal.
 - There is no single "as the book is" button, and no settings for one book only.
 
 ## When two goals disagree

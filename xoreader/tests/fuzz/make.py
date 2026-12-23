@@ -40,6 +40,8 @@ PROPS = {
     "list-style-type": lambda: R.choice(["none", "square", "decimal", "upper-roman", "lower-alpha", "hebrew"]), "list-style-position": lambda: "inside",
     "text-decoration": lambda: R.choice(["underline", "line-through", "underline overline"]), "direction": lambda: R.choice(["rtl", "ltr"]),
     "border-collapse": lambda: "collapse", "border-spacing": lambda: R.choice(LENGTHS), "column-count": lambda: "3", "background": lambda: "url(x.png) red",
+    "hyphens": lambda: R.choice(["none", "auto", "manual"]), "quotes": lambda: R.choice(["none", "auto"]), "min-height": lambda: R.choice(["98vh", "calc(98vh - 3em)", "0"]),
+    "flex-direction": lambda: "column", "justify-content": lambda: "center", "align-items": lambda: "center", "margin-bottom": lambda: R.choice(LENGTHS),
     "font": lambda: R.choice(["bold 3em/0.2 serif", "italic", "0/0 a", "12px"]), "transform": lambda: "rotate(90deg)",
 }
 

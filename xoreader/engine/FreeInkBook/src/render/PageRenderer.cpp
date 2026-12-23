@@ -471,13 +471,28 @@ void PageRenderer::drawLevelsRow(const FrameTarget& t, int32_t x, int32_t y, con
   }
 }
 
+// XOReader: a black box: a rule, a line of a border. The end of its name is
+// the style: "." dotted, "-" dashed, "=" double.
+static void drawRule(const PageImage& image, const FrameTarget& target) {
+  const char style = image.href[8];
+  const bool across = image.width >= image.height;
+  const int32_t thick = across ? image.height : image.width;
+  const int32_t on = style == '.' ? thick : style == '-' ? thick * 3 : 0;  // the length of a dot or dash, and of the gap
+  for (int32_t y = 0; y < image.height; ++y) {
+    for (int32_t x = 0; x < image.width; ++x) {
+      const int32_t along = across ? x : y, depth = across ? y : x;
+      if (on > 0 && (along / on) % 2 != 0) continue;
+      if (style == '=' && thick >= 3 && depth >= (thick + 1) / 3 && depth < thick - (thick + 1) / 3) continue;
+      inkPixel(target, image.x + x, image.y + y, 255);
+    }
+  }
+}
+
 void PageRenderer::renderRules(const Page& page, const FrameTarget& target) {
   for (uint16_t m = 0; m < page.imageCount; ++m) {
     const PageImage& image = page.images[m];
     if (image.href == nullptr || strncmp(image.href, "#xo:rule", 8) != 0) continue;
-    for (int32_t y = image.y; y < image.y + image.height; ++y) {
-      for (int32_t x = image.x; x < image.x + image.width; ++x) inkPixel(target, x, y, 255);
-    }
+    drawRule(image, target);
   }
 }
 
@@ -493,9 +508,7 @@ BookStatus PageRenderer::renderImages(const Page& page, BookSource& source,
     if (!rule && (target.format == FrameFormat::X4GrayLsb || target.format == FrameFormat::X4GrayMsb)) continue;
     // XOReader: a horizontal rule (<hr>) is a solid box.
     if (rule) {
-      for (int32_t y = image.y; y < image.y + image.height; ++y) {
-        for (int32_t x = image.x; x < image.x + image.width; ++x) inkPixel(target, x, y, 255);
-      }
+      drawRule(image, target);
       continue;
     }
     const size_t marked = scratch.mark();
