@@ -181,14 +181,30 @@ CHAPTERS["long"] = ("h1 { font-size: 2.6em; text-align: center; margin: .5em 0 }
 <p>The next paragraph, and a dagger without a box after it: †︎.</p>
 """ + "\n".join('<p id="n%d">Note %d.</p>' % (i, i) for i in range(1, 121)))
 
+# Letters, not figures: an old-style figure takes 3 bytes, and the text of a
+# paragraph is split at 2 KB, before it has too many lines. Wide capitals
+# give the most lines.
+def counted(first, count, letters="DGHMNOQUWX"):
+    return " ".join("".join(letters[int(c)] for c in str(first + i)) for i in range(count)) + " The end."
+
+
 CHAPTERS["narrow"] = (".n { margin: 0 14em 0 0; text-align: justify } .l { margin: 0 14em 0 0; text-align: left } td { width: 25% }", """
-<p class="x">Expected: a paragraph of 330 numbers in a narrow column, one after the other up to 1330, then "The end." No line leaves the column.</p>
-<p class="n">""" + " ".join(str(1000 + i) for i in range(1, 331)) + """ The end.</p>
-<p class="x">Expected: the same, not justified, up to 2330.</p>
-<p class="l">""" + " ".join(str(2000 + i) for i in range(1, 331)) + """ The end.</p>
-<p class="x">Expected: the same in a table, up to 3330.</p>
-<table><tr><td>One</td><td>""" + " ".join(str(3000 + i) for i in range(1, 331)) + """ The end.</td><td>Two</td><td>Three</td></tr></table>
+<p class="x">Expected: 500 words of 4 capitals in a narrow column, in the sequence of the alphabet, from GDDD to GNXX, then "The end." No line leaves the column.</p>
+<p class="n">""" + counted(1000, 500) + """</p>
+<p class="x">Expected: the same, not justified, from HDDD to HNXX.</p>
+<p class="l">""" + counted(2000, 500) + """</p>
+<p class="x">Expected: the same in a table, from daaa to ddcj.</p>
+<table><tr><td>One</td><td>""" + counted(3000, 330, "abcdefghij") + """</td><td>Two</td><td>Three</td></tr></table>
 <p>The text after it.</p>
+""")
+
+CHAPTERS["numbers"] = (".h { margin-left: 1em; text-indent: -5em } ol { padding-left: 1.5em }", """
+<p class="x">Expected: every number is complete, also its first digit. The other lines of each note start below each other.</p>
+<ol start="8"><li>A note with a short number, and enough text for two lines.</li><li>The next one.</li></ol>
+<ol start="998">""" + "".join("<li>Note %d has a wide number, and enough text for two lines on the page.</li>" % i for i in range(998, 1003)) + """</ol>
+<ol start="10000"><li><p>This paragraph in the note is long, with a very wide number and text for two lines.</p><p>Its second paragraph.</p></li></ol>
+<p class="x">Expected: the word "Hanging" is complete.</p>
+<p class="h">Hanging text that the book moves out of the page: 5 em to the left, with a margin of 1 em.</p>
 """)
 
 CHAPTERS["damaged"] = ("", """

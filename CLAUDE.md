@@ -201,7 +201,7 @@ The X4 runs the firmware of commit `3480fe19` (long narrow paragraphs, full line
 Found by the page check on 2026-12-23 (643 EPUB files; pages with the fault at 10 / 14 / 20 pt after commit "keep the text of long narrow paragraphs"):
 
 - **Words cut in narrow table columns** (2,923 / 11,807 / 33,573), in the worst case one letter in each line. The largest group now.
-- **The number of a list item is wider than its margin** ("outside", 457 / 1,929 / 5,389): the first digit is outside the page, for example notes from 1,000 on at 14 pt and from 100 on at 20 pt. Also a large negative `text-indent` (-8em) when the left margin beside it was made smaller (likely, not examined).
+- (Done: list numbers and hanging indents wider than the space at their left, `firstLineIndent`. Letters outside the page: 457 / 1,929 / 5,389 before, 0 / 0 / 33 now. The 33 are drop caps and a very narrow column at 20 pt.)
 - **Lines over each other** with a small `line-height` of the book in headings (99 / 409 / 415).
 - **A line ends although the next word fits** ("early", 1,157 / 3,001 / 5,960; before 1,700 / 16,884 / 50,097): the rest is not examined.
 - Small: text over table borders (31 books), empty pages (29 at 14 pt), one word alone on a line (5 / 46 / 303; before 8 / 333 / 14,046).
@@ -209,6 +209,7 @@ Found by the page check on 2026-12-23 (643 EPUB files; pages with the fault at 1
 New after the night of 2026-12-22:
 
 - **An underline has gaps between the words** of justified text.
+- **A list number of five digits before a one-letter word** ("10000. A note") gives this word a place that is 1 too high (seen with a test text, no book).
 - **Word lookup on a word with a drop cap:** `openPageWords` joins only parts on one baseline, so "T" and "he" are two words (seen in the code, not tested).
 - **CSS that is left:** a monospace font for code, counters, embedded fonts (90 of 632 books), language rules other than English for hyphenation, `float` of a block without a width (an ordinary block now).
 - **Characters for the font builder** (count of 632 books): `XO-Bitter` has no U+21A9 (the back arrow of notes, 89 books; the CJK families have it), U+22EE (12) and mathematical signs. No family has U+2308-U+230B, U+2460-U+2465 and U+02DC.
@@ -261,7 +262,7 @@ XO_MEM_TRACE=1 build/xo/bin/xo-render ...             # layout block split: engi
 
 A layout change must give the same pages at `--work 64` and `--work 100` on the whole corpus (303 EPUB files; the folder is in `xoreader/NOTES.local.md`).
 
-**The page check** looks for pages that are wrong, not only different: `scripts/check-pages.py FOLDER` runs `xo-check` (its first lines explain the kinds of faults) at 10, 14 and 20 pt. The complete library takes 7 minutes (3.5 million pages). The report and a picture of the first fault of each kind and book are in `out/check/`. It has names of books: not for git. Run it after a change of the layout, and compare the table at its end. It is not part of `test.sh`.
+**The page check** looks for pages that are wrong, not only different: `scripts/check-pages.py FOLDER` runs `xo-check` (its first lines explain the kinds of faults) at 10, 14 and 20 pt. The complete library takes 7 minutes (3.5 million pages). The report and a picture of the first fault of each kind and book are in `out/check/`. It has names of books: not for git. Run it after a change of the layout, and compare the table at its end. The complete library is not part of `test.sh`, but `test.sh` runs `tests/page-check.sh`: three test books at three sizes, where no serious fault is allowed, and counted words that must all be on a page (`css21.epub`, chapters "narrow" and "numbers").
 
 ## 4. X4 device
 
@@ -361,6 +362,7 @@ These numbers come from the "spike", with another memory set-up. Section 2 has t
 55. **The firmware does not use the engine's copy of expat, but CrossPoint's `lib/expat`** (another version; `XO_EXTERNAL_EXPAT`). Do not patch expat. Build the firmware before a commit, also for a change that the host tests cover.
 56. **Technical books are a test of their own:** many font sizes and styles, small images in lines, tables, code. With tables for 6 styles, a chapter read font tables 2,584 times (3.8 s). The number is in `platformio.ini` (`XO_MAX_STYLES`), not only in `CpFont.h`. The `[IO] prep` line has "tables loaded N times": a high number is a warning.
 62. **A place in the page data does not mean that the reader sees the text.** `tests/places.py` found 0 wrong words, but lines of 4,000 px left the page. `xo-check` compares the ink with the page. It needs an empty cache: pages from a cache have no `lineProbe` data (it stops with "no line was compared").
+64. **Prove a new test on the engine from before the repair.** The first test for the lost text passed there: old-style figures take 3 bytes, so the text was split at 2 KB before it had 112 lines (`git archive OLD | tar x`, build, `tests/page-check.sh OLD/build/xo/bin`).
 63. **A space at the end of a line needs no room.** It counted, and a word that fitted went to the next line. Then `evenLines` found fewer lines than the first pass and gave up for the whole paragraph. Lines with wide gaps: 12 % fewer without it, books about 1 % shorter.
 61. **A limit on a cost makes bad choices equal.** In `evenLines`, one word alone on a line and two words with a very wide gap both had the highest cost, and the word stood alone with an uneven edge. One word alone now always costs more. Seen first at 20 pt: test large text.
 60. **On the X4, count card accesses and divisions first.** A read or write costs about 1 ms, however short, and a search by name 10-20 ms. A 64-bit division costs more than 100 steps. The images were slow because of these three, not because of the decoder.

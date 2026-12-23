@@ -230,6 +230,9 @@ else
   echo "   all pages match"
 fi
 
+echo "== page check"
+tests/page-check.sh || fail=1
+
 echo "== font builder"
 wait "$fontjob" || fail=1
 cat "$ROOT/out/font-builder.txt"

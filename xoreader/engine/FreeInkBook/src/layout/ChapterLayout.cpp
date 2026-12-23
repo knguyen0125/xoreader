@@ -2408,6 +2408,16 @@ class LayoutEngine : public XmlHandler {
     return 0;
   }
 
+  // The indent of the first line. A negative one (a list number, a hanging
+  // indent) is not wider than the space at its left: the first digit of
+  // "1000." was outside the page.
+  int32_t firstLineIndent(uint16_t sizePx) const {
+    constexpr int32_t kEdge = 4;  // px between the text and the edge of the page
+    const int32_t indent = para_.hangPx > 0 ? -para_.hangPx : static_cast<int32_t>(sizePx) * para_.textIndentPct / 100;
+    const int32_t space = params_.marginLeft + para_.indentPx - kEdge;
+    return indent < 0 && -indent > space ? -(space > 0 ? space : 0) : indent;
+  }
+
   void measureParagraphLines() {
     lineCount_ = 0;
     set_linebreaks_utf8(reinterpret_cast<const utf8_t*>(parText_), parLen_, params_.language,
@@ -2452,8 +2462,7 @@ class LayoutEngine : public XmlHandler {
       }
     }
     const uint16_t sizePx = paragraphSizePx();
-    const int32_t textIndentPx =
-        para_.hangPx > 0 ? -para_.hangPx : static_cast<int32_t>(sizePx) * para_.textIndentPct / 100;
+    const int32_t textIndentPx = firstLineIndent(sizePx);
 
     uint32_t lineStart = 0;
     uint32_t i = 0;
@@ -3050,8 +3059,7 @@ class LayoutEngine : public XmlHandler {
     const int32_t textIndentPx =
         para_.dropCapCp != 0     ? (placeIdx_ < para_.dropCapBeside ? para_.dropCapW : 0)  // XOReader: beside the cap
         : !firstLine || continued_ ? 0
-        : para_.hangPx > 0       ? -para_.hangPx
-                                 : static_cast<int32_t>(sizePx) * para_.textIndentPct / 100;
+                                   : firstLineIndent(sizePx);
     const int32_t maxWidth = baseMaxWidth - textIndentPx;
     if (para_.dropCapCp != 0 && placeIdx_ == 0) placeDropCap(lineHeight);
     const int32_t leftover = maxWidth - rec.naturalWidth;
