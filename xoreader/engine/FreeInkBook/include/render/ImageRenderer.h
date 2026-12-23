@@ -49,7 +49,7 @@ void ditherRowOrdered(const uint8_t* gray, uint16_t width, uint16_t y, uint8_t* 
 // gray, 2 dark gray, 3 black, packed 4 per byte, MSB first. `err` and
 // `errNext` hold width+2 entries each and carry the error between rows
 // (zero them before the first row; the call swaps their roles).
-void ditherRowLevels4(const uint8_t* gray, uint16_t width, int16_t* err, int16_t* errNext, uint8_t* packed);
+void ditherRowLevels4(const uint8_t* gray, uint16_t width, int16_t* err, uint8_t* packed);
 // The panel luminance of each level, as the simulator draws aa4.
 extern const uint8_t kLevelLuminance[4];
 

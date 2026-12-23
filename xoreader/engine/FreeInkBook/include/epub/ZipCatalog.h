@@ -98,6 +98,14 @@ class ZipEntryReader {
   using Redirect = BookSource* (*)(const ZipEntry& entry, void* user);
   static void setRedirect(Redirect redirect, void* user);
   int32_t read(void* dst, uint32_t len);
+  // XOReader: true when the data is unzipped while it is read (43 KB of state).
+  bool inflating() const { return decompressor_ != nullptr; }
+  // XOReader: jumps over bytes without a read. Only when not inflating.
+  bool skip(uint32_t len) {
+    if (inflating() || entry_ == nullptr || len > entry_->uncompressedSize - produced_) return false;
+    produced_ += len;
+    return true;
+  }
   uint32_t totalProduced() const { return produced_; }
   const ZipEntry* entry() const { return entry_; }
 

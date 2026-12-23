@@ -35,6 +35,10 @@ struct EntryStream {
   }
 
   bool skip(uint32_t len, uint8_t* buf, uint32_t bufLen) {
+    if (reader.skip(len)) {  // previews and color profiles can have 100 KB
+      consumed += len;
+      return true;
+    }
     while (len > 0) {
       const uint32_t want = len < bufLen ? len : bufLen;
       const int32_t n = reader.read(buf, want);

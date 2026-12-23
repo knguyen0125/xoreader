@@ -162,6 +162,19 @@ bool Reader::extractEntry(const ZipEntry& entry, ChapterScan* scan) {
   return ok;
 }
 
+namespace {
+bool isJpeg(const ZipEntry& entry) {
+  const char* dot = entry.name != nullptr ? strrchr(entry.name, '.') : nullptr;
+  const auto is = [dot](const char* ending) {
+    for (int k = 0;; ++k) {
+      if ((dot[1 + k] | 0x20) != (ending[k] | 0x20)) return false;
+      if (ending[k] == 0) return true;
+    }
+  };
+  return dot != nullptr && (is("jpg") || is("jpeg"));
+}
+}  // namespace
+
 // Extracts the chapter, then each compressed image it refers to, so that
 // layout (and later drawing) reads them with no inflate state.
 void Reader::extractChapterFiles(ChapterInfo& info, const char* href, const ZipEntry& entry) {
@@ -210,9 +223,14 @@ void Reader::extractChapterFiles(ChapterInfo& info, const char* href, const ZipE
         [](uint32_t hash, void* user) { static_cast<std::vector<uint32_t>*>(user)->push_back(hash); }, &hashes);
   }
   layoutArena_.reset();
+  // JPEG files are read directly from the book: unpacking them to the card and
+  // reading them again took more time than the decode of a small one. The
+  // layout reads their sizes in a pass of its own, which knows 96 images.
+  const bool direct = options_.leanMemory && hashes.size() < 96;
   for (uint32_t h : hashes) {
     const ZipEntry* image = book_.findByHash(h);
-    if (image != nullptr && image->method == kDeflate && !isExtracted(*image)) extractEntry(*image);
+    if (image == nullptr || image->method != kDeflate || (direct && isJpeg(*image)) || isExtracted(*image)) continue;
+    extractEntry(*image);
   }
 }
 
@@ -1369,18 +1387,31 @@ struct LevelWriter {
   uint16_t width;
   uint16_t rowsDone;
   int16_t* err;
-  int16_t* errNext;
   uint8_t* packed;
   bool ok;
+  // Rows for one write: a write costs the X4 about 1 ms, however short.
+  static constexpr uint32_t kBlock = 4096;
+  std::unique_ptr<uint8_t[]> block;  // without it, each row alone
+  uint32_t used = 0;
+  bool put(const uint8_t* row, uint32_t bytes) {
+    if (!block || bytes > kBlock) return ok = ok && store->write(row, bytes);
+    if (used + bytes > kBlock) flush();
+    memcpy(block.get() + used, row, bytes);
+    used += bytes;
+    return ok;
+  }
+  void flush() {
+    if (used > 0) ok = ok && store->write(block.get(), used);
+    used = 0;
+  }
   static bool onRow(void* user, uint16_t y, const uint8_t* gray, uint16_t width) {
     auto* self = static_cast<LevelWriter*>(user);
     if (y != self->rowsDone) return true;  // rows arrive in order; ignore repeats
     const uint16_t w = width < self->width ? width : self->width;
-    ditherRowLevels4(gray, w, self->err, self->errNext, self->packed);
+    ditherRowLevels4(gray, w, self->err, self->packed);
     const uint32_t bpr = (self->width + 3u) / 4u;
-    self->ok = self->ok && self->store->write(self->packed, bpr);
     ++self->rowsDone;
-    return self->ok;
+    return self->put(self->packed, bpr);
   }
 };
 }  // namespace
@@ -1402,15 +1433,16 @@ bool Reader::ensureImageLevels(const PageImage& image) {
   Arena& arena = layoutScratch_ != nullptr ? scratchArena : renderArena_;
   const size_t mark = arena.mark();
   LevelWriter w{store_, image.width, 0,
-                arena.allocArray<int16_t>(image.width + 2u), arena.allocArray<int16_t>(image.width + 2u),
-                static_cast<uint8_t*>(arena.alloc(bpr, 1)), true};
-  if (w.err == nullptr || w.errNext == nullptr || w.packed == nullptr || !store_->beginWrite(name)) {
+                arena.allocArray<int16_t>(image.width + 2u), static_cast<uint8_t*>(arena.alloc(bpr, 1)), true, nullptr, 0};
+  w.block.reset(new (std::nothrow) uint8_t[LevelWriter::kBlock]);
+  // Its size tells that the file is complete (imageLevelsReady).
+  if (w.err == nullptr || w.packed == nullptr || !store_->beginWriteNew(name)) {
     arena.release(mark);
     return false;
   }
   memset(w.err, 0, (image.width + 2u) * sizeof(int16_t));
   // (The book data was loaded before the arena was set up: see beginPage.)
-  const BookStatus st = ImageRenderer::render(*src_, book_, image, arena, LevelWriter::onRow, &w);
+  BookStatus st = ImageRenderer::render(*src_, book_, image, arena, LevelWriter::onRow, &w);
 #if !defined(ARDUINO)
   if (getenv("XO_IMAGE_TRACE") != nullptr) {
     fprintf(stderr, "[image] %s %ux%u: %s, %u rows, scratch %zu B, refused %zu B\n", image.href, image.width, image.height,
@@ -1420,12 +1452,19 @@ bool Reader::ensureImageLevels(const PageImage& image) {
   // Rows the decoder did not deliver stay white.
   memset(w.packed, 0, bpr);
   while (w.ok && w.rowsDone < image.height) {
-    w.ok = store_->write(w.packed, bpr);
+    w.put(w.packed, bpr);
     ++w.rowsDone;
   }
+  w.flush();
   const bool ok = store_->endWrite() && w.ok && st == BookStatus::Ok;
   arena.release(mark);
   if (!ok) store_->remove(name);
+  if (st == BookStatus::OutOfMemory && layoutScratch_ != nullptr && !interrupted_) {
+    // No room for the unzip and the decoder together (a progressive JPEG,
+    // or little memory): unpack the file first.
+    const ZipEntry* entry = book_.find(image.href);
+    if (entry != nullptr && entry->method == 8 && !isExtracted(*entry) && extractEntry(*entry)) return ensureImageLevels(image);
+  }
   return ok;
 }
 

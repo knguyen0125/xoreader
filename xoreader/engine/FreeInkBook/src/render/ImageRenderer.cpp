@@ -1,5 +1,6 @@
 // FreeInkBook — streaming PNG/JPEG decode → scaled grayscale rows.
 
+#include <memory>
 #include <new>
 #include <stdint.h>
 #include <stdio.h>
@@ -118,7 +119,8 @@ struct RowScaler {
 
   bool emitAveraged() {
     for (uint32_t x = 0; x < dstW; ++x) {
-      dstRow[x] = counts[x] != 0 ? static_cast<uint8_t>(sums[x] / counts[x]) : 0xFF;
+      const uint32_t n = counts[x];
+      dstRow[x] = n > 1 ? static_cast<uint8_t>(sums[x] / n) : n == 1 ? static_cast<uint8_t>(sums[x]) : 0xFF;
     }
     if (!rowFn(user, static_cast<uint16_t>(nextDst), dstRow, dstW)) {
       stopped = true;
@@ -135,14 +137,32 @@ struct RowScaler {
     if (dstW > srcW || dstH > srcH) return feedEnlarged(srcY, gray);
     // Emit any output rows whose source band ended before this row.
     while (nextDst < dstH &&
-           srcY >= static_cast<uint64_t>(nextDst + 1) * srcH / dstH) {
+           srcY >= (nextDst + 1) * srcH / dstH) {  // both below 65536
       if (!emitAveraged()) return false;
     }
     if (nextDst >= dstH) return true;
+    if (dstW == srcW && dstH == srcH) {  // as large as its file
+      if (rowFn(user, static_cast<uint16_t>(nextDst), gray, dstW)) {
+        ++nextDst;
+        return true;
+      }
+      stopped = true;
+      return false;
+    }
+    // Pixel x belongs to column x * dstW / srcW: counted, because a division
+    // for each pixel (64 bits, without hardware) took most of the time.
+    uint32_t dx = 0, part = 0, sum = 0, n = 0;
     for (uint32_t x = 0; x < srcW; ++x) {
-      const uint32_t dx = static_cast<uint64_t>(x) * dstW / srcW;
-      sums[dx] += gray[x];
-      ++counts[dx];
+      sum += gray[x];
+      ++n;
+      part += dstW;
+      if (part >= srcW) {
+        part -= srcW;
+        sums[dx] += sum;
+        counts[dx] = static_cast<uint16_t>(counts[dx] + n);
+        ++dx;
+        sum = n = 0;
+      }
     }
     // Last source row of the image: flush the final band.
     if (srcY + 1 == srcH) {
@@ -228,7 +248,7 @@ BookStatus renderPng(BookSource& source, const ZipEntry& entry, const PageImage&
   }
   // After the decoder: its block (41 KB) must get its place in CrossPoint's
   // 48 KB. With these buffers first, it went to the heap for a wide image.
-  constexpr uint32_t kRead = 1024;
+  constexpr uint32_t kRead = 4096;
   state.srcRow = static_cast<uint8_t*>(xo_pngle_calloc(srcW, 1));
   uint8_t* readBuf = static_cast<uint8_t*>(xo_pngle_calloc(kRead, 1));
   if (state.srcRow == nullptr || readBuf == nullptr) {
@@ -456,6 +476,10 @@ struct JpegState {
   uint32_t bandTop = 0;         // source y of band row 0
   uint32_t bandFilled = 0;      // rows known to be complete (top-based)
   bool ioError = false;
+  // The decoder asks for 512 bytes at a time: read more at once.
+  static constexpr uint32_t kAhead = 4096;
+  uint8_t* ahead = nullptr;
+  uint32_t aheadAt = 0, aheadLen = 0;
 
   static constexpr uint32_t kBandRows = 16;
 
@@ -470,6 +494,30 @@ struct JpegState {
 size_t jpegInput(JDEC* jd, uint8_t* buf, size_t len) {
   JpegState* state = static_cast<JpegState*>(jd->device);
   size_t total = 0;
+  if (buf == nullptr) {  // jump over a segment that the decoder does not use
+    const uint32_t have = state->aheadLen - state->aheadAt;
+    if (len >= have && state->reader->skip(static_cast<uint32_t>(len) - have)) {
+      state->aheadAt = state->aheadLen;
+      return len;
+    }
+  }
+  while (state->ahead != nullptr && total < len) {
+    if (state->aheadAt == state->aheadLen) {
+      const int32_t n = state->reader->read(state->ahead, JpegState::kAhead);
+      if (n < 0) {
+        state->ioError = true;
+        return 0;
+      }
+      if (n == 0) return total;
+      state->aheadAt = 0;
+      state->aheadLen = static_cast<uint32_t>(n);
+    }
+    const uint32_t have = state->aheadLen - state->aheadAt;
+    const uint32_t n = len - total < have ? static_cast<uint32_t>(len - total) : have;
+    if (buf != nullptr) memcpy(buf + total, state->ahead + state->aheadAt, n);
+    state->aheadAt += n;
+    total += n;
+  }
   while (total < len) {
     uint8_t* dst = buf != nullptr ? buf + total : state->skipBuf;
     const uint32_t want =
@@ -505,29 +553,40 @@ int jpegOutput(JDEC* jd, void* bitmap, JRECT* rect) {
   return 1;
 }
 
-BookStatus renderJpeg(BookSource& source, const ZipEntry& entry, const PageImage& image,
-                      Arena& scratch, ImageRowFn rowFn, void* user) {
+BookStatus renderJpeg(BookSource& source, const ZipEntry& entry, const PageImage& image, uint16_t fileW, uint16_t fileH,
+                      Arena& inflateScratch, ImageRowFn rowFn, void* user) {
   JpegState state;
-  state.skipBuf = static_cast<uint8_t*>(scratch.alloc(1024, 1));
-  void* work = scratch.alloc(8 * 1024, alignof(max_align_t));
-  ZipEntryReader reader;
-  BookStatus status = reader.open(source, entry, scratch);
-  if (status != BookStatus::Ok) return status;
-  state.reader = &reader;
-  if (state.skipBuf == nullptr || work == nullptr) return BookStatus::OutOfMemory;
-
-  JDEC jd;
-  if (jd_prepare(&jd, jpegInput, work, 8 * 1024, &state) != JDR_OK) {
-    return state.ioError ? BookStatus::IoError : BookStatus::ParseError;
-  }
-
+  constexpr uint32_t kWork = 12 * 1024;  // with its Huffman tables (tjpgdcnf.h)
   // Use TJpgDec's power-of-two downscale to get close to the target size
   // cheaply; the RowScaler handles the remainder.
   uint8_t scale = 0;
-  while (scale < 3 && (jd.width >> (scale + 1)) >= image.width &&
-         (jd.height >> (scale + 1)) >= image.height) {
-    ++scale;
+  while (scale < 3 && (fileW >> (scale + 1)) >= image.width && (fileH >> (scale + 1)) >= image.height) ++scale;
+  ZipEntryReader reader;
+  BookStatus status = reader.open(source, entry, inflateScratch);
+  if (status != BookStatus::Ok) return status;
+  state.reader = &reader;
+  // A file that is unzipped on the way: that takes 43 KB of the scratch, so
+  // the decoder gets a block of its own. (A PNG needs 41 KB for its own
+  // unzip: such a file is unpacked to the cache first.)
+  std::unique_ptr<uint8_t[]> own;
+  Arena ownArena;
+  if (reader.inflating()) {
+    const size_t need = 1024 + kWork + (fileW >> scale) * JpegState::kBandRows + image.width * 7u + 256;
+    own.reset(new (std::nothrow) uint8_t[need]);
+    if (!own) return BookStatus::OutOfMemory;
+    ownArena.init(own.get(), need);
   }
+  Arena& scratch = own ? ownArena : inflateScratch;
+  state.skipBuf = static_cast<uint8_t*>(scratch.alloc(1024, 1));
+  void* work = scratch.alloc(kWork, alignof(max_align_t));
+  if (state.skipBuf == nullptr || work == nullptr) return BookStatus::OutOfMemory;
+
+  JDEC jd;
+  if (jd_prepare(&jd, jpegInput, work, kWork, &state) != JDR_OK) {
+    return state.ioError ? BookStatus::IoError : BookStatus::ParseError;
+  }
+
+  if (jd.width != fileW || jd.height != fileH) return BookStatus::ParseError;
   const uint16_t srcW = static_cast<uint16_t>(jd.width >> scale);
   const uint16_t srcH = static_cast<uint16_t>(jd.height >> scale);
   if (srcW == 0 || srcH == 0) return BookStatus::Unsupported;
@@ -541,6 +600,8 @@ BookStatus renderJpeg(BookSource& source, const ZipEntry& entry, const PageImage
   state.bandW = srcW;
   state.band = static_cast<uint8_t*>(scratch.alloc(srcW * JpegState::kBandRows, 1));
   if (!initScaler(state.scaler, scratch) || state.band == nullptr) return BookStatus::OutOfMemory;
+  const std::unique_ptr<uint8_t[]> ahead(own ? nullptr : new (std::nothrow) uint8_t[JpegState::kAhead]);  // without it: 512 bytes
+  state.ahead = ahead.get();
 
   const JRESULT jr = jd_decomp(&jd, jpegOutput, scale);
   if (state.ioError) return BookStatus::IoError;
@@ -1000,7 +1061,7 @@ BookStatus ImageRenderer::render(BookSource& source, const ZipCatalog& zip,
       case ImageInfo::Kind::Jpeg:
         status = info.progressive
                      ? renderJpegProgressive(source, *entry, image, scratch, rowFn, user)
-                     : renderJpeg(source, *entry, image, scratch, rowFn, user);
+                     : renderJpeg(source, *entry, image, info.width, info.height, scratch, rowFn, user);
         break;
       case ImageInfo::Kind::Gif:
         status = renderGif(source, *entry, image, scratch, rowFn, user);
@@ -1016,30 +1077,48 @@ BookStatus ImageRenderer::render(BookSource& source, const ZipCatalog& zip,
 
 const uint8_t kLevelLuminance[4] = {255, 196, 124, 17};
 
-void ditherRowLevels4(const uint8_t* gray, uint16_t width, int16_t* err, int16_t* errNext, uint8_t* packed) {
-  memset(packed, 0, (width + 3u) / 4u);
-  memset(errNext, 0, (width + 2u) * sizeof(int16_t));
-  for (uint16_t i = 0; i < width; ++i) {
-    int32_t v = gray[i] + err[i + 1];
-    if (v < 0) v = 0;
-    if (v > 255) v = 255;
-    uint8_t level = 0;
-    int32_t best = 1 << 30;
-    for (uint8_t l = 0; l < 4; ++l) {
-      const int32_t d = v - kLevelLuminance[l];
-      if (d * d < best) {
-        best = d * d;
-        level = l;
+namespace {
+// The level nearest to each gray value.
+struct NearestLevels {
+  uint8_t level[256] = {};
+  constexpr NearestLevels() {
+    constexpr int32_t kLuminance[4] = {255, 196, 124, 17};  // kLevelLuminance
+    for (int32_t v = 0; v < 256; ++v) {
+      int32_t best = 1 << 30;
+      for (uint8_t l = 0; l < 4; ++l) {
+        const int32_t d = v - kLuminance[l];
+        if (d * d < best) {
+          best = d * d;
+          level[v] = l;
+        }
       }
     }
-    packed[i >> 2] |= static_cast<uint8_t>(level << (6 - 2 * (i & 3)));
-    const int32_t residual = v - kLevelLuminance[level];
-    err[i + 2] = static_cast<int16_t>(err[i + 2] + residual * 7 / 16);
-    errNext[i] = static_cast<int16_t>(errNext[i] + residual * 3 / 16);
-    errNext[i + 1] = static_cast<int16_t>(errNext[i + 1] + residual * 5 / 16);
-    errNext[i + 2] = static_cast<int16_t>(errNext[i + 2] + residual / 16);
   }
-  memcpy(err, errNext, (width + 2u) * sizeof(int16_t));
+};
+constexpr NearestLevels kNearest;
+}  // namespace
+
+void ditherRowLevels4(const uint8_t* gray, uint16_t width, int16_t* err, uint8_t* packed) {
+  // Floyd-Steinberg. err[i + 1]: what the row above gives to pixel i. The
+  // values for the row below take its place, one step behind.
+  int32_t right = 0, below = 0, belowNext = 0;
+  uint32_t bits = 0;
+  for (uint32_t i = 0; i < width; ++i) {
+    int32_t v = gray[i] + err[i + 1] + right;
+    if (v < 0) v = 0;
+    if (v > 255) v = 255;
+    const uint8_t level = kNearest.level[v];
+    const int32_t residual = v - kLevelLuminance[level];
+    right = residual * 7 / 16;
+    err[i] = static_cast<int16_t>(below + residual * 3 / 16);
+    below = belowNext + residual * 5 / 16;
+    belowNext = residual / 16;
+    bits = bits << 2 | level;
+    if ((i & 3) == 3) *packed++ = static_cast<uint8_t>(bits);
+  }
+  if ((width & 3) != 0) *packed = static_cast<uint8_t>(bits << (8 - 2 * (width & 3)));
+  err[width] = static_cast<int16_t>(below);
+  err[width + 1] = static_cast<int16_t>(belowNext);
 }
 
 }  // namespace book
