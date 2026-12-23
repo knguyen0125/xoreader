@@ -4,13 +4,13 @@ This file tells a new agent (or person) what XOReader is, what is done, how to b
 
 **Rule: this repository is public.** Names of books, private links, text or pictures of books do not go into files or commit messages. Use the names Book V, Book N and so on; `xoreader/NOTES.local.md` (not in git) says which books they are.
 
-**Rule: keep this file current.** When a change adds a feature, a measurement, a pitfall or an open task, update the matching section in the same commit. Update the "Last updated" line.
+**Rule: keep this file current.** When a change adds a feature, a measurement, a pitfall or an open task, update the matching section in the same commit. The same goes for `xoreader/CSS-SUPPORT.md` (a CSS property or selector) and the known gaps in `xoreader/GOALS.md`. Update the "Last updated" line.
 
 Last updated: 2026-12-23 (CSS 2.1 for text and pages, even lines, GIF, damaged chapters, stress test with a library of 632 books; font builder).
 
 ## 1. What XOReader is
 
-XOReader is a custom firmware for Xteink-class e-readers that focuses on typography. See `xoreader/README.md` for the aims and the design principles.
+XOReader is a custom firmware for Xteink-class e-readers that focuses on typography. **`xoreader/GOALS.md` has the four goals (faithful, delightful, no surprises, customizable), what makes each one possible, and the known gaps: read it before a design decision.** `xoreader/README.md` has the design principles, `xoreader/CSS-SUPPORT.md` the CSS that works.
 
 **One repository, two parts.** It is a clone of CrossPoint (branch `xoreader-engine`; remote `origin`: Human's public fork `knguyen0125/xoreader`, first push on 2026-12-22; push only after Human's approval), with everything of XOReader's own in the folder `xoreader/`.
 

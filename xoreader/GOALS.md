@@ -1,0 +1,138 @@
+# Goals
+
+XOReader has four goals. They decide what is built, what is tested, and which of two solutions is better.
+
+| # | Goal | In one sentence |
+|---|---|---|
+| 1 | **Faithful** | A page looks as the book's author and designer made it. |
+| 2 | **Delightful** | The device feels like a powerful e-reader: page turns are snappy, chapter changes are seamless. |
+| 3 | **No surprises** | No text is lost, and every function works on every word. |
+| 4 | **Customizable** | The defaults show the book faithfully, and readers can tune it to their taste. |
+
+Each goal below has its meaning, the work that makes it possible (the enablers), the way to check it, and the known gaps. The numbers were measured on the Xteink X4 (160 MHz, about 250 KB of heap), if the text does not say something else. `../CLAUDE.md` has all measurements.
+
+## 1. Faithful: the book as it was made
+
+**Meaning.** XOReader follows the CSS of EPUB 3 books for text and pages. [CSS-SUPPORT.md](CSS-SUPPORT.md) lists every property. If a small page cannot show what the CSS asks for, the text stays readable and complete.
+
+| Enabler | What it gives |
+|---|---|
+| Own book engine (FreeInkBook, reworked) | Real selectors and the cascade: built-in, reader, book. `!important`, `:not()`, `:has()`, attribute selectors, `::first-letter`, `::before`, `::after`. |
+| Layout of CSS 2.1 for text and pages | Page breaks, orphans and widows, floats, tables with borders and spans, lists, code blocks, borders, small images in a line of text. |
+| Pre-rendered fonts with advanced features | Real small caps, old-style and fraction figures, ligatures (ff, ffi, ffl), kerning between all letters. A computer does the work, so the X4 only reads the result. |
+| Font builder | Makes these fonts from any TTF or OTF file, with a preview that has the pixels of the X4. |
+| Positions in 1/16 pixel | Words have even distances, and justified lines end exactly at the edge. |
+| Line breaks for the whole paragraph | The breaks are chosen together, for the smallest gaps. This costs 2.6 % more layout time. |
+| Repair of damaged chapters | Files that browsers accept also open here. |
+
+**Checks.** `test.sh` compares about 1,480 pages with references and runs 28 CSS checks. `scripts/check-pages.py` looks for wrong pages in a complete library.
+
+**Known gaps**
+
+- The built-in font (Noto Sans) has no small caps and no old-style figures, and its drop caps are small. The XO fonts on the card have all of them. So the device without a card font does not reach this goal.
+- Fonts inside the book are not used. Code has no monospace font.
+- Narrow table columns cut words. In novels, this concerns plays that are set as a table.
+- An underline has gaps between the words of justified text.
+- Hyphenation knows English only, and the CSS property `hyphens` is not read.
+
+## 2. Delightful: fast and seamless
+
+**Meaning.** The reader does not wait for the device. Work happens before it is needed, or while the reader reads. If a wait is not possible to avoid, the screen shows it at once.
+
+| What the reader does | Result on the X4 |
+|---|---|
+| Turns a page | Drawn in 30-85 ms, then the screen needs about 0.5 s |
+| Goes to the next chapter | The same as a page turn: it is ready before |
+| Jumps to a chapter that is not ready | First page after about 0.9 s of layout (47 pages), 1.4 s (467 pages), no box |
+| Opens a note | A panel over the page after 0.3-0.5 s, without a jump |
+| Presses a button during background work | The work stops after 0-62 ms, 129 ms at most |
+| Opens a book of 3.4 MB in one file for the first time | First page after about 8 s, the other 5,200 pages in the background |
+
+| Enabler | What it gives |
+|---|---|
+| Layout once, read many times | A page turn reads a stored page. It does no layout. |
+| Small memory (lean mode) | The layout works in the 48 KB frame buffer that CrossPoint lends. This is what makes background work possible on a device without extra RAM. |
+| Preparation in the background | The current chapter, then the next four, with their images. |
+| Pause and go on | A press stops a layout, and it continues later from the same place. |
+| Prepare Book, Prepare Books | Complete books are ready before the reading starts. |
+| Glyph store | The letters of the last pages stay in memory, over a restart too. |
+| Few accesses to the SD card | Caches for font tables, large pieces, short names in small folders. |
+| Images decoded in advance | JPEG files are read directly from the book. |
+
+**Agreed limits.** Background work may cost at most 0.2 s for a page turn. Better line breaks may cost at most 20 % of the layout time.
+
+**Known gaps**
+
+- The battery use of the background work is not measured.
+- The first pages after a restart are slower, because the letters come from the card.
+- There are no fixed targets for the other times. The table shows what is reached, not what is demanded.
+
+## 3. No surprises
+
+**Meaning.** What is in the book is on a page. A function that works on one word works on every word. A limit of the device never removes text without a sign. The reading position survives every change.
+
+| Enabler | What it gives |
+|---|---|
+| Every limit has a way out | A long paragraph, a full page list or a full table goes on in parts. Nothing is dropped. |
+| Places in the source text | Reading position, bookmarks and clippings are places in the book, not page numbers. They stay correct after a change of the font. |
+| Safe files | A cache file is complete or it does not exist, also after a power loss. |
+| Memory checks before each large block | When memory is short, the work ends in order and is tried again later. |
+| Page check (`xo-check`) | It computes the ink of each letter and finds text outside the page, lines over each other, lone words and empty pages. |
+| Stress test (`tests/fuzz`) | Random books with strange CSS, all scripts and damage. Every word is counted. |
+
+**Checks.** On 2026-12-23: 1,445,340 words of 12 books have their correct place. 1,500 random books gave no crash and no lost word. In 643 EPUB files, no page at 14 pt has letters outside the page.
+
+**Known gaps**
+
+- **The dictionary does not find a word that starts with a drop cap.** It sees "T" and "he" as two words.
+- There is no search in the text of a book. When it is built, it must find words with drop caps, hyphens at a line end, ligatures and small caps.
+- Two of the 643 files have a chapter whose file is missing. The reader sees an empty chapter without an explanation.
+- EPUB files with copy protection do not open.
+- The sync with a real KOReader server is not tested.
+
+## 4. Customizable
+
+**Meaning.** Without a change by the reader, the book decides. Each setting changes one thing, shows its effect at once, and has a way back to the book's own style.
+
+| Setting | Choices | Default on the X4 | Follows the book by default |
+|---|---|---|---|
+| Font family | Noto Sans, or any `.cpfont` family on the card | Noto Sans | No: fonts of the book are not used |
+| Text size | The sizes of the family | 14 pt | Yes: all sizes of the book are relative to it |
+| Alignment | Justified, left, book | Justified | Yes: the book's own rules win over it |
+| Line spacing | 7 steps, or the book | 120 % | **No** |
+| First-line indent | Off, spaces, or the book | 2 spaces | **No** |
+| Extra space after paragraphs | On, off | On | **No** |
+| Word and letter spacing | 50-200 %, 5 steps | 100 %, 0 | Yes |
+| Side margins | Steps | The smallest | - |
+| Drop caps, small caps, old-style figures, ligatures | On, off for each | On | Yes, if the font has them |
+| Hyphenation | On, off | Off | No |
+| Style of the book | On, off | On | Yes |
+| Images | Show, black and white dots, description, none | Show | Yes |
+| Smooth text, focus reading | On, off | Off | - |
+
+| Enabler | What it gives |
+|---|---|
+| Settings are CSS | Alignment and line spacing are a stylesheet of the reader, between the built-in one and the book. A special rule of the book wins where it should. |
+| Live sample | The settings screen shows a page of the open book, 0.2 s after each change. |
+| The place stays | The same text is on the page after a change of the settings. |
+| Font builder | Own fonts, with own weight and own spacing. |
+
+**Known gaps**
+
+- **Three defaults do not follow the book:** line spacing, first-line indent and extra space after paragraphs. They come from CrossPoint. This is against the goal.
+- There is no single "as the book is" button, and no settings for one book only.
+
+## When two goals disagree
+
+These rules come from decisions during the work:
+
+1. **Complete before faithful.** Text stays on the page, also when the CSS moves it away or hides it by accident.
+2. **Readable before faithful,** but only where the small page is the reason: limits for margins, indents and line heights.
+3. **Justified is justified.** The right edge is always even, also with wide gaps.
+4. **Fast enough before perfect.** A better page is welcome if it stays in the agreed limits.
+
+## Not a goal
+
+- Colors, animations, scripts, audio and video.
+- `position: fixed`, `z-index`, `clip`, scroll areas.
+- Technical books as the first target. Most books here are novels. Tables, code and formulas must be complete and readable, but their beauty comes later.

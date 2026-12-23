@@ -23,13 +23,18 @@ tests/se-features/build.sh               # SE feature test book: lint, build, re
 scripts/render-corpus.sh         # a report over a folder of EPUBs
 ```
 
-## Aims
+## Goals
 
-| Aim | Meaning | Consequence for the design |
+| # | Goal | In one sentence |
 |---|---|---|
-| **Fast** | Normal reading is fast and pleasant. If work can run somewhere else, it runs there. | Do expensive work once, and before the reader needs it: on a computer (font build, book preparation), while the device charges, or once for each chapter. A page turn only reads a cached page and draws it. |
-| **Correct** | Text is 99 % of what a reader sees. It must be correct to the intent of the font. | Apply the font's OpenType features (ligatures, small caps, old-style numbers, contextual forms, kerning) as faithfully as the hardware allows. See [ADR 0001](decisions/0001-render-text-with-a-hybrid-glyph-path.md). |
-| **Delightful** | The default experience is pleasant to read, also when a book has bad CSS. This follows [Kobalt](https://github.com/nicoverbruggen/kobalt). | Respect good CSS (for example Standard Ebooks), and normalize bad CSS. Reader settings apply to ordinary prose, not to headings, verse, quotations or centered text. |
+| 1 | **Faithful** | A page looks as the book's author and designer made it. |
+| 2 | **Delightful** | The device feels like a powerful e-reader: page turns are snappy, chapter changes are seamless. |
+| 3 | **No surprises** | No text is lost, and every function works on every word. |
+| 4 | **Customizable** | The defaults show the book faithfully, and readers can tune it to their taste. |
+
+[GOALS.md](GOALS.md) explains each goal: what makes it possible, how it is checked, and what is missing. [CSS-SUPPORT.md](CSS-SUPPORT.md) lists the CSS that works.
+
+The decisions of 2026-12-20 use the first names of the aims: "Correct" is now goal 1, "Fast" is goal 2, and "Delightful" (pleasant also when a book has bad CSS) is in goals 1 and 4.
 
 ## Target devices
 
@@ -75,7 +80,7 @@ These questions are not decided. Each one probably needs its own ADR.
 1. **Where the FreeInkBook changes live.** [ADR 0003](decisions/0003-extend-freeinkbook.md) extends FreeInkBook. The changes can go upstream as pull requests, into a fork of the FreeInk SDK, or into a copy inside XOReader. Now: a copy inside XOReader (`engine/FreeInkBook`).
 2. **Upstream or own code?** XOReader's platform work (drivers, board support, FreeInkUI fixes) belongs upstream in the FreeInk SDK. Decide whether book-engine changes also go upstream to FreeInkBook, or stay in XOReader.
 3. **"Offload elsewhere" needs a boundary.** Fonts built on a computer are safe. A layout cache built on a computer is not: it breaks after every firmware update or settings change, and the cache folder name depends on a 32-bit hash of the SD path. Device-side preparation while charging gives the same speed without that risk.
-4. **Measurable targets.** "Fast" needs numbers: page turn time, first-page time of a new chapter, chapter build time on the X4. None are set.
+4. **Measurable targets.** Goal 2 needs numbers that are demanded, not only measured ([GOALS.md](GOALS.md)): page turn time, first page of a new chapter, layout time. Two limits are agreed: 0.2 s for a page turn because of background work, and 20 % more layout time for better line breaks.
 5. **Faithful features versus the X4 memory.** ADR 0001 is designed for the X4. Its cost on the X4 is not measured yet.
 6. **Normalization scope.** Which bad-CSS cases to fix first (body text size, margins, paragraph gaps, colors) needs a survey of real books. A CSS survey of 643 books exists in the research notes.
 
