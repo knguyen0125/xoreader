@@ -276,6 +276,8 @@ STR_RESTORE_LIGHT_ON_WAKE: "روشن کردن دوباره‌ی نور پس از
 STR_NOT_SET: "تنظیم نشده"
 STR_DIR_LEFT: "چپ"
 STR_DIR_RIGHT: "راست"
+STR_PREVIOUS: "قبلی"
+STR_NEXT: "بعدی"
 STR_DIR_UP: "بالا"
 STR_DIR_DOWN: "پایین"
 STR_OK_BUTTON: "OK"

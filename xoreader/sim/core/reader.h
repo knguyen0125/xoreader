@@ -182,6 +182,7 @@ class Reader {
   enum class Parts : uint8_t { All, ImagesOnly, TextOnly };
   BookStatus drawOpenPage(const freeink::book::FrameTarget& target, Parts parts = Parts::All);
   bool openPageHasImages() const;
+  bool openPageGoesLeft() const;  // most of its text goes from right to left
   void endPage();
   // XOReader: the open page's glyph store use, and whether its draw list is complete.
   size_t pageStoreUsed() const { return family_ != nullptr ? family_->pageStoreUsed() : 0; }

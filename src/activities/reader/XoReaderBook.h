@@ -128,6 +128,7 @@ class XoReaderBook {
                      const std::function<bool()>& pressed);
   // The page that drawPage drew last has an image.
   bool drawnImages() const { return drawnImages_ && !layout_.dotImages; }
+  bool drawnToLeft() const { return drawnToLeft_; }  // a page in Hebrew or Arabic
 
   // --- Notes and words (XoPanelActivity). Screen coordinates, portrait. ----
   struct Link {
@@ -233,6 +234,7 @@ class XoReaderBook {
   uint32_t drawnTextFrom_ = 0;
   uint32_t drawnTextEnd_ = 0;
   bool drawnImages_ = false;
+  bool drawnToLeft_ = false;
   bool grayPageOpen_ = false;  // drawPage left the page open for drawPageGrays
   std::vector<Link> links_;
   bool cacheDeleted_ = false;

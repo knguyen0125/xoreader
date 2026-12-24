@@ -868,6 +868,15 @@ static bool hasRtl(const PageTextRun& run) {
   return false;
 }
 
+bool Reader::openPageGoesLeft() const {
+  uint32_t left = 0, all = 0;
+  for (uint16_t r = 0; r < openPage_.runCount; ++r) {
+    all += openPage_.runs[r].len;
+    if (goesLeft(openPage_.runs[r])) left += openPage_.runs[r].len;
+  }
+  return left * 2 > all;
+}
+
 // The width of a run in 1/16 px: the way of the pen in PageRenderer::renderText.
 static int32_t runWidth16(const PageTextRun& run, freeink::book::FineMetrics& fine) {
   int32_t width16 = 0;

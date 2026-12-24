@@ -868,6 +868,7 @@ bool XoReaderBook::drawPage(GfxRenderer& renderer, size_t index, uint32_t page, 
   drawnTextFrom_ = reader_->openPageData().charStart;
   drawnTextEnd_ = reader_->openPageEnd();
   drawnImages_ = reader_->openPageHasImages();
+  drawnToLeft_ = reader_->openPageGoesLeft();
   drawHighlights(renderer, index);
   const size_t storeUsed = fonts_->pageStoreUsed(), storeCap = fonts_->pageStoreCap();
   grayPageOpen_ = grays && (base || drawnImages());

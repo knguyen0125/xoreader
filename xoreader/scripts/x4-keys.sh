@@ -10,6 +10,7 @@ set -f
 for a in "$@"; do
   wait_s=1; count=1
   case "$a" in @*) echo "EXPECT ${a#@} 30"; continue ;; esac
+  case "$a" in CMD:*) echo "write $a into $CMDS: only names of keys here" >&2; exit 2 ;; esac
   case "$a" in *:*) wait_s="${a##*:}"; a="${a%:*}" ;; esac
   case "$a" in *\**) count="${a##*\*}"; a="${a%\**}" ;; esac
   while [ "$count" -gt 0 ]; do

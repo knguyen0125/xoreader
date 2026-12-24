@@ -388,7 +388,11 @@ void XoPanelActivity::drawHints() {
     return;
   }
   const char* ok = mode_ != Mode::Clip ? tr(STR_OPEN) : started_ ? tr(STR_CLIP) : tr(STR_SELECT);
-  const auto labels = mappedInput.mapLabels(tr(STR_BACK), ok, tr(STR_DIR_LEFT), tr(STR_DIR_RIGHT));
+  // On a Hebrew page the next word is on the left: "Right" would be wrong.
+  const XoReaderBook* book = XoReaderBook::current();
+  const bool toLeft = book != nullptr && book->drawnToLeft();
+  const auto labels = mappedInput.mapLabels(tr(STR_BACK), ok, toLeft ? tr(STR_PREVIOUS) : tr(STR_DIR_LEFT),
+                                            toLeft ? tr(STR_NEXT) : tr(STR_DIR_RIGHT));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 }
 
