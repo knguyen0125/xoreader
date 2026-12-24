@@ -4,7 +4,7 @@ This file tells a new agent (or person) what XOReader is, what is done, how to b
 
 **Rule: this repository is public.** Names of books, private links, text or pictures of books do not go into files or commit messages. Use the names Book V, Book N and so on; `xoreader/NOTES.local.md` (not in git) says which books they are.
 
-**Rule: keep this file current.** When a change adds a feature, a measurement, a pitfall or an open task, update the matching section in the same commit. The same goes for `xoreader/CSS-SUPPORT.md` (a CSS property or selector), `xoreader/FILE-FORMATS.md` (a file of the cache or a font) and the known gaps in `xoreader/GOALS.md`. Update the "Last updated" line.
+**Rule: keep this file current.** When a change adds a feature, a measurement, a pitfall or an open task, update the matching section in the same commit. The same goes for `xoreader/CSS-SUPPORT.md` (a CSS property or selector), `xoreader/FILE-FORMATS.md` (a file of the cache or a font) and the known gaps in `xoreader/GOALS.md`. A feature that CrossPoint does not have also goes into `xoreader/FEATURES.md`. Update the "Last updated" line.
 
 Last updated: 2026-12-24 (defaults of KOReader, monospace for code, lines without gaps, font files in one piece, faster open; hyphenation by language, ruby, small capitals in Noto Sans; CSS 2.1 for text and pages, even lines, GIF, damaged chapters, stress test with a library of 632 books; font builder).
 

@@ -33,7 +33,7 @@ XOReader has four goals for this. They decide what is built, what is tested, and
 
 CrossPoint 2.1.0 is the lowest level of speed: XOReader must not be slower. More speed is welcome where a reader feels it, above all where a wait goes away.
 
-Each goal below has its meaning, the work that makes it possible (the enablers), the way to check it, and the known gaps. The numbers were measured on the Xteink X4 (160 MHz, about 250 KB of heap), if the text does not say something else. `../CLAUDE.md` has all measurements.
+Each goal below has its meaning, the work that makes it possible (the enablers), the way to check it, and the known gaps. The numbers were measured on the Xteink X4 (160 MHz, about 250 KB of heap), if the text does not say something else. `../CLAUDE.md` has all measurements. [FEATURES.md](FEATURES.md) compares the result with CrossPoint, for people who choose a firmware.
 
 ## 1. Faithful: the book as it was made
 
@@ -78,6 +78,7 @@ The project owner values these two most (2026-12-23). Keep them: a change that n
 | What the reader does | Result on the X4 |
 |---|---|
 | Turns a page | Drawn in 30-85 ms, then the screen needs about 0.5 s |
+| Opens a prepared book | Drawn after about 0.5 s, then the screen needs about 0.5 s |
 | Goes to the next chapter | The same as a page turn: it is ready before |
 | Jumps to a chapter that is not ready | First page after about 0.9 s of layout (47 pages), 1.4 s (467 pages), no box |
 | Opens a note | A panel over the page after 0.3-0.5 s, without a jump |
@@ -108,7 +109,6 @@ The project owner values these two most (2026-12-23). Keep them: a change that n
 
 - The battery use of the background work is not measured.
 - The first pages after a restart are slower, because the letters come from the card.
-- With smooth text (off by default), the gray step takes 0.43 s. CrossPoint needs 0.24 s.
 
 ## 3. No surprises
 

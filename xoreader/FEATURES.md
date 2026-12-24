@@ -1,0 +1,112 @@
+# What makes XOReader different
+
+XOReader is a firmware for Xteink-class e-readers. It is built on CrossPoint, and it replaces the part that opens, lays out and draws books. This page lists what a reader gets from that, and what XOReader does not do better.
+
+**The comparison is with CrossPoint 2.1.0 as it is in this repository** (its commit `f446f5ee` of 2026-12-08). Each statement about CrossPoint comes from its code or its user guide. Newer versions can do more. [KOReader](https://github.com/koreader/koreader) is the model for the pages, but it does not run on these small devices.
+
+## In short
+
+| # | Feature | For the reader |
+|---|---|---|
+| 1 | [Chapters are ready before you need them](#1-chapters-are-ready-before-you-need-them) | A new chapter is only a page turn. There is no "Indexing" in normal reading. |
+| 2 | [Pages follow the design of the book](#2-pages-follow-the-design-of-the-book) | Verse, letters, title pages and tables look as their makers wanted. |
+| 3 | [Letters of a printed book](#3-letters-of-a-printed-book) | Real small capitals, old-style figures, large drop caps, letters for code |
+| 4 | [Notes open over the page](#4-notes-open-over-the-page) | You read an endnote and stay in the sentence. |
+| 5 | [Tested with books that nobody expects](#5-tested-with-books-that-nobody-expects) | No lost words, also in strange and damaged files |
+
+## 1. Chapters are ready before you need them
+
+| | XOReader | CrossPoint 2.1.0 |
+|---|---|---|
+| While you read | Completes the open chapter, then prepares the next two and the one before, with their images | Completes the open chapter |
+| Next chapter | Ready: a page turn, drawn in 30-85 ms | Its layout starts when you open it: 0.35-1.04 s before the screen changes |
+| Before a trip | "Prepare Book" and "Prepare Books" make complete books ready | - |
+| A press during this work | The work stops after 0-62 ms (129 ms at most) and goes on later from the same place | The work goes in small steps |
+| A large image for the first time | The page shows after 0.1 s with an empty frame, and the image follows after about 2 s | Not measured |
+
+A book that is prepared opens in 0.5 s, plus the screen refresh. The setting "Prepare Ahead" has 1, 2 or 4 chapters, or the whole book.
+
+**Not faster:** a normal page turn. The refresh of the screen takes 0.5 s in both, and it is most of the time.
+
+## 2. Pages follow the design of the book
+
+Both read the style sheets of a book. XOReader reads more of them:
+
+| CSS | XOReader | CrossPoint 2.1.0 |
+|---|---|---|
+| Selectors | Also `+`, `~`, `[attribute]`, `:first-child`, `:not()`, `:has()`, `::before`, `::after`, and `@media` | Elements, classes, ids, descendants and children. A first letter only for drop caps. |
+| Line height and letter spacing of the book | Yes | The settings of the reader only |
+| Orphans and widows | As the book asks, and `page-break-inside` | Fixed rules |
+| Floats | Images, and blocks with a width: the text flows around them | Drop caps |
+| Tables with joined cells (`colspan`, `rowspan`) | Stay tables | The cells of such a row go below each other |
+| The reader's own settings | A style sheet between the built-in one and the book, so a special rule of the book still wins | Values that are applied to the text |
+
+The complete list, with what is missing and why, is [CSS-SUPPORT.md](CSS-SUPPORT.md). Without a rule of the book, the page has the defaults of KOReader.
+
+**Lines.** Both choose the line breaks of a paragraph together, for small gaps. XOReader also places each word in steps of 1/16 pixel, so a justified line ends exactly at the edge.
+
+## 3. Letters of a printed book
+
+The X4 has too little memory for the design tables of a font. So the [font builder](fonts/README.md) does the work on a computer, and the X4 only shows the result.
+
+| | XOReader | CrossPoint 2.1.0 |
+|---|---|---|
+| Small capitals | Drawn by the font's designer, also with Vietnamese letters. In the built-in font too. | Capitals in a smaller size |
+| Old-style figures and fractions | Yes | - |
+| Drop caps | Letters in their real size, over two lines, with marks as in Ế and tails as in Q | A letter of the text font, enlarged by the device |
+| Notes, headings and drop caps | Each has a font file in its size | The nearest size |
+| Code | Monospace letters | The text font. Fonts of the book only on devices with more memory. |
+| Hyphens | 14 languages: also Dutch, Danish and Norwegian | 11 languages |
+| Thai, Lao, Khmer, Myanmar | Yes, with a font family for the script and its word list | - |
+| Indic scripts | Yes, with CrossPoint's shaper | Yes |
+
+**The best results need an XO font on the SD card.** The built-in Noto Sans has the small capitals and figures, but no large drop caps and no letters for code. Fonts from CrossPoint's "Manage Fonts" also work, without these extra letters.
+
+The font builder makes such a font from any TTF or OTF file. Its page shows the text with the pixels of the X4 before you build it.
+
+## 4. Notes open over the page
+
+| | XOReader | CrossPoint 2.1.0 |
+|---|---|---|
+| Footnote or endnote | A panel at the top or bottom of the page, after 0.3-0.5 s. The place of the note stays visible. | A jump to the page of the note, then Back |
+| Definition of a word | The same panel | A screen of its own |
+
+Only the note is laid out, not its chapter. This matters for books with hundreds of pages of endnotes. The first note of a large file takes about 1.2 s more.
+
+## 5. Tested with books that nobody expects
+
+XOReader must survive the first book of a person that nobody tested. These checks exist for it:
+
+| Check | Last result (2026-12-24) |
+|---|---|
+| Place of each word, compared with the source of the book | 1,445,986 words, 0 wrong |
+| Page check: it looks for text outside the page, lines over each other and lone words | 643 EPUB files, 3.4 million pages at three sizes. It finds the known gaps in [GOALS.md](GOALS.md). |
+| Random books with strange CSS, all scripts and damaged files | 144 in each test run: no crash, no lost word |
+| Loss of power at random writes to the SD card | About 700 in each test run: no damaged file |
+
+XOReader also repairs problems that a reader only feels as "slow" or "broken":
+
+- **Damaged chapters:** missing end tags and similar faults that browsers accept.
+- **Font files in many pieces on the card:** the X4 joins them in the background.
+- **Cards with reserved FAT32 bits:** the card library read or cut files wrongly. It has six repairs now.
+
+## The same in both
+
+Reading position, bookmarks and clippings that stay correct after a change of the font, the StarDict dictionary, KOReader sync, library, file transfer, themes, sleep screens, Bluetooth page turners. XOReader uses CrossPoint's code for most of this.
+
+## Where CrossPoint 2.1.0 is better
+
+| Topic | CrossPoint | XOReader |
+|---|---|---|
+| Arabic and Hebrew books | Right-to-left text | Hebrew only in part. No XO font has Arabic letters. |
+| Fonts inside a book | On devices with external memory | Not used |
+| Devices | Many | Tested on the Xteink X4 only |
+| Age | Many users for a long time | One reader until now |
+
+## Keep this page honest
+
+1. Add a feature only when it works on the X4, or say where it was tested.
+2. Compare with CrossPoint's code, not from memory. Write the version at the top of this page again.
+3. When CrossPoint gets the same feature, move the line to "The same in both".
+
+Tested only on a computer until now: monospace letters for code, and clippings with paragraphs.
