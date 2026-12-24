@@ -53,7 +53,7 @@ Each goal below has its meaning, the work that makes it possible (the enablers),
 
 **Known gaps**
 
-- The comparison with KOReader has only started (`tests/koreader/run.py`).
+- The comparison with KOReader covers 40 random books (`tests/koreader/run.py`): 45 % of the chapter openings are the same, and 23 % differ only in line breaks.
 - The drop caps of the built-in font (Noto Sans) are small, because its largest letters are 18 pt. The XO fonts on the card have large ones. Its small caps have no Cyrillic letters.
 - Fonts inside the book are not used. Code has monospace letters only with an XO family on the card, not with the built-in Noto Sans.
 - Narrow table columns cut words. In novels, this concerns plays that are set as a table.

@@ -138,11 +138,19 @@ class Checker {
     }
     if (intent == nullptr && !lines_.empty()) {
       const Line& last = lines_.back();
-      const bool beside = last.intent != nullptr && run.x > last.x + last.intent->width + 2;  // another table cell
+      // Another table cell. One that starts with generated text ("(") has no place.
+      const bool beside = last.intent != nullptr && run.x > last.x + last.intent->width + (run.place == PageTextRun::kNoPlace ? -1 : 2);
       if (!beside && std::abs(run.baselineY - last.baseline) < std::max<int>(last.size, run.sizePx) * 2 / 3 &&
-          run.x * 16 >= last.end16() - 32) {
+          run.x * 16 >= last.end16() - last.size * 6) {  // kerning can move it back, as in P.’s
         return;
       }
+    }
+    // Generated text at the start of a line has no place: the line is known at
+    // the first run that has one.
+    if (intent != nullptr && !lines_.empty() && lines_.back().intent == nullptr && !lines_.back().letters.empty() &&
+        lines_.back().baseline == run.baselineY && run.x * 16 >= lines_.back().end16() - run.sizePx * 6 && run.x * 16 <= lines_.back().end16() + run.sizePx * 48) {
+      lines_.back().intent = intent;
+      return;
     }
     lines_.push_back({});
     Line& line = lines_.back();
@@ -338,7 +346,7 @@ class Checker {
     const uint32_t lastCp = line.letters.back().cp;
     const bool joined = lastCp == '-' || lastCp == 0x2010 || lastCp >= 0x2012;  // a hyphen, a dash, CJK: other rules
     // Code keeps all its spaces: their number is not known here.
-    if (next->letters.front().code) return;
+    if (next->letters.front().code || line.letters.front().code || line.letters.back().code) return;
     if (joined || word16 == 0 || end16 + space16 + word16 > (edge - 4) * 16) return;
     // The word that goes up must not leave another one alone.
     if (want.justified && words < 3 && !next->intent->last) return;

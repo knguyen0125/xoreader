@@ -49,6 +49,10 @@ enum class CssOrigin : uint8_t { BuiltIn = 0, User = 1, Book = 2 };
 // XOReader: a % margin or padding is a share of the container's width, which
 // only the layout knows: kCssOfWidth + 10 * the number, in place of % of em.
 constexpr int16_t kCssOfWidth = 2000;
+// XOReader: a length in px, pt or rem does not grow with the font size of its
+// element: kCssOfRoot + % of the text size (negative: -kCssOfRoot - %). The
+// layout makes % of em from it, as soon as it knows that size.
+constexpr int16_t kCssOfRoot = 20000;
 
 struct CssDecl {
   uint16_t sizePct = 0;           // 0 = unset; % of the parent font size
@@ -317,7 +321,8 @@ uint32_t cssHashLower(const char* s, uint32_t len);
 // (any order; origins come from each sheet), then the inline declaration.
 CssDecl cascadeFor(const CssStylesheet* const* sheets, uint8_t sheetCount, const CssContext& ctx,
                    const CssDecl* inlineDecl,
-                   uint8_t pseudo = kPseudoNone);
+                   uint8_t pseudo = kPseudoNone,
+                   TextAlign alignAttr = TextAlign::Inherit);  // XOReader: align="center", weaker than each rule of the book
 // XOReader: which of kPseudoBefore and kPseudoAfter have a rule with text.
 uint8_t cssGeneratedText(const CssStylesheet* const* sheets, uint8_t sheetCount);
 

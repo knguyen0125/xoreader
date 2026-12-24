@@ -53,10 +53,21 @@ struct Cursor {
 
 // Parses "<number><unit>" into % of em. Returns false if unusable.
 int16_t clampPct(int32_t pct, int32_t lo, int32_t hi);
+// px, pt, vh and rem do not depend on the font size of the element.
+bool ofRoot(const char* v, uint32_t len) {
+  if (len < 3) return false;
+  const char a = lower(v[len - 2]), b = lower(v[len - 1]);
+  return (a == 'p' && (b == 'x' || b == 't')) || (a == 'v' && b == 'h') || (len > 3 && lower(v[len - 3]) == 'r' && a == 'e' && b == 'm');
+}
+int16_t cssLength(const char* v, uint32_t len, int32_t pct, int32_t lo, int32_t hi) {
+  const int32_t c = clampPct(pct, lo, hi);
+  if (c == 0 || !ofRoot(v, len)) return static_cast<int16_t>(c);
+  return static_cast<int16_t>(c > 0 ? kCssOfRoot + c : c - kCssOfRoot);
+}
 // The value of a margin or padding: % of em, or a share of the width.
 int16_t sideLength(const char* v, uint32_t len, int32_t pct) {
   if (len > 1 && v[len - 1] == '%' && pct > 0) return static_cast<int16_t>(kCssOfWidth + 10 * (pct < 100 ? pct : 100));
-  return clampPct(pct, 0, 1000);
+  return cssLength(v, len, pct, 0, 1000);
 }
 
 bool lengthToPct(const char* v, uint32_t len, int32_t* out, bool* rootRelativeOut = nullptr) {
@@ -90,21 +101,27 @@ bool lengthToPct(const char* v, uint32_t len, int32_t* out, bool* rootRelativeOu
   if (!any) return false;
   const char* unit = v + i;
   const uint32_t unitLen = len - i;
+  const auto unitIs = [&](const char* name) {
+    for (uint32_t k = 0; k < unitLen; ++k) {
+      if (lower(unit[k]) != name[k]) return false;
+    }
+    return true;
+  };
   int32_t pct;
   if (unitLen == 0 && whole == 0 && frac == 0) {
     pct = 0;
-  } else if (unitLen == 2 && strncmp(unit, "em", 2) == 0) {
+  } else if (unitLen == 2 && unitIs("em")) {
     pct = whole * 100 + frac * 100 / fracDiv;
-  } else if (unitLen == 3 && strncmp(unit, "rem", 3) == 0) {
+  } else if (unitLen == 3 && unitIs("rem")) {
     pct = whole * 100 + frac * 100 / fracDiv;
     if (rootRelativeOut != nullptr) *rootRelativeOut = true;
   } else if (unitLen == 1 && unit[0] == '%') {
     pct = whole + (fracDiv > 1 ? frac / fracDiv : 0);
-  } else if (unitLen == 2 && strncmp(unit, "px", 2) == 0) {
+  } else if (unitLen == 2 && unitIs("px")) {
     pct = (whole * 100 + frac * 100 / fracDiv) / 16;  // 16 px nominal em
-  } else if (unitLen == 2 && strncmp(unit, "pt", 2) == 0) {
+  } else if (unitLen == 2 && unitIs("pt")) {
     pct = (whole * 100 + frac * 100 / fracDiv) / 12;  // 12 pt nominal em
-  } else if (unitLen == 2 && strncmp(unit, "vh", 2) == 0) {
+  } else if (unitLen == 2 && unitIs("vh")) {
     pct = whole * 50;  // about 1 % of a page height in em; used only for spacing
   } else {
     return false;
@@ -354,7 +371,11 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
     return propLen == strlen(name) && strncmp(prop, name, propLen) == 0;
   };
   auto valueIs = [&](const char* name) {
-    return valueLen == strlen(name) && strncmp(value, name, valueLen) == 0;
+    if (valueLen != strlen(name)) return false;
+    for (uint32_t k = 0; k < valueLen; ++k) {
+      if (lower(value[k]) != name[k]) return false;
+    }
+    return true;
   };
 
   const bool initial = valueIs("initial"), inherit = valueIs("inherit"), unset = valueIs("unset");
@@ -373,19 +394,19 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
 
   int32_t pct = 0;
   if (propIs("font-size")) {
-    if (valueIs("xx-small")) decl->sizePct = 58;
-    else if (valueIs("x-small")) decl->sizePct = 69;
-    else if (valueIs("small") || valueIs("smaller")) decl->sizePct = 87;
-    else if (valueIs("medium")) decl->sizePct = 100;
-    else if (valueIs("large") || valueIs("larger")) decl->sizePct = 120;
-    else if (valueIs("x-large")) decl->sizePct = 150;
-    else if (valueIs("xx-large")) decl->sizePct = 200;
-    else {
-      bool rootRelative = false;
-      if (lengthToPct(value, valueLen, &pct, &rootRelative) && pct > 0) {
-        decl->sizePct = static_cast<uint16_t>(pct > 400 ? 400 : pct);
-        decl->sizeRootRelative = rootRelative;
-      }
+    static constexpr struct { const char* name; uint8_t pct; bool ofParent; } kSizes[] = {
+        {"xx-small", 58, false}, {"x-small", 69, false}, {"small", 87, false}, {"medium", 100, false}, {"large", 120, false},
+        {"x-large", 150, false}, {"xx-large", 200, false}, {"smaller", 87, true}, {"larger", 120, true}};
+    for (const auto& k : kSizes) {
+      if (!valueIs(k.name)) continue;
+      decl->sizePct = k.pct;
+      decl->sizeRootRelative = !k.ofParent;
+      return;
+    }
+    bool rootRelative = false;
+    if (lengthToPct(value, valueLen, &pct, &rootRelative) && pct > 0) {
+      decl->sizePct = static_cast<uint16_t>(pct > 400 ? 400 : pct);
+      decl->sizeRootRelative = rootRelative || ofRoot(value, valueLen);
     }
   } else if (propIs("font-weight")) {
     if (valueIs("bold") || valueIs("bolder")) decl->weightBold = 1;
@@ -422,7 +443,7 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
     else if (valueIs("justify")) decl->align = TextAlign::Justify;
   } else if (propIs("text-indent")) {
     if (lengthToPct(value, valueLen, &pct)) {
-      decl->textIndentPct = clampPct(pct, -1000, 1000);
+      decl->textIndentPct = cssLength(value, valueLen, pct, -1000, 1000);
       decl->textIndentSet = true;
       // XOReader: a % indent is a share of the text width, as in CSS.
       decl->textIndentWidth = valueLen > 1 && value[valueLen - 1] == '%' ? 1 : 0;
@@ -432,7 +453,7 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
     if (valueIs("normal")) {
       decl->lineHeightPct = 0;
     } else if (lengthToPct(value, valueLen, &pct)) {
-      decl->lineHeightPct = clampPct(pct, 0, 1000);
+      decl->lineHeightPct = cssLength(value, valueLen, pct, 0, 1000);
     } else {
       // A plain number: "3" or "1.5".
       int32_t whole = 0, frac = 0, div = 1;
@@ -481,7 +502,7 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
     if (valueIs("auto")) decl->marginLeftAuto = 1;
     else if (lengthToPct(value, valueLen, &pct)) {
       decl->marginLeftPct = sideLength(value, valueLen, pct);
-      decl->marginLeftNegPct = pct < 0 ? clampPct(-pct, 0, 1000) : 0;  // XOReader
+      decl->marginLeftNegPct = pct < 0 ? cssLength(value, valueLen, -pct, 0, 1000) : 0;  // XOReader
       decl->marginLeftAuto = 0;
     }
   } else if (propIs("margin-right")) {
@@ -592,21 +613,21 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
       decl->maxWidthEm = 0;
     } else if (lengthToPct(value, valueLen, &pct) && pct > 0) {
       decl->maxWidthPct = 0;
-      decl->maxWidthEm = clampPct(pct, 1, 10000);
+      decl->maxWidthEm = cssLength(value, valueLen, pct, 1, 10000);
     }
   } else if (propIs("margin-top")) {
     // XOReader: a % margin is a share of the text width, as in CSS.
     if (valueLen > 1 && value[valueLen - 1] == '%' && lengthToPct(value, valueLen, &pct)) {
       decl->marginTopWidthPct = static_cast<int8_t>(pct < 0 ? 0 : (pct > 100 ? 100 : pct));
     } else if (lengthToPct(value, valueLen, &pct)) {
-      decl->marginTopPct = clampPct(pct, 0, 1000);
-      decl->marginTopNegPct = pct < 0 ? clampPct(-pct, 0, 1000) : 0;
+      decl->marginTopPct = cssLength(value, valueLen, pct, 0, 1000);
+      decl->marginTopNegPct = pct < 0 ? cssLength(value, valueLen, -pct, 0, 1000) : 0;
       decl->marginTopWidthPct = 0;
     }
   } else if (propIs("margin-bottom")) {
     if (lengthToPct(value, valueLen, &pct)) {
       decl->marginBottomPct = sideLength(value, valueLen, pct);
-      decl->marginBottomNegPct = pct < 0 ? clampPct(-pct, 0, 1000) : 0;
+      decl->marginBottomNegPct = pct < 0 ? cssLength(value, valueLen, -pct, 0, 1000) : 0;
     }
   } else if (propIs("padding-left")) {
     if (lengthToPct(value, valueLen, &pct)) decl->paddingLeftPct = sideLength(value, valueLen, pct);
@@ -628,14 +649,14 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
       if (hasTop && lens[0] > 1 && parts[0][lens[0] - 1] == '%') {
         decl->marginTopWidthPct = static_cast<int8_t>(top < 0 ? 0 : top > 100 ? 100 : top);
       } else if (hasTop) {
-        decl->marginTopPct = clampPct(top, 0, 1000);
-        decl->marginTopNegPct = top < 0 ? clampPct(-top, 0, 1000) : 0;
+        decl->marginTopPct = cssLength(parts[0], lens[0], top, 0, 1000);
+        decl->marginTopNegPct = top < 0 ? cssLength(parts[0], lens[0], -top, 0, 1000) : 0;
         decl->marginTopWidthPct = 0;
       }
       if (hasBottom) decl->marginBottomPct = sideLength(parts[bottomIdx], lens[bottomIdx], bottom);
-      if (hasBottom) decl->marginBottomNegPct = bottom < 0 ? clampPct(-bottom, 0, 1000) : 0;
+      if (hasBottom) decl->marginBottomNegPct = bottom < 0 ? cssLength(parts[bottomIdx], lens[bottomIdx], -bottom, 0, 1000) : 0;
       if (hasLeft) decl->marginLeftPct = sideLength(parts[leftIdx], lens[leftIdx], left);
-      if (hasLeft) decl->marginLeftNegPct = left < 0 ? clampPct(-left, 0, 1000) : 0;  // XOReader
+      if (hasLeft) decl->marginLeftNegPct = left < 0 ? cssLength(parts[leftIdx], lens[leftIdx], -left, 0, 1000) : 0;  // XOReader
       if (hasRight) decl->marginRightPct = sideLength(parts[rightIdx], lens[rightIdx], right);
       // XOReader: auto side margins (centered blocks).
       if (hasLeft || isAuto(leftIdx)) decl->marginLeftAuto = isAuto(leftIdx) ? 1 : 0;
@@ -693,7 +714,7 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
     } else if (valueIs("auto")) {
       decl->reset(CssDecl::kResetWidth);
     } else if (lengthToPct(value, valueLen, &pct) && pct > 0) {
-      decl->widthEm = clampPct(pct, 1, 10000);
+      decl->widthEm = cssLength(value, valueLen, pct, 1, 10000);
     }
   } else if (propIs("hyphens") || propIs("-webkit-hyphens") || propIs("-moz-hyphens") || propIs("-epub-hyphens") ||
              propIs("adobe-hyphenate")) {
@@ -714,9 +735,18 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
     decl->fullHeight = mostOfScreen(value, valueLen) ? 1 : 0;
   } else if (propIs("height")) {
     if (valueLen > 1 && value[valueLen - 1] != '%' && lengthToPct(value, valueLen, &pct) && pct > 0) {
-      decl->heightEm = clampPct(pct, 1, 10000);
+      decl->heightEm = cssLength(value, valueLen, pct, 1, 10000);
     }
   }
+}
+
+// The place behind a comment that starts at `i`, or `i`.
+uint32_t skipComment(const char* text, uint32_t len, uint32_t i) {
+  if (i + 1 >= len || text[i] != '/' || text[i + 1] != '*') return i;
+  for (i += 2; i + 1 < len; ++i) {
+    if (text[i] == '*' && text[i + 1] == '/') return i + 2;
+  }
+  return len;
 }
 
 // Parses the inside of a declaration block. Declarations marked !important
@@ -725,7 +755,12 @@ bool parseDeclarations(const char* text, uint32_t len, CssDecl* normal, CssDecl*
   bool anyImportant = false;
   uint32_t i = 0;
   while (i < len) {
-    while (i < len && (isSpace(text[i]) || text[i] == ';')) ++i;
+    // A comment can stand before a property: { /* title */ text-align: center }
+    for (uint32_t before = i + 1; i != before;) {
+      before = i;
+      while (i < len && (isSpace(text[i]) || text[i] == ';')) ++i;
+      i = skipComment(text, len, i);
+    }
     const uint32_t propStart = i;
     while (i < len && text[i] != ':' && text[i] != ';' && text[i] != '}') ++i;
     if (i >= len || text[i] != ':') {
@@ -735,21 +770,40 @@ bool parseDeclarations(const char* text, uint32_t len, CssDecl* normal, CssDecl*
     uint32_t propEnd = i;
     while (propEnd > propStart && isSpace(text[propEnd - 1])) --propEnd;
     ++i;
+    while (i < len && isSpace(text[i])) ++i;
+    while (i < len && skipComment(text, len, i) != i) {
+      i = skipComment(text, len, i);
+      while (i < len && isSpace(text[i])) ++i;
+    }
     const uint32_t valueStart = i;
-    while (i < len && text[i] != ';') ++i;
-    uint32_t valueEnd = i;
+    uint32_t valueEnd = i;  // a comment behind the value does not belong to it
+    bool ended = false;
+    while (i < len && text[i] != ';') {
+      const uint32_t next = skipComment(text, len, i);
+      if (next != i) {
+        ended = true;
+        i = next;
+        continue;
+      }
+      if (!ended) valueEnd = i + 1;
+      ++i;
+    }
     while (valueEnd > valueStart && isSpace(text[valueEnd - 1])) --valueEnd;
     CssDecl* target = normal;
     static const char kImportant[] = "!important";
     const uint32_t kl = sizeof(kImportant) - 1;
-    if (valueEnd - valueStart >= kl && strncmp(text + valueEnd - kl, kImportant, kl) == 0) {
+    if (valueEnd - valueStart >= kl && strncasecmp(text + valueEnd - kl, kImportant, kl) == 0) {
       valueEnd -= kl;
       if (important != nullptr) {
         target = important;
         anyImportant = true;
       }
     }
-    applyDeclaration(target, text + propStart, propEnd - propStart, text + valueStart, valueEnd - valueStart);
+    char prop[32];  // names have no fixed case: LINE-HEIGHT
+    const uint32_t propLen = propEnd - propStart;
+    if (propLen == 0 || propLen > sizeof(prop)) continue;
+    for (uint32_t k = 0; k < propLen; ++k) prop[k] = lower(text[propStart + k]);
+    applyDeclaration(target, prop, propLen, text + valueStart, valueEnd - valueStart);
   }
   return anyImportant;
 }
@@ -1364,6 +1418,8 @@ void CssStylesheetBuilder::addText(const char* css, uint32_t len) {
       int depth = 0;
       bool sawBrace = false;
       while (!cur.done()) {
+        cur.p += skipComment(cur.p, static_cast<uint32_t>(cur.end - cur.p), 0);
+        if (cur.done()) break;
         const char c = *cur.p++;
         if (c == '{') {
           ++depth;
@@ -1378,12 +1434,20 @@ void CssStylesheetBuilder::addText(const char* css, uint32_t len) {
     }
 
     const char* selStart = cur.p;
-    while (!cur.done() && cur.peek() != '{') ++cur.p;
+    bool comments = false;
+    while (!cur.done() && cur.peek() != '{') {
+      const uint32_t n = skipComment(cur.p, static_cast<uint32_t>(cur.end - cur.p), 0);
+      comments = comments || n > 0;
+      cur.p += n > 0 ? n : 1;
+    }
     if (cur.done()) return;
     const char* selEnd = cur.p;
     ++cur.p;
     const char* declStart = cur.p;
-    while (!cur.done() && cur.peek() != '}') ++cur.p;
+    while (!cur.done() && cur.peek() != '}') {
+      const uint32_t n = skipComment(cur.p, static_cast<uint32_t>(cur.end - cur.p), 0);
+      cur.p += n > 0 ? n : 1;
+    }
     const char* declEnd = cur.p;
     if (!cur.done()) ++cur.p;
 
@@ -1398,6 +1462,18 @@ void CssStylesheetBuilder::addText(const char* css, uint32_t len) {
     uint16_t declAt = 0, importantAt = 0;
     bool declStored = false;
 
+    // Selectors without their comments: h1, /* and */ h2
+    char plain[256];
+    if (comments) {
+      uint32_t n = 0;
+      const auto len = static_cast<uint32_t>(selEnd - selStart);
+      for (uint32_t i = 0; i < len && n < sizeof(plain);) {
+        const uint32_t next = skipComment(selStart, len, i);
+        plain[n++] = next != i ? ' ' : selStart[i];
+        i = next != i ? next : i + 1;
+      }
+      if (n < sizeof(plain)) selStart = plain, selEnd = plain + n;
+    }
     const char* s = selStart;
     while (s < selEnd) {
       const char* comma = static_cast<const char*>(memchr(s, ',', static_cast<size_t>(selEnd - s)));
@@ -1589,7 +1665,7 @@ CssDecl parseInlineStyle(const char* text) {
 
 CssDecl cascadeFor(const CssStylesheet* const* sheets, uint8_t sheetCount, const CssContext& ctx,
                    const CssDecl* inlineDecl,
-                   uint8_t pseudo) {
+                   uint8_t pseudo, TextAlign alignAttr) {
   struct Match {
     uint8_t level;  // 0-2 normal by origin, 3-5 important (book, user, built-in)
     uint32_t specificity;
@@ -1599,7 +1675,11 @@ CssDecl cascadeFor(const CssStylesheet* const* sheets, uint8_t sheetCount, const
   Match matches[kMaxMatches];
   uint16_t count = 0;
   CssDecl out;
-  if (ctx.depth == 0) return inlineDecl != nullptr ? *inlineDecl : out;
+  if (ctx.depth == 0) {
+    out.align = alignAttr;
+    if (inlineDecl != nullptr) out.applyOver(*inlineDecl);
+    return out;
+  }
   const uint8_t subject = static_cast<uint8_t>(ctx.depth - 1);
   const CssElement& el = ctx.path[subject];
   uint32_t keys[8] = {1};
@@ -1645,7 +1725,12 @@ CssDecl cascadeFor(const CssStylesheet* const* sheets, uint8_t sheetCount, const
     matches[j] = m;
   }
   bool inlineDone = inlineDecl == nullptr;
+  bool attrDone = alignAttr == TextAlign::Inherit;
   for (uint16_t i = 0; i < count; ++i) {
+    if (!attrDone && matches[i].level >= static_cast<uint8_t>(CssOrigin::Book)) {  // every rule of the book wins over it
+      out.align = alignAttr;
+      attrDone = true;
+    }
     if (!inlineDone && matches[i].level > static_cast<uint8_t>(CssOrigin::Book)) {
       out.applyOver(*inlineDecl);
       inlineDone = true;
@@ -1654,6 +1739,7 @@ CssDecl cascadeFor(const CssStylesheet* const* sheets, uint8_t sheetCount, const
     unpackCssDecl(matches[i].packed, &decl);
     out.applyOver(decl);
   }
+  if (!attrDone) out.align = alignAttr;
   if (!inlineDone) out.applyOver(*inlineDecl);
   return out;
 }

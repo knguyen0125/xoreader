@@ -198,6 +198,42 @@ CHAPTERS["narrow"] = (".n { margin: 0 14em 0 0; text-align: justify } .l { margi
 <p>The text after it.</p>
 """)
 
+CHAPTERS["joins"] = (".j { text-align: justify; hyphens: none } .play td { padding: .5em; vertical-align: top } td.who { width: 20%; text-align: right }", """
+<p class="x">Expected: every line ends at the right edge, also lines with initials, quotes and italic words.</p>
+""" + "".join('<p class="j">%s</p>' % " ".join(("<abbr>%s.</abbr>’s %s" % ("PTVAWF"[(i + k) % 6], "a at on the last word".split()[(i * k) % 6]) if k % 3 == 0 else
+                                                  "“<i>%s</i>”" % ("Away", "Table", "Yes", "Volta", "Austria", "John")[(i + k) % 6] if k % 3 == 1 else
+                                                  "T<b>o</b> V<i>a</i>") for k in range(24 + i)) for i in range(12)) + """
+<p class="x">Expected: a play. The words in the right column are not cut into letters, although dashes join some of them.</p>
+<table class="play"><tr><td class="who">Margaret—Elizabeth—Catherine</td><td>Yesterday—tomorrow—whenever—however—wherever we meet again, there is a word for it.</td></tr>
+<tr><td class="who">John</td><td>A short answer.</td></tr></table>
+<p class="x">Expected: the numbers have a narrow column, although the book gives both columns one half.</p>
+<table><colgroup><col width="50%"/><col width="50%"/></colgroup><tr><td>XVII</td><td>The Secret Letter of the Old Captain</td></tr><tr><td>XVIII</td><td>In the House of the Two Sisters</td></tr></table>
+<p>The text after it.</p>
+""")
+
+CHAPTERS["olddocs"] = ("""h1, /* a comment, with { and } in it */ .cen { /* CUSTOM; */ text-align: center; /* two */ /* comments */ font-size: 1.2em /* behind a value */; text-indent: 0 }
+.big { font-size: 3em; margin: 32px 0 1rem 0; text-indent: 0 } .big2 { font-size: 3em; margin-top: 1em; text-indent: 0 }
+.s14 { font-size: 14px } .rule { text-align: left } .line { border-bottom: 1px solid; line-height: 1; text-indent: 0; font-size: 1.4em }
+.cap { TEXT-TRANSFORM: UPPERCASE; Font-Weight: Bold !IMPORTANT; font-weight: normal } td p { text-indent: 1.5em }""", """
+<p class="cen">Expected: centered and a little larger, although the rule starts with a comment.</p>
+<p align="center">Expected: centered by the attribute.</p>
+<p align="RIGHT">Expected: at the right by the attribute.</p>
+<div align="center"><p>Expected: centered by the attribute of the block around it.</p></div>
+<center>Expected: centered by the old element.</center>
+<p align="center" class="rule">Expected: at the left, because a rule of the book is stronger than the attribute.</p>
+<p class="cap">Expected: bold capitals.</p>
+<p STYLE="x" style="LINE-HEIGHT: 200%">Expected: two lines with double line height, from a property in capitals, and with enough text for them.</p>
+<p>Expected: two lines of space above the next word, not six.</p><p class="big">Space</p>
+<p>Expected: one large line of space above the next word.</p><p class="big2">Space</p>
+<div class="s14"><div class="s14"><p class="s14">Expected: only a little smaller than the other text, not three times smaller.</p></div></div>
+<h2 class="line">Expected: jumping gypsy, page: the line below does not touch the letters gjpqy</h2>
+<p class="x">Expected: three month names, not cut: no indent takes their space.</p>
+<table><tr><td><p>January</p></td><td><p>February</p></td><td><p>October</p></td></tr></table>
+<p>The text after it.</p>
+<p class="x">Expected: the word Quote is on the next page. No page is empty.</p>
+<div style="page-break-before: always; margin-top: 10em">&#160;</div><p style="margin-top: 30em">Quote after much space.</p>
+""")
+
 CHAPTERS["numbers"] = (".h { margin-left: 1em; text-indent: -5em } ol { padding-left: 1.5em }", """
 <p class="x">Expected: every number is complete, also its first digit. The other lines of each note start below each other.</p>
 <ol start="8"><li>A note with a short number, and enough text for two lines.</li><li>The next one.</li></ol>

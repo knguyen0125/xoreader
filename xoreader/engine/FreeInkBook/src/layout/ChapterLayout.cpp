@@ -776,9 +776,14 @@ class TableCollector : public XmlHandler {
           const int32_t s = font_->advance(sc, sizePx_, 0);
           if (s > a) a = s;
         }
+        // A line can end at a dash too: before an em dash, and after each.
+        if (cp == 0x2014) endWord();
         wordPx_ += a;
         cellPx_ += a;
         space_ = false;
+        const bool hyphen = cp == '-' && lettersInWord_ > 1;
+        if (cp == 0x2014 || cp == 0x2013 || cp == 0x2010 || cp == 0x200B || hyphen) endWord();
+        else ++lettersInWord_;
       }
     }
   }
@@ -795,7 +800,9 @@ class TableCollector : public XmlHandler {
   void endWord() {
     if (cell_ >= 0) bumpCell(tables_[cellTable_].maxWord, wordPx_);
     wordPx_ = 0;
+    lettersInWord_ = 0;
   }
+  uint16_t lettersInWord_ = 0;  // "-5" and "e-book" stay together
   TableInfo* tables_;
   uint16_t cap_;
   uint16_t count_ = 0;
@@ -1036,7 +1043,8 @@ class LayoutEngine : public XmlHandler {
       // Side margins in % on <body> (10 % in all Project Gutenberg books) are
       // for the window of a browser. This page has its own margins.
       for (int16_t* v : {&bodyDecl.marginLeftPct, &bodyDecl.marginRightPct, &bodyDecl.paddingLeftPct, &bodyDecl.paddingRightPct}) {
-        if (*v >= kCssOfWidth) *v = 0;
+        if (*v >= kCssOfWidth && *v < kCssOfRoot) *v = 0;
+        if (*v > kCssOfRoot + 50) *v = kCssOfRoot + 50;  // in px or pt, too
       }
       bodyDecl = withWidths(bodyDecl);
       pushState(bodyDecl, true);
@@ -1054,7 +1062,7 @@ class LayoutEngine : public XmlHandler {
     const bool hasInline = styleAttr != nullptr;
     if (hasInline) inlineDecl = parseInlineStyle(styleAttr);
     const bool tracked = cssOpen(local, atts);
-    CssDecl decl = tracked ? cssCascade(hasInline ? &inlineDecl : nullptr) : CssDecl{};
+    CssDecl decl = tracked ? cssCascade(hasInline ? &inlineDecl : nullptr, true, alignAttr(local, atts)) : CssDecl{};
     if (decl.hidden()) decl.displayNone = 1;
     // Words of another language ("je ne sais quoi"): no hyphens of this one.
     if (params_.hyphenator != nullptr && params_.language != nullptr) {
@@ -3039,8 +3047,9 @@ class LayoutEngine : public XmlHandler {
 
   // XOReader: the advance in 1/16 px. With FineMetrics the font's own
   // fractional values; without, whole pixels times 16.
+  // `kerns`: false when the letter before comes from another font (sameFont).
   int32_t advance16For(uint32_t cp, uint32_t prevCp, const Span& span,
-                       uint8_t extraFlags = 0) const {
+                       uint8_t extraFlags = 0, bool kerns = true) const {
     if (cp >= kShapedBase) return indic_->words[cp - kShapedBase].width16;
     if (prevCp >= kShapedBase) prevCp = 0;
     if (indicText::isJoiner(cp)) return 0;  // only in Indic text: unshaped, it has no width
@@ -3062,12 +3071,26 @@ class LayoutEngine : public XmlHandler {
     // need it, or the words run together. placeLine ends a run at a space.
     if (cp == ' ' && params_.trackingPct != 0) adv -= trackingQ(span) * 4;
     if (prevCp != 0) {
-      adv += fine != nullptr ? fine->kerning16(prevCp, cp, sizePx, flags)
-                             : params_.font->kerning(prevCp, cp, sizePx, flags) * 16;
+      if (kerns) adv += kerning16For(prevCp, cp, sizePx, flags);
       if (crossesScripts(prevCp, cp)) adv += sizePx / 4 * 16;
       adv += cjkCompression(prevCp, cp, sizePx) * 16;
     }
     return adv;
+  }
+
+  int32_t kerning16For(uint32_t prevCp, uint32_t cp, uint16_t sizePx, uint8_t flags) const {
+    return params_.fine != nullptr ? params_.fine->kerning16(prevCp, cp, sizePx, flags)
+                                   : params_.font->kerning(prevCp, cp, sizePx, flags) * 16;
+  }
+
+  // Two letters in different elements move together only when one font draws
+  // both, on one baseline: <abbr>G.</abbr>’s, but not a quote before an
+  // italic letter. The measurement and emitSeg() must agree on it, or a line
+  // ends beside its edge.
+  bool sameFont(const Span& a, uint8_t extraA, const Span& b, uint8_t extraB) const {
+    if (&a == &b) return extraA == extraB;
+    constexpr uint8_t kLines = static_cast<uint8_t>(StyleUnderline | kStyleLineThrough);
+    return ((a.flags | extraA) & ~kLines) == ((b.flags | extraB) & ~kLines) && a.vertShift == b.vertShift && spanSizePx(a) == spanSizePx(b);
   }
 
   static int32_t round16(int32_t v) { return v >= 0 ? (v + 8) >> 4 : -((-v + 8) >> 4); }
@@ -3076,17 +3099,22 @@ class LayoutEngine : public XmlHandler {
   int32_t measureRange(uint32_t from, uint32_t to) const {
     int32_t width = 0;
     uint32_t prev = 0;
+    const Span* prevSpan = nullptr;
+    uint8_t prevExtra = 0;
     uint32_t i = from;
     while (i < to) {
       const uint32_t charStart = i;
       const Span& span = spanAt(charStart);
+      const uint8_t extra = focusExtra(charStart);
       if (charStart == span.start && span.marginBeforeRootPct > 0) {
         width += marginBeforePx(span) * 16;
         prev = 0;
       }
       const uint32_t cp = decodeShaped(to, i, span);
-      width += advance16For(cp, prev, span, focusExtra(charStart));
+      width += advance16For(cp, prev, span, extra, prev == 0 || sameFont(*prevSpan, prevExtra, span, extra));
       prev = cp;
+      prevSpan = &span;
+      prevExtra = extra;
     }
     return round16(width);
   }
@@ -3136,6 +3164,13 @@ class LayoutEngine : public XmlHandler {
     const int32_t space = params_.marginLeft + para_.indentPx - kEdge;
     if (indent < 0) return -indent > space ? -(space > 0 ? space : 0) : indent;
     const int32_t line = params_.pageWidth - params_.marginLeft - params_.marginRight - para_.indentPx - para_.rightIndentPx;
+    if (indent > 0 && line < sizePx * 8) {
+      // A narrow column (a table cell): the first word is not cut for it.
+      uint32_t end = 0;
+      while (end < parLen_ && parText_[end] != ' ' && parText_[end] != '\n') ++end;
+      const int32_t room = line - measureRange(0, end);
+      if (room < indent) return room > 0 ? room : 0;
+    }
     return indent > line * 6 / 10 ? (line > 0 ? line * 6 / 10 : 0) : indent;  // text stays on the line
   }
 
@@ -3200,6 +3235,8 @@ class LayoutEngine : public XmlHandler {
     int32_t lineWidth = 0;
     int32_t lineWidth16 = 0;
     uint32_t prevCp = 0;
+    const Span* prevSpan = nullptr;  // of prevCp
+    uint8_t prevExtra = 0;
     uint32_t lastBreakEnd = 0;
     uint32_t wordStart = 0;
     // The line's width without the spaces at its end (1/16 px): now, and at
@@ -3265,9 +3302,11 @@ class LayoutEngine : public XmlHandler {
           charStart == shapeSpan.start ? marginBeforePx(shapeSpan) : 0;
       // XOReader: add 1/16 px advances; the whole-pixel step is the change
       // of the rounded line width.
+      const uint8_t extra = focusExtra(charStart);
+      if (leadingMargin > 0) prevCp = 0;
       const int32_t adv16 =
-          leadingMargin * 16 + advance16For(cp, leadingMargin > 0 ? 0 : prevCp, shapeSpan,
-                                            focusExtra(charStart));
+          leadingMargin * 16 + advance16For(cp, prevCp, shapeSpan, extra,
+                                            prevCp == 0 || sameFont(*prevSpan, prevExtra, shapeSpan, extra));
       const int32_t adv = round16(lineWidth16 + adv16) - round16(lineWidth16);
 
       // A space at the end of a line needs no room.
@@ -3312,6 +3351,8 @@ class LayoutEngine : public XmlHandler {
       lineWidth += adv;
       lineWidth16 += adv16;
       prevCp = cp;
+      prevSpan = &shapeSpan;
+      prevExtra = extra;
       if (cp != ' ' && cp != '\n') inkWidth16 = lineWidth16;
       if (wordsOk) {
         endless16 += adv16;
@@ -4019,6 +4060,7 @@ class LayoutEngine : public XmlHandler {
     }
 #endif
 
+    joinCp_ = 0;
     // --- emit in visual order -------------------------------------------------
     for (uint32_t v = 0; v < segCount; ++v) {
       const Seg& sg = segs[order[v]];
@@ -4188,6 +4230,12 @@ class LayoutEngine : public XmlHandler {
       segWidth = indic_->words[shaped].width16 + spread16;
       ci = sg.end;
     }
+    // The letter before, in the run that ends here: see sameFont().
+    if (shapedCount == 0 && joinCp_ != 0 && joinEnd_ == sg.start && ((sg.level | joinLevel_) & 1) == 0 && sameFont(*joinSpan_, joinExtra_, *sg.span, sg.extraFlags)) {
+      uint32_t at = sg.start;
+      const uint32_t first = decodeShaped(sg.end, at, *sg.span);
+      if (first < kShapedBase) x16 += kerning16For(joinCp_, first, spanSizePx(*sg.span), static_cast<uint8_t>(sg.span->flags | sg.extraFlags));
+    }
     uint32_t prevShaped = 0;
     // XOReader: the run's place steps (PageTextRun::place).
     uint8_t steps[2 * kMaxRunSteps];
@@ -4316,8 +4364,17 @@ class LayoutEngine : public XmlHandler {
       }
     }
     x16 += segWidth;
+    joinCp_ = prevShaped;
+    joinSpan_ = sg.span;
+    joinExtra_ = sg.extraFlags;
+    joinLevel_ = sg.level;
+    joinEnd_ = sg.end;
     return true;
   }
+  // The end of the last run of the line, for the kerning with the next one.
+  uint32_t joinCp_ = 0, joinEnd_ = 0;
+  const Span* joinSpan_ = nullptr;
+  uint8_t joinExtra_ = 0, joinLevel_ = 0;
 
   // The first text or image of a page.
   void startPage(uint32_t firstChar) {
@@ -4514,11 +4571,32 @@ class LayoutEngine : public XmlHandler {
     const int32_t room = params_.pageHeight - params_.marginBottom - pageY_ - b.line[2];
     const int32_t pad = b.padBottom < room ? b.padBottom : room;
     if (pad > 0) pageY_ = static_cast<int16_t>(pageY_ + pad);
+    if (b.line[2] > 0 && room > 0) {  // with a small line height, the line goes below the letters
+      const int32_t ink = lowestInk(b.page == pageCount_ ? b.run : 0) + 2;
+      if (ink > pageY_) pageY_ = static_cast<int16_t>(ink < pageY_ + room ? ink : pageY_ + room);
+    }
     boxLines(b, pageY_, imageCount_);
     if (b.line[2] > 0) {
       addRuleBox(b.x, pageY_, b.w, b.line[2], b.style[2]);
       pageY_ = static_cast<int16_t>(pageY_ + b.line[2]);
     }
+  }
+
+  // Where the letters of the last line end, on this page from the run `from` on.
+  int32_t lowestInk(uint16_t from) const {
+    if (params_.fine == nullptr || runCount_ <= from) return 0;
+    int32_t low = 0;
+    const int16_t baseline = runs_[runCount_ - 1].baselineY;
+    for (uint16_t k = runCount_; k > from && runs_[k - 1].baselineY == baseline; --k) {
+      const PageTextRun& run = runs_[k - 1];
+      if (run.letterSpacingQ == kShapedRun) continue;
+      for (uint32_t i = 0; i < run.len;) {
+        const uint32_t cp = decodeUtf8(run.text, run.len, i);
+        int16_t above = 0, below = 0;
+        if (cp > ' ' && params_.fine->glyphExtent(cp, run.sizePx, run.styleFlags, &above, &below) && baseline + below > low) low = baseline + below;
+      }
+    }
+    return low;
   }
 
   // The side lines down to `endY`, as the images `at` and `at` + 1.
@@ -4687,7 +4765,25 @@ class LayoutEngine : public XmlHandler {
     return true;
   }
 
+  // Only spaces (&nbsp;) are on this page, for example above a large margin.
+  bool noInk() const {
+    if (imageCount_ > 0 || tableDepth_ > 0) return false;
+    for (uint16_t k = 0; k < runCount_; ++k) {
+      if (runs_[k].letterSpacingQ == kShapedRun || (runs_[k].styleFlags & (StyleUnderline | kStyleLineThrough)) != 0) return false;
+      for (uint32_t i = 0; i < runs_[k].len;) {
+        const uint32_t cp = decodeUtf8(runs_[k].text, runs_[k].len, i);
+        if (cp != ' ' && cp != 0xA0) return false;
+      }
+    }
+    return true;
+  }
+
   void emitPage(bool mayMove = true) {
+    if (mayMove && runCount_ > 0 && noInk()) {  // the page is full of space: what comes next takes it
+      runCount_ = 0;
+      linkCount_ = 0;
+      pageArena_.reset();
+    }
     if (runCount_ == 0 && imageCount_ == 0 && tableDepth_ == 0) {  // only empty space: no page of its own
       for (uint8_t k = 0; k < boxCount_; ++k) {
         if (boxes_[k].startY != INT16_MAX) boxes_[k].startY = static_cast<int16_t>(params_.marginTop);
@@ -5374,7 +5470,7 @@ class LayoutEngine : public XmlHandler {
     int32_t w;
     if (c + 1 == t.cols) {
       w = left;
-    } else if (widthPct > 0) {
+    } else if (widthPct > 0 && sumMin <= left) {
       w = t.avail * widthPct / 100;
       if (w < minW) w = minW;
     } else if (sumMax <= left) {
@@ -5382,6 +5478,7 @@ class LayoutEngine : public XmlHandler {
     } else if (c < 8 && t.colPct[c] > 0 && sumMin < left) {
       // <col width>: many tools write equal ones, so the words come first.
       w = t.avail * t.colPct[c] / 100;
+      if (w > maxW) w = maxW;  // another column needs the space
       if (w < minW) w = minW;
     } else if (sumMin >= left) {
       // Too narrow for the longest words: only the widest columns give
@@ -5680,7 +5777,22 @@ class LayoutEngine : public XmlHandler {
     return withWidths(cascadeFor(sheets, 4, ctx, nullptr, pseudo));
   }
 
-  CssDecl cssCascade(const CssDecl* inlineDecl, bool widths = true) {
+  // Older books: <p align="center">, <center>.
+  static TextAlign alignAttr(const char* local, const char** atts) {
+    if (strcmp(local, "center") == 0) return TextAlign::Center;
+    if (local[0] != 'p' && local[0] != 'd' && local[0] != 'h' && local[0] != 't' && local[0] != 'c') return TextAlign::Inherit;
+    if (strcmp(local, "table") == 0 || strcmp(local, "hr") == 0 || strcmp(local, "col") == 0) return TextAlign::Inherit;  // the place of the box
+    const char* v = attrLocal(atts, "align");
+    if (v == nullptr) return TextAlign::Inherit;
+    static constexpr struct { const char* name; TextAlign align; } kValues[] = {
+        {"center", TextAlign::Center}, {"middle", TextAlign::Center}, {"left", TextAlign::Left}, {"right", TextAlign::Right}, {"justify", TextAlign::Justify}};
+    for (const auto& k : kValues) {
+      if (strcasecmp(v, k.name) == 0) return k.align;
+    }
+    return TextAlign::Inherit;
+  }
+
+  CssDecl cssCascade(const CssDecl* inlineDecl, bool widths = true, TextAlign align = TextAlign::Inherit) {
     CssContext ctx;
     ctx.path = cssPath_;
     ctx.depth = cssDepth_;
@@ -5690,13 +5802,25 @@ class LayoutEngine : public XmlHandler {
     ctx.hasCount = hasArgCount_;
     const CssStylesheet* sheets[4] = {&uaSheet_, params_.userStylesheet, params_.stylesheet,
                                       chapterSheet_.ruleCount > 0 ? &chapterSheet_ : nullptr};
-    const CssDecl d = cascadeFor(sheets, 4, ctx, inlineDecl);
+    const CssDecl d = cascadeFor(sheets, 4, ctx, inlineDecl, kPseudoNone, align);
     return widths ? withWidths(d) : d;
   }
   // Margins and padding in % of the container's width, as % of em (kCssOfWidth).
   CssDecl withWidths(CssDecl d) const {
     int16_t* const values[] = {&d.marginLeftPct, &d.marginRightPct, &d.marginBottomPct, &d.paddingLeftPct,
                                &d.paddingRightPct, &d.paddingTopPct, &d.paddingBottomPct};
+    // Lengths in px, pt and rem, as % of the element's own em.
+    int16_t* const lengths[] = {&d.marginLeftPct, &d.marginRightPct, &d.marginBottomPct, &d.paddingLeftPct, &d.paddingRightPct,
+                                &d.paddingTopPct, &d.paddingBottomPct, &d.marginTopPct, &d.textIndentPct, &d.lineHeightPct,
+                                &d.marginLeftNegPct, &d.marginTopNegPct, &d.marginBottomNegPct, &d.widthEm, &d.maxWidthEm, &d.heightEm};
+    int32_t size = 0;
+    for (int16_t* v : lengths) {
+      if (*v < kCssOfRoot && *v > -kCssOfRoot) continue;
+      if (size == 0) size = sizePctFor(stack_[stackTop_], d);
+      const int32_t own = (*v > 0 ? *v - kCssOfRoot : *v + kCssOfRoot) * 100 / size;
+      const int32_t most = v == &d.widthEm || v == &d.maxWidthEm || v == &d.heightEm ? 10000 : 1000;
+      *v = static_cast<int16_t>(own > most ? most : own < -most ? -most : own != 0 ? own : *v > 0 ? 1 : -1);
+    }
     int32_t width = 0, em = 0;
     for (int16_t* v : values) {
       if (*v < kCssOfWidth) continue;

@@ -72,6 +72,10 @@ This table shows what XOReader does with the CSS of a book. It supports goal 1 i
 | `border-collapse`, `border-spacing` | ❌ | 174 | |
 | `caption-side`, `empty-cells`, `table-layout` | ❌ | < 9 | |
 
+Lengths: `px` (1/16 of the text size), `pt` (1/12), `rem` and `vh` count from the text size of the reader, `em` and `%` from the element. Names, key words and units can be in capitals. Comments can stand anywhere.
+
+The attribute `align` of older books works for paragraphs, headings, blocks and cells, and `<center>`. Each rule of the book is stronger.
+
 Tables have automatic column widths, `<col>` widths, `colspan`, `rowspan`, and a header that repeats on each page (with two or more columns). Limit: narrow columns cut words.
 
 ## Selectors

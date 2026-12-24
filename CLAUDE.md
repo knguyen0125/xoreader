@@ -6,7 +6,7 @@ This file tells a new agent (or person) what XOReader is, what is done, how to b
 
 **Rule: keep this file current.** When a change adds a feature, a measurement, a pitfall or an open task, update the matching section in the same commit. The same goes for `xoreader/CSS-SUPPORT.md` (a CSS property or selector), `xoreader/FILE-FORMATS.md` (a file of the cache or a font) and the known gaps in `xoreader/GOALS.md`. A feature that CrossPoint does not have also goes into `xoreader/FEATURES.md`. Update the "Last updated" line.
 
-Last updated: 2026-12-24 (Library with authors and series, Edit Details; defaults of KOReader, monospace for code, lines without gaps, font files in one piece, faster open; hyphenation by language, ruby, small capitals in Noto Sans; CSS 2.1 for text and pages, even lines, GIF, damaged chapters, stress test with a library of 632 books; font builder).
+Last updated: 2026-12-24 (page faults: kerning between elements, CSS comments, px lengths, column widths, `align`; Library with authors and series, Edit Details; defaults of KOReader, monospace for code, lines without gaps, font files in one piece, faster open; hyphenation by language, ruby, small capitals in Noto Sans; CSS 2.1 for text and pages, even lines, GIF, damaged chapters, stress test with a library of 632 books; font builder).
 
 ## 1. What XOReader is
 
@@ -255,14 +255,13 @@ The X4 runs the firmware with the Library (2026-12-24; copy: `out/x4-backup/xore
 
 **The next firmware collects layout changes** (work of 2026-12-23, agreed with Human). Done: nine CSS rules, chapters ahead by a better rule, defaults that follow the book, the dictionary for drop caps, hyphenation in 14 languages, ruby, small capitals in Noto Sans, a faster gray step. Installed on 2026-12-24. The next installation needs its own approval.
 
-Found by the page check on 2026-12-23 (643 EPUB files; pages with the fault at 10 / 14 / 20 pt after commit "keep the text of long narrow paragraphs"):
+Found by the page check (643 EPUB files; pages with the fault at 10 / 14 / 20 pt, evening of 2026-12-24; in brackets the morning of that day):
 
-- **Words cut in narrow table columns** (2,923 / 11,807 / 33,573), in the worst case one letter in each line. The largest group now.
-- (Done: list numbers and hanging indents wider than the space at their left, `firstLineIndent`. Letters outside the page: 457 / 1,929 / 5,389 before, 0 / 0 / 30 now. The 30 are drop caps and a very narrow column at 20 pt.)
-- **Lines over each other** with a small `line-height` of the book: 81 / 175 / 420 pages (before 99 / 409 / 415). What is left is mostly text in narrow columns and at 20 pt.
-- **A line ends although the next word fits** ("early", 1,157 / 3,001 / 5,960; before 1,700 / 16,884 / 50,097): the rest is not examined.
-- **Lines that end 5-8 px too far to the right**, mostly at 20 pt in technical books, after small capitals or signs (`over`: 159 / 651 / 3,753 pages on 2026-12-24). Commit `2b3b352b` or later made about 100 more of them, and removed about 260 at 10 and 14 pt. Not examined.
-- Small: text over table borders (31 books), empty pages (27 at 14 pt), one word alone on a line (5 / 46 / 303; before 8 / 333 / 14,046).
+- **Words cut in narrow table columns** (2,972 / 12,221 / 31,909; before 2,917 / 11,785 / 33,491). Human: ignore them for now. An open question: KOReader draws tables at 80 % of the text size. On the 60 worst runs this has 11-15 % fewer cut words, and nearly no column of one letter at 14 pt.
+- **One letter wider than its column** ("over", 4 / 237 / 1,424; before 159 / 651 / 3,753). Only tables with many columns are left. The lines that were 5-8 px too long are repaired (pitfall 78).
+- **Lines over each other** ("touch", 72 / 164 / 351; before 98 / 408 / 413).
+- **A line ends although the next word fits** ("early", 357 / 1,058 / 2,352; before 1,145 / 2,946 / 5,685): the rest is not examined.
+- Small: text over a border ("onimage", 141 / 193 / 579), one word alone on a line (2 / 21 / 294).
 
 New after the night of 2026-12-22:
 
@@ -281,7 +280,7 @@ New after the night of 2026-12-22:
 - **"Book data" before each new chapter:** the stylesheet comes from `css.bin` now. Measure it again.
 - **Test Up and Down in the word selection by hand.** The serial test keys have only Next and Previous.
 - **EPUB files with copy protection** (CrossPoint's `decryptor`) do not open with the engine: it reads the ZIP itself.
-- **Comparison with KOReader (started 2026-12-24).** `xoreader/tests/koreader/run.py BOOK...` draws chapter openings with KOReader's engine and with ours, and lists the largest differences (pictures in `out/koreader/compare`, not for git). The first finds are repaired. Compare more books.
+- **Comparison with KOReader.** `xoreader/tests/koreader/run.py BOOK...` draws chapter openings with KOReader's engine and with ours, and lists the largest differences (pictures in `out/koreader/compare`, not for git). 40 random books on 2026-12-24, 3,905 pages: 1,759 the same (before 1,530), 887 with other line breaks only, 1,236 different. Known reasons for a difference, all on purpose: dedications in the middle of the page, images in px grow with the text, large headings get smaller letters, no line under links in headings. Compare more books after a change of the defaults.
 - **Right-to-left text works only in part** (list in `xoreader/GOALS.md`). No book of the library needs it. Human did not decide.
 - **Letters with separate marks are tested on the Mac only.** The X4 has the code since 2026-12-24: open a book of this kind there.
 - **Test the first real KOReader sync** (Human).
@@ -424,6 +423,8 @@ These numbers come from the "spike", with another memory set-up. Section 2 has t
 55. **The firmware does not use the engine's copy of expat, but CrossPoint's `lib/expat`** (another version; `XO_EXTERNAL_EXPAT`). Do not patch expat. Build the firmware before a commit, also for a change that the host tests cover.
 56. **Technical books are a test of their own:** many font sizes and styles, small images in lines, tables, code. With tables for 6 styles, a chapter read font tables 2,584 times (3.8 s). The number is in `platformio.ini` (`XO_MAX_STYLES`), not only in `CpFont.h`. The `[IO] prep` line has "tables loaded N times": a high number is a warning.
 67. **`xo-panel` and `xo-render` keep page files in their output folder.** After a change of the layout without a new `kLayoutRevision`, they show the old pages, and the change seems to do nothing. Raise the revision first, or use an empty folder.
+78. **The measurement and the drawing of a line must use the same kerning.** The measurement moved two letters together over the border of two elements (`<abbr>G.</abbr>’s`), the drawing started a new run there and did not. `sameFont` decides for both now. A pair in two fonts has no kerning.
+79. **A comment can stand anywhere in CSS.** `{ /* title */ text-align: center }` lost its first property in 277 of 643 books, and no test saw it: the pages looked plausible. The comparison with KOReader showed it. Also: names and units have no fixed case, and a px, pt or rem does not grow with the font size of its element (`kCssOfRoot`).
 77. **A silent log is not a hang.** On 2026-12-24 the USB connection stopped, and the X4 went on: its log ring in RTC memory (`logMessages`) had two more minutes. Look at the screen, or ask Human, before a restart. The debugger (PlatformIO package `tool-openocd-esp32`, `board/esp32c3-builtin.cfg`) reads the memory over the same cable, but a connection of gdb makes a reset. Use the telnet port 4444 with `halt` and `dump_image`.
 74. **A file that is right on the Mac can be unreadable on the X4.** On 2026-12-24 the X4 could not load the 10 pt Bitter file, and each byte of it was correct on the Mac. FAT32 entries have 4 reserved high bits that a driver must ignore. SdFat 2.3.1 did not: it took such an entry as the end of the file, called a file in many pieces contiguous (reads then came from other files), and an append or a deletion cut the chain. Human's card had 477 such entries. Repair: `scripts/sdfat_patches/0004-ignore-reserved-fat32-bits.patch`, test: `test/xo_sdfat/run.sh`. Before a guess about a damaged card: `diskutil verifyVolume`, a byte comparison, then the raw table (needs `sudo`).
 75. **A slow step can hide in a library, and look like normal card work.** `write 6/2986 ms` was in the logs for days: 6 writes, and 3 s of search for a free block. Divide the time by the count: more than 60 ms for one access is not normal. SdFat has five patches now (`scripts/sdfat_patches/`). `patch_sdfat.py` applies them in sequence to a copy and compares the bytes. Test: `test/xo_sdfat/run.sh`.

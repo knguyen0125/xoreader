@@ -121,7 +121,7 @@ def one(book):
         ko = subprocess.run(["./luajit", os.path.join(ROOT, "tests/koreader/render.lua"), d + "/b.epub", d + "/ko", str(px), "100", "24,20,24,20",
                              os.path.join(KO, "fonts"), str(o.pages)], cwd=os.path.join(KO, "KOReader.app/Contents/koreader"), env=env, capture_output=True, timeout=300)
         chapters = {int(m[1]): int(m[3]) for m in re.finditer(r"^C (\d+) (\d+) (\d+)$", ko.stdout.decode("utf8", "replace"), re.M)}
-        xo = subprocess.run([os.path.join(ROOT, "build/xo/bin/xo-render"), "--cpfont", o.cpfont, "--size", str(int(o.size)), "--pages", str(o.pages), "--out", d + "/xo", "--cache", d + "/c",
+        xo = subprocess.run([os.path.join(ROOT, os.environ.get("XO_BIN", "build/xo/bin") + "/xo-render"), "--cpfont", o.cpfont, "--size", str(int(o.size)), "--pages", str(o.pages), "--out", d + "/xo", "--cache", d + "/c",
                              d + "/b.epub"], capture_output=True, timeout=300)
         for c in sorted(chapters):
             for p in range(o.pages):

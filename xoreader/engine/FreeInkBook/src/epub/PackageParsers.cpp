@@ -59,6 +59,7 @@ const char* resolveHref(Arena& arena, const char* baseDir, const char* href,
       c = static_cast<char>(hexDigit(p[1]) * 16 + hexDigit(p[2]));
       p += 2;
     }
+    if (*p == '\\') c = '/';  // image\photo.jpg, from tools for Windows
     if (decodedLen + 1 >= sizeof(decoded)) return nullptr;
     decoded[decodedLen++] = c;
   }
