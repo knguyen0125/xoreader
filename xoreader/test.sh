@@ -143,6 +143,12 @@ echo "== letters with separate marks"
 tests/marks/run.sh out/fonts/XO-Bitter out/fonts/XO-NotoSans || fail=1
 python3 -I tests/fractions.py || fail=1
 
+# The card library of the firmware, on FAT32 images with reserved bits in the table.
+if [ -d "$ROOT/../.pio/libdeps/xoreader/SdFat" ]; then
+  echo "== SD card library"
+  "$ROOT/../test/xo_sdfat/run.sh" "" "1 2 3" || fail=1
+fi
+
 # The shaper is CrossPoint's lib/OtShaper with our changes (engine/shaper/changes.patch)
 # and OtSea*. When CrossPoint changes its files, apply the patch to the new ones.
 echo "== scripts that need shaping"

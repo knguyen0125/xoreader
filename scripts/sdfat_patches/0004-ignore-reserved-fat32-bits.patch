@@ -1,0 +1,25 @@
+Subject: [PATCH 4/4] FatPartition: ignore the reserved bits of a FAT32 entry
+
+A FAT32 entry has 28 bits. The FAT specification says that a driver must
+ignore the high 4 bits when it reads an entry, and keep them when it writes
+one. So they can hold anything, and macOS and Windows keep what they find.
+fatGet() compared all 32 bits: an entry with such a bit is larger than the
+last cluster, so isEOC() took it as the end of the chain. Files could not be
+read behind it, contiguousRange() called a fragmented file contiguous (reads
+then came from other files), and an append or remove cut the chain.
+
+fatPut() still writes zeros there: harmless, no driver uses these bits.
+Test: test/xo_sdfat/run.sh.
+
+---
+--- a/src/FatLib/FatPartition.cpp
++++ b/src/FatLib/FatPartition.cpp
+@@ -173,7 +173,7 @@
+       goto fail;
+     }
+     uint16_t offset = (cluster << 2) & m_sectorMask;
+-    next = getLe32(pc + offset);
++    next = getLe32(pc + offset) & 0X0FFFFFFF;  // the high 4 bits are reserved
+   } else if (fatType() == 16) {
+     cluster &= 0XFFFF;
+     sector = m_fatStartSector + (cluster >> (m_bytesPerSectorShift - 1));

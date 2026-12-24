@@ -2,8 +2,9 @@
 PlatformIO post: script: apply CrossPoint's SdFat patches via `git apply`.
 
 The patches in `scripts/sdfat_patches/` make USE_SEPARATE_FAT_CACHE
-overridable, invalidate the sector cache after a failed read, and write the
-FAT cache before the data cache on sync (see the file headers). They target
+overridable, invalidate the sector cache after a failed read, write the
+FAT cache before the data cache on sync, and ignore the reserved bits of a
+FAT32 entry (see the file headers). They target
 SdFat 2.3.1 only.
 
 Unlike JPEGDEC, SdFat is a registry dependency of the SDK, so the script
@@ -35,6 +36,9 @@ PATCHES = (
     ("0003-sync-fat-before-data-cache.patch", "src/FatLib/FatPartition.h",
      "fb91c81beac2779a0d4b08e886a5fefdf8062b8ad422ccec4e178ae4e88b72e5",
      "10d66a5d2424ed9c6919a9dc65305ebd5854170bdeea29f4b7c70f57bee929af"),
+    ("0004-ignore-reserved-fat32-bits.patch", "src/FatLib/FatPartition.cpp",
+     "36163b3dc4ee985da9a6c6fb99b635fb5b63255d35fa5b3ccc1778db1534c0fe",
+     "9ef99560b04347f06f19c00d78bffad133470ddb4c62afe48f447333ec74b155"),
 )
 
 
