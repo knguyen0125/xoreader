@@ -257,7 +257,7 @@ The X4 runs the firmware of commit `269cf354` (page faults repaired; copy: `out/
 
 Found by the page check (643 EPUB files; pages with the fault at 10 / 14 / 20 pt, evening of 2026-12-24; in brackets the morning of that day):
 
-- **Words cut in narrow table columns** (2,972 / 12,221 / 31,909; before 2,917 / 11,785 / 33,491). Human: ignore them for now. An open question: KOReader draws tables at 80 % of the text size. On the 60 worst runs this has 11-15 % fewer cut words, and nearly no column of one letter at 14 pt.
+- **Words cut in narrow table columns** (2,972 / 12,221 / 31,909; before 2,917 / 11,785 / 33,491). Human: ignore them for now. KOReader draws tables at 80 % of the text size. On the 60 worst runs this has 11-15 % fewer cut words, but Human decided on 2026-12-24: tables keep the full size.
 - **One letter wider than its column** ("over", 4 / 237 / 1,424; before 159 / 651 / 3,753). Only tables with many columns are left. The lines that were 5-8 px too long are repaired (pitfall 78).
 - **Lines over each other** ("touch", 72 / 164 / 351; before 98 / 408 / 413).
 - **A line ends although the next word fits** ("early", 357 / 1,058 / 2,352; before 1,145 / 2,946 / 5,685): the rest is not examined.
