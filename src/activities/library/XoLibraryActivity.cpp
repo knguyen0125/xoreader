@@ -172,7 +172,7 @@ void XoLibraryActivity::restore(const Place& old) {
   if (p.view == View::Names && old.view == View::Books) {
     xolib::Lists::Group name{};
     for (int row = 0; row < p.letter.count; ++row) {
-      if (!namesRow(row, name) || name.name != old.name.name || name.letter != old.name.letter || name.count < 2) continue;
+      if (!namesRow(row, name) || name.name != old.name.name || name.letter != old.name.letter) continue;
       p.above[1].reset(row + 1);
       p.name = name;
       p.view = View::Books;
@@ -399,45 +399,24 @@ void XoLibraryActivity::activateIndex(const int row) {
     xolib::Lists::Group name{};
     if (!namesRow(row, name)) return;
     p.name = std::move(name);
-    if (p.name.count > 1) return goInto(View::Books, 1);
-    p.view = View::Books;  // one book: open it
-    const std::string path = pathOf(0);
-    p.view = View::Names;
-    openPath(path);
-    return;
+    return goInto(View::Books, 1);  // also for one book: a name never opens a book
   }
   openBook(row);
 }
 
 void XoLibraryActivity::onRowLongPress(const int row) {
-  bool into = view() == View::Letters;
-  if (view() == View::Names) {
-    // The options of a name with one book are the ones of its book.
-    RenderLock lock(*this);
-    xolib::Lists::Group name{};
-    into = !namesRow(row, name) || name.count != 1;
-  }
-  if (into) activateIndex(row);
+  if (view() == View::Letters || view() == View::Names) activateIndex(row);
   else showOptions(row);
 }
 
 void XoLibraryActivity::showOptions(const int row) {
   RenderLock lock(*this);
   if (row < 0 || row >= listCount()) return;
-  std::string path, title;
+  std::string title;
+  const std::string path = pathOf(row);
   const bool stored = row < pinnedCount();
-  if (view() == View::Names) {
-    xolib::Lists::Group name{};
-    library::ClixRecord record{};
-    if (!namesRow(row, name)) return;
-    const uint16_t b = lists_.rowBook(list(), name.first);
-    if (!index_.readRecord(b, record) || !index_.readPath(record, path) || !books_.read(b, entry_)) return;
-    title = entry_.shown.title;
-  } else {
-    path = pathOf(row);
-    if (stored) title = storeBook(row) != nullptr ? storeBook(row)->title : std::string();
-    else if (const int b = bookAt(row); b >= 0 && books_.read(static_cast<uint16_t>(b), entry_)) title = entry_.shown.title;
-  }
+  if (stored) title = storeBook(row) != nullptr ? storeBook(row)->title : std::string();
+  else if (const int b = bookAt(row); b >= 0 && books_.read(static_cast<uint16_t>(b), entry_)) title = entry_.shown.title;
   if (path.empty()) return;
 
   enum Choice { Open, Prepare, Letters, Edit, Remove, Delete, Refresh };
@@ -751,10 +730,8 @@ void XoLibraryActivity::buildRows(UiScreen& screen) {
       xolib::Lists::Group name{};
       namesRow(row, name);
       label = name.letter == xolib::kNoAuthor ? std::string(tr(STR_LIBRARY_UNKNOWN_AUTHOR)) : name.name;
-      const bool read = books_.read(lists_.rowBook(list(), name.first), entry_);
-      if (name.count > 1) value = std::to_string(name.count);
-      if (read && name.count == 1) subtitle = article(entry_.shown, entry_.shown.title, sorted.titleSort);
-      else if (read && tab_ == kSeries) subtitle = authorsOf(entry_.shown);
+      value = std::to_string(name.count);
+      if (tab_ == kSeries && books_.read(lists_.rowBook(list(), name.first), entry_)) subtitle = authorsOf(entry_.shown);
       isBook = false;
     } else if (row < pinnedCount()) {
       if (const RecentBook* book = storeBook(row)) label = book->title, subtitle = book->author;
@@ -764,7 +741,8 @@ void XoLibraryActivity::buildRows(UiScreen& screen) {
         const bool byTitle = view() == View::Titles || view() == View::Books;
         label = byTitle ? article(d, d.title, sorted.titleSort) : d.title;
         if (view() == View::Books && tab_ == kSeries) {
-          value = xolib::seriesNumberText(d.number);
+          // In front: at the right edge it looks like a count of books.
+          if (d.number != xolib::kNoNumber) label = xolib::seriesNumberText(d.number) + ". " + label;
         } else if (view() == View::Books) {
           if (!d.series.empty()) subtitle = article(d, d.series, sorted.seriesSort) + (d.number != xolib::kNoNumber ? " " + xolib::seriesNumberText(d.number) : "");
         } else {
