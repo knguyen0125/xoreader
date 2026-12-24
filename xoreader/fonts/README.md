@@ -25,7 +25,7 @@ It needs Node 24 or newer, and no packages.
 
 ```sh
 fonts/build.sh                 # every family without CJK, for 14 pt text (about 5 s)
-fonts/build.sh XO-Bitter-CJK   # one family; this one downloads about 100 MB and makes 191 MB (about 20 s)
+fonts/build.sh XO-Bitter-CJK   # one family; this one downloads about 100 MB and makes 197 MB (about 20 s)
 fonts/build.sh --reading 12,14,16,18 XO-Bitter
 fonts/build.sh --list
 fonts/build.sh --name MyFont --regular a.ttf --bold b.ttf --italic c.ttf --bolditalic d.ttf
@@ -39,10 +39,10 @@ A file holds one size, and the X4 cannot resize letters. So a reading size bring
 
 | Reading size | Numbers, notes | Headings | Drop cap (Bitter) | XO-Bitter | XO-Bitter-CJK |
 |---|---|---|---|---|---|
-| 12 | 8, 10 | 14, 18 | 33 | 11 MB | 145 MB |
-| 14 | 10, 12 | 16, 20 | 38 | 15 MB | 191 MB |
-| 16 | 12, 14 | 18, 22 | 44 | 19 MB | 243 MB |
-| 18 | 14, 16 | 20, 24 | 49 | 23 MB | 300 MB |
+| 12 | 8, 10 | 14, 18 | 33 | 15 MB | 154 MB |
+| 14 | 10, 12 | 16, 20 | 38 | 19 MB | 197 MB |
+| 16 | 12, 14 | 18, 22 | 44 | 24 MB | 252 MB |
+| 18 | 14, 16 | 20, 24 | 49 | 30 MB | 308 MB |
 
 Build all reading sizes together: files that two sizes share exist once, and only the reading sizes have no mark (flag `0x0008`). See `decisions/0005-choose-font-files-from-the-reading-size.md`.
 
@@ -63,8 +63,9 @@ The file format is the same (`.cpfont` version 4), so XOReader also reads the fo
 | Old-style and fraction figures | at U+EB00 | none: the normal figures show |
 | ff, ffi, ffl | also when the font has no code point for them | only with a code point |
 | Sizes | the reading size, and files for its notes, headings and drop caps | 4 to 6: headings use the nearest size |
+| Phonetic letters (IPA), technical signs, numbers in circles | in all families | phonetic letters only, as an option of its builder |
 | Equal images | stored once: Chinese letters are the same in regular and italic | stored for each style |
-| Bitter at 14 pt | 1.4 MB, with CJK 17 MB | 1.4 MB, with CJK 24 MB |
+| Bitter at 14 pt | 1.8 MB, with CJK 17 MB | 1.4 MB, with CJK 24 MB |
 
 ## The Noto Sans in the firmware
 

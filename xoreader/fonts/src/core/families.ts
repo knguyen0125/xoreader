@@ -87,9 +87,10 @@ export const SOURCES: Record<string, Source> = {
   }])),
 }
 
-/** 0x2100-0x214F: letterlike symbols. `greek` has the polytonic letters. */
-export const LATIN = 'reading, vietnamese, greek, 0x2100-0x214F'
-export const CJK = 'cjk-sc, cjk-tc, cjk-jp, hangul, hebrew, emoji'
+/** `letterlike` is U+2100-U+214F. `greek` has the polytonic letters. */
+export const LATIN = 'reading, vietnamese, greek, letterlike, phonetic, signs'
+/** Also scripts whose letters need no rules: one character, one image. */
+export const CJK = 'cjk-sc, cjk-tc, cjk-jp, cjk-signs, hangul, hebrew, emoji, armenian, georgian, ethiopic, cherokee'
 
 /** Noto Serif in the same style: Greek, combining marks and rare Latin letters. */
 export const SERIF_FALLBACK: Recipe['fallback'] = {
@@ -123,7 +124,8 @@ export function cjkFallback(recipe: Pick<Recipe, 'styles' | 'fallback'>, on = tr
 }
 
 const refs = (...fonts: string[]): FontRef[] => fonts.map((font) => ({ font }))
-export const COMMON = refs('NotoSans-Regular.ttf', 'NotoSansSymbols-Regular.ttf', 'NotoSansSymbols2-Regular.ttf')
+export const COMMON = refs(
+  'NotoSans-Regular.ttf', 'NotoSansSymbols-Regular.ttf', 'NotoSansSymbols2-Regular.ttf', 'NotoSansMath-Regular.ttf')
 /** Also mathematical signs, which Noto Sans does not have. Noto Serif has them. */
 export const COMMON_MATH = refs(
   'NotoSans-Regular.ttf', 'NotoSansMath-Regular.ttf', 'NotoSansSymbols-Regular.ttf', 'NotoSansSymbols2-Regular.ttf')
