@@ -71,6 +71,10 @@ class Epub {
   // Empty unless the encrypted-entry accessor failed to open.
   const std::string& getProtectionError() const { return protectionError; }
   const std::string& getTitle() const;
+#if XO_ENGINE
+  // The title and author that show: the reader corrected them (lib/XoLibrary).
+  void setShownDetails(const std::string& title, const std::string& author);
+#endif
   const std::string& getAuthor() const;
   const std::string& getLanguage() const;
   std::string getCoverBmpPath(bool cropped = false, bool originalThresholds = false) const;

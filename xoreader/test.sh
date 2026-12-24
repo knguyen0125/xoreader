@@ -149,6 +149,10 @@ if [ -d "$ROOT/../.pio/libdeps/xoreader/SdFat" ]; then
   echo "== SD card library"
   "$ROOT/../test/xo_sdfat/run.sh" "" "1 2 3" || fail=1
 fi
+if [ -x "$ROOT/../test/xo_library/run.sh" ] && ls -d "$ROOT"/../.pio/libdeps/*/ArduinoJson/src >/dev/null 2>&1; then
+  echo "== library: authors, series, corrections"
+  "$ROOT/../test/xo_library/run.sh" 30 || fail=1
+fi
 
 # The shaper is CrossPoint's lib/OtShaper with our changes (engine/shaper/changes.patch)
 # and OtSea*. When CrossPoint changes its files, apply the patch to the new ones.

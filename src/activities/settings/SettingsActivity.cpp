@@ -39,6 +39,9 @@
 #include "activities/reader/XoPrepareActivity.h"
 #endif
 #include "activities/util/IntervalSelectionActivity.h"
+#if XO_ENGINE
+#include "activities/library/XoLibraryBuild.h"
+#endif
 #include "components/UITheme.h"
 #include "components/UIThemeTokens.h"
 #include "components/UiAppHelpers.h"
@@ -64,6 +67,10 @@ bool showOnDevice(const SettingInfo& setting) {
 SettingsSection sectionFor(const SettingInfo& setting) {
   if (setting.valuePtr == &CrossPointSettings::libraryUseMetadata ||
       setting.valuePtr == &CrossPointSettings::libraryRecentOpenedOnly ||
+      setting.valuePtr == &CrossPointSettings::libraryAuthorSort || setting.valuePtr == &CrossPointSettings::librarySeriesSort ||
+      setting.valuePtr == &CrossPointSettings::libraryTitleSort || setting.valuePtr == &CrossPointSettings::libraryAuthorDesc ||
+      setting.valuePtr == &CrossPointSettings::librarySeriesDesc || setting.valuePtr == &CrossPointSettings::libraryTitleDesc ||
+      setting.valuePtr == &CrossPointSettings::libraryLetters ||
       setting.valuePtr == &CrossPointSettings::removeReadBooksFromRecents ||
       setting.valuePtr == &CrossPointSettings::moveFinishedToReadFolder) {
     return SettingsSection::Library;
@@ -459,6 +466,16 @@ void SettingsActivity::toggleSelectedSetting() {
         }
         break;
 #endif
+#if XO_ENGINE
+      case SettingAction::RefreshLibrary: {
+        RenderLock lock;
+        const bool ok = xoBuildLibrary(renderer, XoLibraryWork::Refresh);
+        GUI.drawPopup(renderer, ok ? tr(STR_LIBRARY_REBUILD_DONE) : tr(STR_LIBRARY_REBUILD_FAILED));
+        delay(1000);
+        requestUpdate();
+        break;
+      }
+#else
       case SettingAction::RefreshLibrary: {
         // Blocking, like the Library screen's own rebuild: the walk needs the
         // card to itself, so the render task stays locked out.
@@ -472,6 +489,7 @@ void SettingsActivity::toggleSelectedSetting() {
         requestUpdate();
         break;
       }
+#endif
       case SettingAction::CheckForUpdates:
         startActivityForResult(std::make_unique<OtaUpdateActivity>(renderer, mappedInput), resultHandler);
         break;

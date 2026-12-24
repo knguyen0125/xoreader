@@ -153,6 +153,7 @@ The project owner values these two most (2026-12-23). Keep them: a change that n
 | Style of the book | On, off | On | Yes |
 | Images | Show, black and white dots, description, none | Show | Yes |
 | Smooth text, focus reading | On, off | Off | - |
+| Library: sort of authors, series and titles, letter groups | First or last name, "The, A, An" kept, skipped or at the end, A to Z or Z to A | As the names show, A to Z | Yes: title, author and series come from the book, and "Edit Details" corrects them |
 
 | Enabler | What it gives |
 |---|---|

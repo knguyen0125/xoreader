@@ -435,6 +435,15 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t libraryUseMetadata = 1;
   // Library Recent tab lists only opened books, without the by-arrival list below them (0 = off, 1 = on)
   uint8_t libraryRecentOpenedOnly = 0;
+  // XOReader's Library (xolib::AuthorSort, xolib::ArticleSort). Desc: 1 = Z to A.
+  uint8_t libraryAuthorSort = 0;
+  uint8_t librarySeriesSort = 0;
+  uint8_t libraryTitleSort = 0;
+  uint8_t libraryAuthorDesc = 0;
+  uint8_t librarySeriesDesc = 0;
+  uint8_t libraryTitleDesc = 0;
+  enum LIBRARY_LETTERS { LETTERS_AUTO = 0, LETTERS_ALWAYS = 1, LETTERS_NEVER = 2 };
+  uint8_t libraryLetters = LETTERS_AUTO;
   // Remove a book from the Recent Books list when its End-of-Book screen is reached (0 = off, 1 = on)
   uint8_t removeReadBooksFromRecents = 0;
   // Move epub to /Read/ folder on SD card when finished (0 = disabled, 1 = enabled)

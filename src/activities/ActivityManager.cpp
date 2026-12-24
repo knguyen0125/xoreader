@@ -27,7 +27,11 @@
 #include "home/CrashActivity.h"
 #include "home/FileBrowserActivity.h"
 #include "home/HomeActivity.h"
+#if XO_ENGINE
+#include "library/XoLibraryActivity.h"
+#else
 #include "library/LibraryListActivity.h"
+#endif
 #include "network/CrossPointWebServerActivity.h"
 #include "network/UsbDriveActivity.h"
 #include "plugins/PluginCatalogActivity.h"
@@ -325,7 +329,11 @@ void ActivityManager::goToFileBrowser(std::string path) {
 }
 
 void ActivityManager::goToLibrary() {
+#if XO_ENGINE
+  auto activity = makeUniqueNoThrow<XoLibraryActivity>(renderer, mappedInput);
+#else
   auto activity = makeUniqueNoThrow<LibraryListActivity>(renderer, mappedInput);
+#endif
   if (!activity) {
     LOG_ERR("ACT", "OOM: library activity");
     return;

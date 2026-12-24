@@ -37,6 +37,14 @@ XOReader's engine writes its own files. It does not use CrossPoint's `section.bi
 
 `/.crosspoint/xo/piece.bin` and `piece0.new` to `piece3.new` belong to the copy of font files that lie in many pieces on the card (`src/activities/reader/XoOnePiece.h`). `piece.bin` has 4 records of 512 bytes: magic `XOP1`, phase (1 copying, 2 comparing, 3 waits for the next start, 4 deleting, 5 not possible), bytes done, size, time, first block of the file and of the copy, path, check sum. Do not change `piece0.new` by hand while its phase is 3 or 4.
 
+The Library has three files in `/.crosspoint/xo/`. The headers in `lib/XoLibrary/` have the exact fields:
+
+| File | Content | Valid for |
+|---|---|---|
+| `books.bin` | The details of all books, in the sequence of CrossPoint's `library.idx`: the ones in the book, and the ones that show (`XoBooks.h`) | One `library.idx`. A book with the same path, size and time is not read again. |
+| `lists.bin` | The sorted rows of the tabs Author, Series and Name (`XoLists.h`) | One `books.bin` and the sort settings |
+| `corrections.jsonl` | What the reader changed with "Edit Details": plain text, one JSON object on each line (`XoCorrections.h`) | Always. **No program can make it again: do not delete it.** |
+
 `<chapter>` has at least 4 digits and counts from 0. The digit of `x0` to `x7` is the last hexadecimal digit of the name, modulo 8. The digit of `i0` to `i7` is the hash modulo 8. The names are short on purpose: a search in a folder reads it from its start, and a name of more than 8.3 characters takes more entries. `sim/core/cache_names.h` has the rules.
 
 A text file (`.txt`, `.md`) becomes a small EPUB in the folder of CrossPoint's cache for this file: `text-<size>-<version>.epub`.

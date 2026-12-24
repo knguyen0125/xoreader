@@ -2,6 +2,7 @@
 #include "XoPanelActivity.h"
 #include "XoPrepareActivity.h"
 #include "XoReaderBook.h"
+#include <XoCorrections.h>
 #endif
 #include <BlePageTurner.h>
 #include <Epub/Page.h>
@@ -306,6 +307,12 @@ bool EpubReaderActivity::loadBook() {
     return false;
   }
   epub = std::move(loadedEpub);
+#if XO_ENGINE
+  {
+    std::string title = epub->getTitle(), author = epub->getAuthor();
+    if (xolib::Corrections::applyTo(epub->getPath(), title, author)) epub->setShownDetails(title, author);
+  }
+#endif
 #if XO_ENGINE
   {
     std::vector<std::string> titles = {epub->getTitle(), epub->getAuthor()};

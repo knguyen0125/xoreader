@@ -12,7 +12,8 @@ XOReader is a firmware for Xteink-class e-readers. It is built on CrossPoint, an
 | 2 | [Pages follow the design of the book](#2-pages-follow-the-design-of-the-book) | Verse, letters, title pages and tables look as their makers wanted. |
 | 3 | [Letters of a printed book](#3-letters-of-a-printed-book) | Real small capitals, old-style figures, large drop caps, letters for code |
 | 4 | [Notes open over the page](#4-notes-open-over-the-page) | You read an endnote and stay in the sentence. |
-| 5 | [Tested with books that nobody expects](#5-tested-with-books-that-nobody-expects) | No lost words, also in strange and damaged files |
+| 5 | [A library with authors and series](#5-a-library-with-authors-and-series) | You find the next book of a series, and correct wrong details on the device. |
+| 6 | [Tested with books that nobody expects](#6-tested-with-books-that-nobody-expects) | No lost words, also in strange and damaged files |
 
 ## 1. Chapters are ready before you need them
 
@@ -73,7 +74,18 @@ The font builder makes such a font from any TTF or OTF file. Its page shows the 
 
 Only the note is laid out, not its chapter. This matters for books with hundreds of pages of endnotes. The first note of a large file takes about 1.2 s more.
 
-## 5. Tested with books that nobody expects
+## 5. A library with authors and series
+
+| | XOReader | CrossPoint 2.1.0 |
+|---|---|---|
+| Series | A tab of its own, the books in the order of their numbers | - |
+| Authors | Letter, author, books. A book with two authors shows under both. | Authors with their books |
+| Sort | Authors by first or last name. "The, A, An" kept, skipped or at the end, for series and titles. | Authors by last name |
+| Wrong details in a book | "Edit Details" on the device: title, author, series and number. The book file does not change. | Only on a computer |
+
+The series comes from the EPUB 3 details of the book, or from Calibre. Your corrections are in a plain text file on the card, and they stay when you delete the cache.
+
+## 6. Tested with books that nobody expects
 
 XOReader must survive the first book of a person that nobody tested. These checks exist for it:
 
@@ -92,7 +104,7 @@ XOReader also repairs problems that a reader only feels as "slow" or "broken":
 
 ## The same in both
 
-Reading position, bookmarks and clippings that stay correct after a change of the font, the StarDict dictionary, KOReader sync, library, file transfer, themes, sleep screens, Bluetooth page turners. XOReader uses CrossPoint's code for most of this.
+Reading position, bookmarks and clippings that stay correct after a change of the font, the StarDict dictionary, KOReader sync, file transfer, themes, sleep screens, Bluetooth page turners. XOReader uses CrossPoint's code for most of this.
 
 ## Where CrossPoint 2.1.0 is better
 

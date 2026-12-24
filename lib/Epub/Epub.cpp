@@ -783,6 +783,14 @@ const std::string& Epub::getCachePath() const { return cachePath; }
 
 const std::string& Epub::getPath() const { return filepath; }
 
+#if XO_ENGINE
+void Epub::setShownDetails(const std::string& title, const std::string& author) {
+  if (!bookMetadataCache || !bookMetadataCache->isLoaded()) return;
+  bookMetadataCache->coreMetadata.title = title;
+  bookMetadataCache->coreMetadata.author = author;
+}
+#endif
+
 const std::string& Epub::getTitle() const {
   static std::string blank;
   if (!bookMetadataCache || !bookMetadataCache->isLoaded()) return blank;

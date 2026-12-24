@@ -6,7 +6,7 @@ This file tells a new agent (or person) what XOReader is, what is done, how to b
 
 **Rule: keep this file current.** When a change adds a feature, a measurement, a pitfall or an open task, update the matching section in the same commit. The same goes for `xoreader/CSS-SUPPORT.md` (a CSS property or selector), `xoreader/FILE-FORMATS.md` (a file of the cache or a font) and the known gaps in `xoreader/GOALS.md`. A feature that CrossPoint does not have also goes into `xoreader/FEATURES.md`. Update the "Last updated" line.
 
-Last updated: 2026-12-24 (defaults of KOReader, monospace for code, lines without gaps, font files in one piece, faster open; hyphenation by language, ruby, small capitals in Noto Sans; CSS 2.1 for text and pages, even lines, GIF, damaged chapters, stress test with a library of 632 books; font builder).
+Last updated: 2026-12-24 (Library with authors and series, Edit Details; defaults of KOReader, monospace for code, lines without gaps, font files in one piece, faster open; hyphenation by language, ruby, small capitals in Noto Sans; CSS 2.1 for text and pages, even lines, GIF, damaged chapters, stress test with a library of 632 books; font builder).
 
 ## 1. What XOReader is
 
@@ -32,6 +32,7 @@ Paths below are relative to `xoreader/`, but `src/...`, `lib/...` and `platformi
 | `.cpfont` reader (2-bit pre-rendered glyphs, small caps, kerning classes) | `engine/font/CpFont.{h,cpp}` |
 | Reader core (book open, layout cache, page drawing) | `sim/core/reader.{h,cpp}`, `sim/core/book_index.{h,cpp}` (the index of a book) |
 | Host tools: `xo-render`, `xo-sim`, `se-probe`, `xo-check` | `sim/` |
+| Library (names, details, corrections, sorted lists) | `../lib/XoLibrary/`, screens `../src/activities/library/Xo*`, test `../test/xo_library/run.sh` |
 | Firmware part | `src/activities/reader/Xo*.{h,cpp}`, `EpubReaderActivity.cpp` (`renderBookXo`, `prepareXo`), `env:xoreader` in `platformio.ini` |
 | Font builder (TypeScript: a page with a preview, and a command line; it downloads the sources) | `fonts/` (`fonts/README.md`) |
 | The engine for a browser (the preview of the font builder) | `sim/web/`, `scripts/build-web.sh` |
@@ -142,6 +143,24 @@ Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the no
 
 **Font files in one piece (2026-12-24).** A font file that was copied into the gaps of deleted files is slow to read. `src/activities/reader/XoOnePiece.h` repairs it. After the chapters ahead are ready, the X4 copies each such file of the selected family and compares every byte (10.7 MB in 23 s, 13.7 MB in 30 s; a press stops it, and it goes on later). At the next start the file gets the blocks of the copy, with one write of one sector (0.6 s for two files). So the file is complete at any moment, also without power. The record is `/.crosspoint/xo/piece.bin`. SdFat has the patch `0006` for it. Test: `test/xo_sdfat/one_piece.cpp` (loss of power at random writes, new versions of the font, errors of the card).
 
+**Library (2026-12-24).** `XoLibraryActivity` takes the place of CrossPoint's `LibraryListActivity`.
+
+| Topic | How it works |
+|---|---|
+| Tabs | Recent, Author, Series, Name. Author and Series: letter, name, books. A name with one book opens the book. Few names show without the letters (setting "Letter Groups"). |
+| Files | CrossPoint's `library.idx` stays the list of the books. `books.bin` has their details, `lists.bin` the sorted rows. Both can be made again at any time. `xoBuildLibrary` makes what is missing or old. "Refresh Library" (Settings, and the hold menu) looks at the card again. |
+| Details | `PackageReader` reads the OPF: title, authors with their sort names, language, series. The EPUB 3 series comes first, then `calibre:series`. A collection of the type "set" is no series (Human's decision). |
+| Edit Details | Hold menu of a book. `corrections.jsonl` has what the reader changed, as plain text. The book does not change. "Delete Book Cache" keeps it. When the file says something new, the file wins for this field. A moved book keeps its correction. The home screen and the reader show it too (`Corrections::applyTo`). |
+| Names | A name without marks and the same name with marks are one person, shown with the marks. Two names with different marks are two people. Đ is a letter of its own. Articles (The, A, An) count only in English books. |
+| Memory | Nothing grows with the number of books: the sort uses 12-byte windows and a block cache (`WindowFile`). |
+
+| Measured on the X4 (24 books) | Time |
+|---|---|
+| First build: details of 12 books, lists | 0.69 + 0.08 s |
+| After a correction | 0.24 + 0.09 s |
+| Refresh without a change on the card | 0.33 s |
+| 4,096 books | Not measured. In the host test: 28,000 card reads for the lists, thus likely about half a minute. |
+
 **Reading without a wait (2026-12-22).** Chapters are laid out before the reader needs them.
 
 | Topic | How it works |
@@ -217,9 +236,9 @@ Drive the X4 from the Mac: `scripts/x4-drive.py` flashes, records and sends line
 
 ### Device state now
 
-The X4 runs the firmware of commit `7e4df7c3` (defaults of KOReader, monospace code, font files in one piece; copy: `out/x4-backup/xoreader-one-piece.bin`; the ones before: `xoreader-free-space.bin` (`1be82417`), `xoreader-shape-once.bin` (`92970140`), `xoreader-fat32.bin` (`432ea36e`), `xoreader-scripts.bin` (`aae9f41b`), `xoreader-marks.bin` (`424ea1a6`), `xoreader-hyphens-ruby.bin` (`3511276f`), `xoreader-stress.bin` (`1b851482`), `xoreader-page-check.bin` (`3480fe19`), `xoreader-dropcaps.bin` (`2ee32eaa`), `xoreader-css21.bin` (`9c3dd23e`), `xoreader-cache-folders.bin`, `xoreader-book-index.bin`, `xoreader-many-files.bin`, `xoreader-clippings-landscape.bin`, `xoreader-text-settings.bin`). It reads its fonts from `/fonts/XO-Bitter-CJK` (built on 2026-12-24, with phonetic and monospace letters; the ones without both are in `/fonts-old-2`). The card also has a font family for Devanagari, Malayalam, Thai, Lao, Khmer and Myanmar, and `/Test Books`. **Every firmware before `432ea36e` can cut or misread files on a card with reserved FAT32 bits (pitfall 74): do not go back to one of them with this card.** Older firmware needs them in `/xo/fonts` with their old names (`ND_Bitter_M_SC_CJK_14.cpfont`...): move them back first (`CMD:MV`). Older versions: `out/x4-backup/xoreader-pause.bin` (commit `00dcd506`), `xoreader-prepare-ahead.bin` (`7edb8677`), `xoreader-v0.1.0-night-100kb.bin`; CrossPoint 2.1.0: `crosspoint-2.1.0-x3-x4.bin`.
+The X4 runs the firmware with the Library (2026-12-24; copy: `out/x4-backup/xoreader-library-5.bin`; the ones before: `xoreader-one-piece.bin` (`7e4df7c3`), `xoreader-free-space.bin` (`1be82417`), `xoreader-shape-once.bin` (`92970140`), `xoreader-fat32.bin` (`432ea36e`), `xoreader-scripts.bin` (`aae9f41b`), `xoreader-marks.bin` (`424ea1a6`), `xoreader-hyphens-ruby.bin` (`3511276f`), `xoreader-stress.bin` (`1b851482`), `xoreader-page-check.bin` (`3480fe19`), `xoreader-dropcaps.bin` (`2ee32eaa`), `xoreader-css21.bin` (`9c3dd23e`), `xoreader-cache-folders.bin`, `xoreader-book-index.bin`, `xoreader-many-files.bin`, `xoreader-clippings-landscape.bin`, `xoreader-text-settings.bin`). It reads its fonts from `/fonts/XO-Bitter-CJK` (built on 2026-12-24, with phonetic and monospace letters; the ones without both are in `/fonts-old-2`). The card also has a font family for Devanagari, Malayalam, Thai, Lao, Khmer and Myanmar, and `/Test Books`. **Every firmware before `432ea36e` can cut or misread files on a card with reserved FAT32 bits (pitfall 74): do not go back to one of them with this card.** Older firmware needs them in `/xo/fonts` with their old names (`ND_Bitter_M_SC_CJK_14.cpfont`...): move them back first (`CMD:MV`). Older versions: `out/x4-backup/xoreader-pause.bin` (commit `00dcd506`), `xoreader-prepare-ahead.bin` (`7edb8677`), `xoreader-v0.1.0-night-100kb.bin`; CrossPoint 2.1.0: `crosspoint-2.1.0-x3-x4.bin`.
 
-**Flash: 95.3 % in use (6,248,373 of 6,553,600 B, 2026-12-24).** What could go out, with the size from the map file. Nothing goes without Human's decision:
+**Flash: 96.3 % in use (6,310,623 of 6,553,600 B, 2026-12-24; the Library took 62 KB).** What could go out, with the size from the map file. Nothing goes without Human's decision:
 
 | Part | Size | Who loses something |
 |---|---|---|
@@ -250,6 +269,7 @@ New after the night of 2026-12-22:
 - **Wrong places of words in very strange combinations** (stress test: list numbers in `<pre>`, one letter for each line with `::before`): the words show, but a bookmark or a clipping there is some characters off.
 - **CSS that is left:** counters, embedded fonts (90 of 632 books), `float` of a block without a width (an ordinary block now).
 - **Fonts with phonetic letters and signs (2026-12-24, built and tested on the Mac):** all XO families have IPA, modifier letters (ʿ ʾ), technical signs, brackets ⟨ ⟩ ⌈ ⌋, numbers in circles, and `XO-Bitter` the back arrow of notes. The CJK families also have Armenian, Georgian, Ethiopic and Cherokee. The old letters have the same images. On Human's card the new `XO-Bitter` and `XO-Bitter-CJK` wait in `/fonts-new`: new font files make each book prepare again, so move them to `/fonts` (`CMD:MV`) together with the next firmware. The Noto Sans in the firmware has no IPA.
+- **Library with thousands of books:** the build time is not measured on the X4. A phone page for the details of books is an idea for later (Human).
 - **(Done: free space on the card, 2026-12-24.)** On the X4, a new book directly after a restart: 22 writes in 26 ms; before, 6 writes took 2,986 ms. SdFat looked for a free block from the start of the card's table after each start, and after a deletion near the start of the card: 2-3 s, in old logs too (3.0 of 3.5 s when Human's book opened). Patch `0005` takes the place from the FSInfo sector, saves it after each 2,048 blocks, does not go back after a deletion, and reads 4 KB at a time: 6 reads after a start in the test, before 443. Look for `write N/3000 ms` in the `[IO]` lines.
 - **Word list in flash (repaired, not measured on the X4 yet):** the parts are taken from the last to the first, so a missing part does not push out the others.
 - **(Done: new fonts on the card, 2026-12-24.)** The 5 XO families and `Libron-XO` in `/fonts` have monospace letters, and the ones with CJK and `Libron-XO` also phonetic letters. Each file was compared after the card was mounted again. Code, underlines and a clipping of two paragraphs were tested on the X4. 6 of the 13 new files of `XO-Bitter-CJK` (8 to 18 pt) lay in many pieces: the X4 had copied 4 of them, the other 2 follow after the next start (4 at a time, the log says "not possible" for the rest).
@@ -404,6 +424,7 @@ These numbers come from the "spike", with another memory set-up. Section 2 has t
 55. **The firmware does not use the engine's copy of expat, but CrossPoint's `lib/expat`** (another version; `XO_EXTERNAL_EXPAT`). Do not patch expat. Build the firmware before a commit, also for a change that the host tests cover.
 56. **Technical books are a test of their own:** many font sizes and styles, small images in lines, tables, code. With tables for 6 styles, a chapter read font tables 2,584 times (3.8 s). The number is in `platformio.ini` (`XO_MAX_STYLES`), not only in `CpFont.h`. The `[IO] prep` line has "tables loaded N times": a high number is a warning.
 67. **`xo-panel` and `xo-render` keep page files in their output folder.** After a change of the layout without a new `kLayoutRevision`, they show the old pages, and the change seems to do nothing. Raise the revision first, or use an empty folder.
+77. **A silent log is not a hang.** On 2026-12-24 the USB connection stopped, and the X4 went on: its log ring in RTC memory (`logMessages`) had two more minutes. Look at the screen, or ask Human, before a restart. The debugger (PlatformIO package `tool-openocd-esp32`, `board/esp32c3-builtin.cfg`) reads the memory over the same cable, but a connection of gdb makes a reset. Use the telnet port 4444 with `halt` and `dump_image`.
 74. **A file that is right on the Mac can be unreadable on the X4.** On 2026-12-24 the X4 could not load the 10 pt Bitter file, and each byte of it was correct on the Mac. FAT32 entries have 4 reserved high bits that a driver must ignore. SdFat 2.3.1 did not: it took such an entry as the end of the file, called a file in many pieces contiguous (reads then came from other files), and an append or a deletion cut the chain. Human's card had 477 such entries. Repair: `scripts/sdfat_patches/0004-ignore-reserved-fat32-bits.patch`, test: `test/xo_sdfat/run.sh`. Before a guess about a damaged card: `diskutil verifyVolume`, a byte comparison, then the raw table (needs `sudo`).
 75. **A slow step can hide in a library, and look like normal card work.** `write 6/2986 ms` was in the logs for days: 6 writes, and 3 s of search for a free block. Divide the time by the count: more than 60 ms for one access is not normal. SdFat has five patches now (`scripts/sdfat_patches/`). `patch_sdfat.py` applies them in sequence to a copy and compares the bytes. Test: `test/xo_sdfat/run.sh`.
 76. **A generated table can lose its end without a sign.** The generator of the built-in stylesheet had room for 48 rules. New rules for headings took the place of the last ones, and `<pre>` lost its line ends. It stops with an error now. The page check did not see it: look at a page of code after a change of the stylesheet.

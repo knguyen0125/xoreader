@@ -144,6 +144,9 @@ bool recoverInterruptedInstall() {
 }
 
 bool installNewIndex() {
+#if XO_ENGINE
+  Storage.remove("/.crosspoint/xo/lists.bin");  // its rows are places in the old index (lib/XoLibrary)
+#endif
   const bool hadPrevious = Storage.exists(INDEX_PATH);
 
   // A backup beside a live index is left by a successful install interrupted

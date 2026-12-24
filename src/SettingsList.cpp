@@ -245,6 +245,29 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
                            "libraryUseMetadata", StrId::STR_CAT_SYSTEM));
   emit(SettingInfo::Toggle(StrId::STR_LIBRARY_RECENT_OPENED_ONLY, &CrossPointSettings::libraryRecentOpenedOnly,
                            "libraryRecentOpenedOnly", StrId::STR_CAT_SYSTEM));
+#if XO_ENGINE
+  emit(SettingInfo::Enum(StrId::STR_LIBRARY_AUTHOR_SORT, &CrossPointSettings::libraryAuthorSort,
+                         {StrId::STR_LIBRARY_FIRST_NAME, StrId::STR_LIBRARY_LAST_NAME, StrId::STR_LIBRARY_AS_IN_BOOK},
+                         "libraryAuthorSort", StrId::STR_CAT_SYSTEM));
+  emit(SettingInfo::Enum(StrId::STR_LIBRARY_AUTHOR_ORDER, &CrossPointSettings::libraryAuthorDesc,
+                         {StrId::STR_LIBRARY_ASCENDING, StrId::STR_LIBRARY_DESCENDING}, "libraryAuthorDesc",
+                         StrId::STR_CAT_SYSTEM));
+  emit(SettingInfo::Enum(StrId::STR_LIBRARY_SERIES_SORT, &CrossPointSettings::librarySeriesSort,
+                         {StrId::STR_LIBRARY_ARTICLE_KEEP, StrId::STR_LIBRARY_ARTICLE_SKIP, StrId::STR_LIBRARY_ARTICLE_END},
+                         "librarySeriesSort", StrId::STR_CAT_SYSTEM));
+  emit(SettingInfo::Enum(StrId::STR_LIBRARY_SERIES_ORDER, &CrossPointSettings::librarySeriesDesc,
+                         {StrId::STR_LIBRARY_ASCENDING, StrId::STR_LIBRARY_DESCENDING}, "librarySeriesDesc",
+                         StrId::STR_CAT_SYSTEM));
+  emit(SettingInfo::Enum(StrId::STR_LIBRARY_TITLE_SORT, &CrossPointSettings::libraryTitleSort,
+                         {StrId::STR_LIBRARY_ARTICLE_KEEP, StrId::STR_LIBRARY_ARTICLE_SKIP, StrId::STR_LIBRARY_ARTICLE_END},
+                         "libraryTitleSort", StrId::STR_CAT_SYSTEM));
+  emit(SettingInfo::Enum(StrId::STR_LIBRARY_TITLE_ORDER, &CrossPointSettings::libraryTitleDesc,
+                         {StrId::STR_LIBRARY_ASCENDING, StrId::STR_LIBRARY_DESCENDING}, "libraryTitleDesc",
+                         StrId::STR_CAT_SYSTEM));
+  emit(SettingInfo::Enum(StrId::STR_LIBRARY_LETTERS, &CrossPointSettings::libraryLetters,
+                         {StrId::STR_LIBRARY_LETTERS_AUTO, StrId::STR_LIBRARY_LETTERS_ALWAYS, StrId::STR_LIBRARY_LETTERS_NEVER},
+                         "libraryLetters", StrId::STR_CAT_SYSTEM));
+#endif
   emit(SettingInfo::Toggle(StrId::STR_REMOVE_READ_FROM_RECENTS, &CrossPointSettings::removeReadBooksFromRecents,
                            "removeReadBooksFromRecents", StrId::STR_CAT_SYSTEM));
   emit(SettingInfo::Toggle(StrId::STR_MOVE_FINISHED_TO_READ, &CrossPointSettings::moveFinishedToReadFolder,
