@@ -108,5 +108,3 @@ Reading position, bookmarks and clippings that stay correct after a change of th
 1. Add a feature only when it works on the X4, or say where it was tested.
 2. Compare with CrossPoint's code, not from memory. Write the version at the top of this page again.
 3. When CrossPoint gets the same feature, move the line to "The same in both".
-
-Tested only on a computer until now: monospace letters for code, and clippings with paragraphs.
