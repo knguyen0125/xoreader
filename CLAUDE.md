@@ -217,7 +217,20 @@ Drive the X4 from the Mac: `scripts/x4-drive.py` flashes, records and sends line
 
 ### Device state now
 
-The X4 runs the firmware of commit `1be82417` (tracking, 14 scripts that need shaping, two repairs of the card library; copy: `out/x4-backup/xoreader-free-space.bin`; the ones before: `xoreader-shape-once.bin` (`92970140`), `xoreader-fat32.bin` (`432ea36e`), `xoreader-scripts.bin` (`aae9f41b`), `xoreader-marks.bin` (`424ea1a6`), `xoreader-hyphens-ruby.bin` (`3511276f`), `xoreader-stress.bin` (`1b851482`), `xoreader-page-check.bin` (`3480fe19`), `xoreader-dropcaps.bin` (`2ee32eaa`), `xoreader-css21.bin` (`9c3dd23e`), `xoreader-cache-folders.bin`, `xoreader-book-index.bin`, `xoreader-many-files.bin`, `xoreader-clippings-landscape.bin`, `xoreader-text-settings.bin`). It reads its fonts from `/fonts/XO-Bitter-CJK` (built on 2026-12-24, with phonetic letters; the old ones are in `/fonts-old-2`). The card also has a font family for Devanagari, Malayalam, Thai, Lao, Khmer and Myanmar, and `/Test Books`. **Every firmware before `432ea36e` can cut or misread files on a card with reserved FAT32 bits (pitfall 74): do not go back to one of them with this card.** Older firmware needs them in `/xo/fonts` with their old names (`ND_Bitter_M_SC_CJK_14.cpfont`...): move them back first (`CMD:MV`). Older versions: `out/x4-backup/xoreader-pause.bin` (commit `00dcd506`), `xoreader-prepare-ahead.bin` (`7edb8677`), `xoreader-v0.1.0-night-100kb.bin`; CrossPoint 2.1.0: `crosspoint-2.1.0-x3-x4.bin`.
+The X4 runs the firmware of commit `7e4df7c3` (defaults of KOReader, monospace code, font files in one piece; copy: `out/x4-backup/xoreader-one-piece.bin`; the ones before: `xoreader-free-space.bin` (`1be82417`), `xoreader-shape-once.bin` (`92970140`), `xoreader-fat32.bin` (`432ea36e`), `xoreader-scripts.bin` (`aae9f41b`), `xoreader-marks.bin` (`424ea1a6`), `xoreader-hyphens-ruby.bin` (`3511276f`), `xoreader-stress.bin` (`1b851482`), `xoreader-page-check.bin` (`3480fe19`), `xoreader-dropcaps.bin` (`2ee32eaa`), `xoreader-css21.bin` (`9c3dd23e`), `xoreader-cache-folders.bin`, `xoreader-book-index.bin`, `xoreader-many-files.bin`, `xoreader-clippings-landscape.bin`, `xoreader-text-settings.bin`). It reads its fonts from `/fonts/XO-Bitter-CJK` (built on 2026-12-24, with phonetic letters; the old ones are in `/fonts-old-2`). The card also has a font family for Devanagari, Malayalam, Thai, Lao, Khmer and Myanmar, and `/Test Books`. **Every firmware before `432ea36e` can cut or misread files on a card with reserved FAT32 bits (pitfall 74): do not go back to one of them with this card.** Older firmware needs them in `/xo/fonts` with their old names (`ND_Bitter_M_SC_CJK_14.cpfont`...): move them back first (`CMD:MV`). Older versions: `out/x4-backup/xoreader-pause.bin` (commit `00dcd506`), `xoreader-prepare-ahead.bin` (`7edb8677`), `xoreader-v0.1.0-night-100kb.bin`; CrossPoint 2.1.0: `crosspoint-2.1.0-x3-x4.bin`.
+
+**Flash: 95.3 % in use (6,248,373 of 6,553,600 B, 2026-12-24).** What could go out, with the size from the map file. Nothing goes without Human's decision:
+
+| Part | Size | Who loses something |
+|---|---|---|
+| Menus in 35 languages | 475 KB | Readers of these languages. English and Vietnamese need about 30 KB. |
+| Bluetooth (page turners) | 335 KB | Owners of a remote control |
+| Hyphens: German 197, Norwegian 151, Dutch 59 KB | 407 KB | Readers of books in these languages, when hyphens are on. They could move to the card. |
+| File transfer and its web pages | 160 KB | Everybody who copies books without a cable |
+| CrossPoint's own EPUB layout | 97 KB | Only definitions with HTML and the details of a book use it. XOReader's panel could take over. |
+| Catalogs (OPDS) | 69 KB | Users of a book server |
+| Plugins | 63 KB | Users of plugins |
+| Bold italic of Noto Sans | 190 KB | Bold italic text without a font on the card |
 
 ### To-do (in priority order)
 
