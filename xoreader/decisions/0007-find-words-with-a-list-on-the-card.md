@@ -38,7 +38,8 @@ Chosen option: **3.** Each script is a font family of its own, which a person bu
 ### Negative Consequences
 
 * A Thai quotation in an English book shows boxes with the normal fonts.
-* The first book in Khmer waits some seconds while the list goes into the flash. Not measured yet.
+* The first book waits while the list goes into the flash, once: Khmer 2.5 to 3.3 s, Thai 0.6 s.
+* A page needs 0.2 to 0.33 s of layout on the X4, other books 0.04 to 0.09 s.
 * Without its word list, a family still works: lines end between syllables.
 * Minority languages in the Myanmar script (Shan, Mon) have their letters, but no word list.
 
