@@ -58,8 +58,8 @@ Each goal below has its meaning, the work that makes it possible (the enablers),
 - Fonts inside the book are not used. Code has monospace letters only with an XO family on the card, not with the built-in Noto Sans.
 - Narrow table columns cut words. In novels, this concerns plays that are set as a table.
 - Scripts: Latin, Greek, Cyrillic, Chinese, Japanese and Korean are complete, also when a file stores the marks apart from the letters.
-  - Hebrew: the letters stand in the correct sequence. In a mixed line, brackets, numbers and English words can be in a wrong place, and short lines start at the left. `dir` and `direction` are ignored. `XO-Bitter-CJK` has the letters, Noto Sans does not.
-  - Arabic: the engine joins the letters, but no XO font has them, so boxes show.
+  - Hebrew and Yiddish are complete, also with vowel points, with the family for the card (`scripts/build-indic-fonts.sh hebrew`). `XO-Bitter-CJK` has the letters without the exact places of the points. Noto Sans has no Hebrew letters.
+  - Arabic: the direction is right, and the engine joins the letters, but no font for the card has them, so boxes show.
   - Hindi, Bengali, Tamil and seven more Indic scripts are complete, with a font for the script on the card (`scripts/build-indic-fonts.sh`, or Manage Fonts). XO fonts and Noto Sans do not have these letters. A family has one script.
   - Thai, Lao, Khmer and Myanmar are complete with a font family for the script on the card (the same command). It has the word list for the ends of the lines. The normal fonts do not have these letters.
 - Hyphenation knows 14 languages. Czech is missing, because its patterns are under the GPL. A book cannot turn it on.

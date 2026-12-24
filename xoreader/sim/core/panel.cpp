@@ -1177,7 +1177,7 @@ bool Reader::openPageText(uint32_t from, uint32_t to, std::string* out, bool lin
       if (newLine) {
         // No white space in the source: a new block, or a break inside a word.
         const auto joins = [](uint32_t cp) {
-          return cp == '-' || cp == '/' || (cp >= 0x3000 && cp <= 0x30FF) || cp == 0x2010 || (cp >= 0x2012 && cp <= 0x2015) || cp == 0x2026 ||
+          return cp == '-' || cp == '/' || cp == 0x05BE || (cp >= 0x3000 && cp <= 0x30FF) || cp == 0x2010 || (cp >= 0x2012 && cp <= 0x2015) || cp == 0x2026 ||
                  isIdeograph(cp) || noSpaces(cp);
         };
         // "word<U+2060>—word": one character more in the source, but no space.

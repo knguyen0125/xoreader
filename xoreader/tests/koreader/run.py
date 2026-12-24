@@ -23,6 +23,7 @@ a.add_argument("--size", type=float, default=14)
 a.add_argument("--pages", type=int, default=1)
 a.add_argument("--jobs", type=int, default=6)
 a.add_argument("--out", default=os.path.join(KO, "compare"))
+a.add_argument("--fonts", default=os.path.join(KO, "fonts"), help="TTF files of another font; its name in XO_FACE")
 a.add_argument("--cpfont", default=os.path.join(ROOT, "out", "x4-fonts", "XO-Bitter-CJK"))
 o = a.parse_args()
 px = int(o.size * 150 / 72 + 0.5)
@@ -119,7 +120,7 @@ def one(book):
         shutil.copy(book, d + "/b.epub")
         env = dict(os.environ, KO_HOME=os.path.join(KO, "home"))
         ko = subprocess.run(["./luajit", os.path.join(ROOT, "tests/koreader/render.lua"), d + "/b.epub", d + "/ko", str(px), "100", "24,20,24,20",
-                             os.path.join(KO, "fonts"), str(o.pages)], cwd=os.path.join(KO, "KOReader.app/Contents/koreader"), env=env, capture_output=True, timeout=300)
+                             os.path.abspath(o.fonts), str(o.pages)], cwd=os.path.join(KO, "KOReader.app/Contents/koreader"), env=env, capture_output=True, timeout=300)
         chapters = {int(m[1]): int(m[3]) for m in re.finditer(r"^C (\d+) (\d+) (\d+)$", ko.stdout.decode("utf8", "replace"), re.M)}
         xo = subprocess.run([os.path.join(ROOT, os.environ.get("XO_BIN", "build/xo/bin") + "/xo-render"), "--cpfont", o.cpfont, "--size", str(int(o.size)), "--pages", str(o.pages), "--out", d + "/xo", "--cache", d + "/c",
                              d + "/b.epub"], capture_output=True, timeout=300)

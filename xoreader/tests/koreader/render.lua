@@ -14,7 +14,7 @@ cre.initCache("", 0, true, 40)
 cre.initHyphDict("./data/hyph/")
 for f in io.popen('ls "' .. fonts .. '"/*.ttf ./fonts/noto/*.ttf'):lines() do pcall(cre.registerFont, f) end
 cre.regularizeRegisteredFontsWeights(false)
-local face = os.getenv("XO_FACE") or "Bitter"
+local face = os.getenv("XO_FACE") or os.getenv("XO_FACE") or "Bitter"
 cre.setAsPreferredFontWithBias(face, 1 + 128 * 5 + 256 * 5)
 
 local doc = cre.newDocView(W, H, 1)
@@ -33,7 +33,7 @@ set("font.face.base.weight", tonumber(os.getenv("XO_WEIGHT") or "400"))
 set("crengine.style.space.condensing.percent", 100)
 doc:setStringProperty("crengine.textlang.hyphenation.enabled", os.getenv("XO_HYPHENS") or 0)
 doc:setStringProperty("window.status.line", 1)  -- 1: none
-doc:setStringProperty("crengine.font.fallback.faces", "Noto Sans|Noto Sans CJK SC|Noto Serif")
+doc:setStringProperty("crengine.font.fallback.faces", (os.getenv("XO_FACE") and "Noto Serif|" or "") .. "Noto Sans|Noto Sans CJK SC|Noto Serif")
 doc:setStyleSheet("./data/epub.css", "")
 doc:setStringProperty("font.face.default", face)
 local l, t, r, b = margins:match("(%d+),(%d+),(%d+),(%d+)")

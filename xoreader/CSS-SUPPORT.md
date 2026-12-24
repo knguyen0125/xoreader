@@ -36,7 +36,7 @@ This table shows what XOReader does with the CSS of a book. It supports goal 1 i
 | `text-wrap`, `hanging-punctuation` | ❌ | 224 | |
 | `visibility` | ✅ | 28 | `hidden` keeps its space |
 | `color` | – | 380 | Text is black |
-| `direction` | – | < 9 | Right-to-left text shows in its correct order, the property is ignored |
+| `direction`, `unicode-bidi` | ✅ | < 9 | With `dir`, `<bdi>` and `<bdo>`. Without them, the letters of the paragraph and the language of the book decide. |
 
 ## Blocks and pages
 

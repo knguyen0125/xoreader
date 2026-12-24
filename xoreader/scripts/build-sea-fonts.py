@@ -67,7 +67,7 @@ def build(job):
     convert = patch()
     family = "NotoSerif" + name.capitalize()
     sys.argv = ["convert", "--name", family, "--regular", regular, "--bold", bold, "--fallback-regular", latin, "--fallback-bold", latin_bold,
-                "--intervals", name + ",latin-ext,punctuation,(0x02B0-0x02FF),(0x0300-0x036F),(0x2190-0x21FF)", "--sizes", str(size), "--output-dir", str(out / family)]
+                "--intervals", name + (",cyrillic" if name == "hebrew" else "") + ",latin-ext,punctuation,(0x02B0-0x02FF),(0x0300-0x036F),(0x2190-0x21FF)", "--sizes", str(size), "--output-dir", str(out / family)]
     os.makedirs(out / family, exist_ok=True)
     sys.stdout = sys.stderr = open(os.devnull, "w")
     convert.main()

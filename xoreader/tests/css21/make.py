@@ -231,7 +231,8 @@ CHAPTERS["olddocs"] = ("""h1, /* a comment, with { and } in it */ .cen { /* CUST
 <table><tr><td><p>January</p></td><td><p>February</p></td><td><p>October</p></td></tr></table>
 <p>The text after it.</p>
 <p class="x">Expected: the letter Q alone on a line, then a line of text.</p>
-<p class="cap1">Q<br/>The next line of this paragraph.</p>
+<p class="cap1">Q <br/>
+The next line of this paragraph.</p>
 <p class="x">Expected: the word Quote is on the next page. No page is empty.</p>
 <div style="page-break-before: always; margin-top: 10em">&#160;</div><p style="margin-top: 30em">Quote after much space.</p>
 """)
