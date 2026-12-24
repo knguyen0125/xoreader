@@ -1,0 +1,249 @@
+--- a/OtNormalize.cpp
++++ b/OtNormalize.cpp
+@@ -129,7 +129,7 @@
+     if (!count) return;
+     // The Indic shapers decompose everything (COMPOSED_DIACRITICS_NO_SHORT_
+     // CIRCUIT); the default shaper keeps characters the font maps.
+-    const bool mightShortCircuit = plan_.shaper == ShaperKind::Default;
++    const bool mightShortCircuit = plan_.shaper == ShaperKind::Default || plan_.shaper == ShaperKind::Thai;
+     const bool allSimple = decomposeAll(count, mightShortCircuit);
+     if (!buffer_.successful || allSimple) return;
+     reorderMarks();
+@@ -143,6 +143,7 @@
+     if (plan_.shaper == ShaperKind::Indic && (ab == 0x0931 || ab == 0x09DC || ab == 0x09DD || ab == 0x0B94)) {
+       return false;
+     }
++    if (plan_.script >= Script::Thai) return seaDecompose(plan_.script, ab, a, b);
+     for (const auto& d : ucd::DECOMPOSITIONS) {
+       if (d.ab == ab) {
+         *a = d.a;
+@@ -155,7 +156,9 @@
+ 
+   bool compose1(const uint32_t a, const uint32_t b, uint32_t* ab) const {
+     // Split matras stay split: nothing composes onto a mark.
+-    if (plan_.shaper != ShaperKind::Default && gc::isMark(charData(a).genCat)) return false;
++    const bool split = plan_.shaper == ShaperKind::Indic || plan_.shaper == ShaperKind::Use || plan_.shaper == ShaperKind::Khmer;
++    if (split && gc::isMark(charData(a).genCat)) return false;
++    if (plan_.script >= Script::Thai) return seaCompose(a, b, ab);
+     // Bengali YYA is a composition exclusion the Indic shaper composes anyway.
+     if (plan_.shaper == ShaperKind::Indic && a == 0x09AF && b == 0x09BC) {
+       *ab = 0x09DF;
+@@ -301,6 +304,7 @@
+   uint32_t packed;
+   if (cp >= ucd::FIRST && cp <= ucd::LAST) {
+     packed = ucd::PROPS[ucd::PROPS_INDEX[cp - ucd::FIRST]];
++  } else if (seaCharData(cp, &packed)) {
+   } else if (cp == 0x200C) {
+     packed = ucd::ZWNJ_PROPS;
+   } else if (cp == 0x200D) {
+--- a/OtPlan.cpp
++++ b/OtPlan.cpp
+@@ -14,6 +14,8 @@
+     {tag("ory3"), tag("ory2"), tag("orya")}, {tag("tml3"), tag("tml2"), tag("taml")},
+     {tag("tel3"), tag("tel2"), tag("telu")}, {tag("knd3"), tag("knd2"), tag("knda")},
+     {tag("mlm3"), tag("mlm2"), tag("mlym")}, {tag("sinh"), 0, 0},
++    {tag("thai"), 0, 0},                     {tag("lao "), 0, 0},
++    {tag("khmr"), 0, 0},                     {tag("mym2"), tag("mymr"), 0},
+ };
+ 
+ // Binary search in a RecordList (count, then tag + offset records), as
+@@ -177,7 +179,7 @@
+ void Plan::finish(const Face& face) {
+   applyGpos = !face.layout(GPOS).empty();
+   fallbackGlyphClasses = !face.hasGlyphClasses();
+-  zeroMarks = shaper != ShaperKind::Indic;
++  zeroMarks = shaper != ShaperKind::Indic && shaper != ShaperKind::Khmer;
+   adjustMarkPositioningWhenZeroing = !applyGpos;
+   buildFilters(face);
+   if (shaper == ShaperKind::Indic) {
+--- a/OtPlanBuild.cpp
++++ b/OtPlanBuild.cpp
+@@ -244,6 +244,33 @@
+       {tag("haln"), ff::GLOBAL_MANUAL_JOINERS | ff::PER_SYLLABLE},
+   };
+   for (const auto& f : OTHER) b.add(f.tag, f.flags);
++}
++
++// collect_features_khmer(): the basic features together, after reordering.
++void collectKhmerFeatures(FeatureBuilder& b) {
++  b.pause(GSUB, Pause::KhmerSetupSyllables);
++  b.pause(GSUB, Pause::KhmerReorder);
++  b.enable(tag("locl"), ff::PER_SYLLABLE);
++  b.enable(tag("ccmp"), ff::PER_SYLLABLE);
++  for (const uint32_t t : {tag("pref"), tag("blwf"), tag("abvf"), tag("pstf"), tag("cfar")}) {
++    b.add(t, ff::MANUAL_JOINERS | ff::PER_SYLLABLE);
++  }
++  b.pause(GSUB, Pause::None);  // HarfBuzz frees the syllable data here
++  for (const uint32_t t : {tag("pres"), tag("abvs"), tag("blws"), tag("psts")}) b.add(t, ff::GLOBAL_MANUAL_JOINERS);
++}
++
++// collect_features_myanmar()
++void collectMyanmarFeatures(FeatureBuilder& b) {
++  b.pause(GSUB, Pause::MyanmarSetupSyllables);
++  b.enable(tag("locl"), ff::PER_SYLLABLE);
++  b.enable(tag("ccmp"), ff::PER_SYLLABLE);
++  b.pause(GSUB, Pause::MyanmarReorder);
++  for (const uint32_t t : {tag("rphf"), tag("pref"), tag("blwf"), tag("pstf")}) {
++    b.enable(t, ff::MANUAL_ZWJ | ff::PER_SYLLABLE);
++    b.pause(GSUB, Pause::None);
++  }
++  b.pause(GSUB, Pause::None);  // HarfBuzz frees the syllable data here
++  for (const uint32_t t : {tag("pres"), tag("abvs"), tag("blws"), tag("psts")}) b.enable(t, ff::MANUAL_ZWJ);
+ }
+ 
+ // override_features_indic(): no 'liga', and a final GSUB stage (HarfBuzz
+@@ -305,9 +332,19 @@
+     } else if (plan_.shaper == ShaperKind::Use) {
+       b.isSimple = false;
+       collectUseFeatures(b);
++    } else if (plan_.shaper == ShaperKind::Khmer) {
++      b.isSimple = false;
++      collectKhmerFeatures(b);
++    } else if (plan_.shaper == ShaperKind::Myanmar) {
++      b.isSimple = false;
++      collectMyanmarFeatures(b);
+     }
+     collectCommonFeatures(b);
+     if (plan_.shaper == ShaperKind::Indic) overrideIndicFeatures(b);
++    if (plan_.shaper == ShaperKind::Khmer) {
++      b.enable(tag("clig"));
++      b.disable(tag("liga"));
++    }
+     b.sortAndMerge();
+ 
+     unsigned requiredStage[2] = {0, 0};
+@@ -319,6 +356,7 @@
+     uint32_t masks[MF_COUNT];
+     for (int i = 0; i < MF_COUNT; i++) masks[i] = oneMask(MASKED_FEATURE_TAGS[i]);
+     plan_.setFeatureMasks(masks);
++    plan_.khmerCfarMask = oneMask(tag("cfar"));
+     static constexpr uint32_t WOULD_TAGS[Plan::WS_COUNT] = {tag("rphf"), tag("pref"), tag("blwf"), tag("pstf"),
+                                                             tag("vatu")};
+     for (int i = 0; i < Plan::WS_COUNT; i++) plan_.wouldStage[i] = gsubStage(WOULD_TAGS[i]);
+@@ -344,7 +382,13 @@
+   // hb_ot_shaper_categorize().
+   void chooseShaper() {
+     const uint32_t chosen = plan_.chosenScript;
+-    if (chosen == tag("DFLT") || chosen == tag("latn")) {
++    if (plan_.script == Script::Thai || plan_.script == Script::Lao) {
++      plan_.shaper = ShaperKind::Thai;
++    } else if (plan_.script == Script::Khmer) {
++      plan_.shaper = ShaperKind::Khmer;
++    } else if (plan_.script == Script::Myanmar) {
++      plan_.shaper = chosen == tag("mym2") || chosen == 0 ? ShaperKind::Myanmar : ShaperKind::Default;
++    } else if (chosen == tag("DFLT") || chosen == tag("latn")) {
+       plan_.shaper = ShaperKind::Default;
+     } else if (plan_.script == Script::Sinhala || (chosen & 0xFF) == '3') {
+       plan_.shaper = ShaperKind::Use;
+--- a/OtShaper.cpp
++++ b/OtShaper.cpp
+@@ -52,6 +52,18 @@
+     case Pause::UseReorder:
+       useReorder(face, buffer);
+       break;
++    case Pause::KhmerSetupSyllables:
++      khmerSetupSyllables(buffer);
++      break;
++    case Pause::KhmerReorder:
++      khmerReorder(face, plan, buffer);
++      break;
++    case Pause::MyanmarSetupSyllables:
++      myanmarSetupSyllables(buffer);
++      break;
++    case Pause::MyanmarReorder:
++      myanmarReorder(face, buffer);
++      break;
+   }
+ }
+ 
+@@ -92,9 +104,10 @@
+   for (unsigned i = 0; i < len; i++) buffer.pos[i].xAdvance = scale.emScaleX(face.advance(buffer.info[i].codepoint));
+   // USE zeroes mark advances before GPOS, the default shaper after it.
+   const bool adjustOffsets = plan.adjustMarkPositioningWhenZeroing;
+-  if (plan.zeroMarks && plan.shaper == ShaperKind::Use) zeroMarkWidths(buffer, adjustOffsets);
++  const bool early = plan.shaper == ShaperKind::Use || plan.shaper == ShaperKind::Myanmar;
++  if (plan.zeroMarks && early) zeroMarkWidths(buffer, adjustOffsets);
+   if (plan.applyGpos) applyTable(face, scale, plan, buffer, GPOS);
+-  if (plan.zeroMarks && plan.shaper == ShaperKind::Default) zeroMarkWidths(buffer, adjustOffsets);
++  if (plan.zeroMarks && !early) zeroMarkWidths(buffer, adjustOffsets);
+   if (buffer.hasDefaultIgnorables) {
+     for (unsigned i = 0; i < len; i++) {
+       if (buffer.info[i].isDefaultIgnorable()) {
+@@ -186,12 +199,13 @@
+     buffer.info.push_back(g);
+   }
+ 
+-  if (plan.shaper != ShaperKind::Default) preprocessVowelConstraints(plan.script, buffer);
++  if (plan.shaper == ShaperKind::Indic || plan.shaper == ShaperKind::Use) preprocessVowelConstraints(plan.script, buffer);
++  if (plan.shaper == ShaperKind::Thai) thaiPreprocess(buffer);
+   normalize(face, plan, buffer);
+   if (!buffer.successful) return false;
+ 
+-  if (plan.shaper == ShaperKind::Indic) {
+-    indicSetupMasks(buffer);
++  if (plan.shaper == ShaperKind::Indic || plan.shaper == ShaperKind::Khmer || plan.shaper == ShaperKind::Myanmar) {
++    indicSetupMasks(buffer);  // the category of each character
+   } else if (plan.shaper == ShaperKind::Use) {
+     useSetupMasks(buffer);
+   }
+--- a/OtPlan.h
++++ b/OtPlan.h
+@@ -14,7 +14,7 @@
+ // Mirrors HarfBuzz's hb_ot_map_builder_t / hb_ot_shape_plan_t.
+ namespace ot {
+ 
+-enum class ShaperKind : uint8_t { Default, Indic, Use };
++enum class ShaperKind : uint8_t { Default, Indic, Use, Thai, Khmer, Myanmar };
+ 
+ // Work done between GSUB stages (HarfBuzz pause callbacks).
+ enum class Pause : uint8_t {
+@@ -27,6 +27,10 @@
+   UseRecordRphf,
+   UseRecordPref,
+   UseReorder,
++  KhmerSetupSyllables,
++  KhmerReorder,
++  MyanmarSetupSyllables,
++  MyanmarReorder,
+ };
+ 
+ // Indic scripts shaped here, in Unicode block order from U+0900.
+@@ -40,7 +44,12 @@
+   Telugu,
+   Kannada,
+   Malayalam,
+-  Sinhala
++  Sinhala,
++  // XOReader (OtSea.cpp)
++  Thai,
++  Lao,
++  Khmer,
++  Myanmar
+ };
+ 
+ // Most lookups a plan takes per table; fonts with more are not shaped.
+@@ -118,6 +127,7 @@
+   bool isOldSpec = false;  // the font uses v1 script tags (deva, beng, ...)
+   enum IndicMask { RPHF, PREF, BLWF, ABVF, HALF, PSTF, INIT, INDIC_MASK_COUNT };
+   uint32_t indicMasks[INDIC_MASK_COUNT] = {};
++  uint32_t khmerCfarMask = 0;
+   enum WouldFeature { WS_RPHF, WS_PREF, WS_BLWF, WS_PSTF, WS_VATU, WS_COUNT };
+   static constexpr uint8_t NO_STAGE = 0xFF;
+   // GSUB stage of each would-substitute feature; NO_STAGE when the font lacks it.
+--- a/OtShaperInternal.h
++++ b/OtShaperInternal.h
+@@ -88,4 +88,14 @@
+ void useRecordPref(Buffer& buffer);
+ void useReorder(const Face& face, Buffer& buffer);
+ 
++// Thai, Lao, Khmer and Myanmar (OtSea.cpp).
++bool seaCharData(uint32_t cp, uint32_t* packed);
++bool seaDecompose(Script script, uint32_t ab, uint32_t* a, uint32_t* b);
++bool seaCompose(uint32_t a, uint32_t b, uint32_t* ab);
++void thaiPreprocess(Buffer& buffer);
++void khmerSetupSyllables(Buffer& buffer);
++void khmerReorder(const Face& face, const Plan& plan, Buffer& buffer);
++void myanmarSetupSyllables(Buffer& buffer);
++void myanmarReorder(const Face& face, Buffer& buffer);
++
+ }  // namespace ot

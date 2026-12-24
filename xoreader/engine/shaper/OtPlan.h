@@ -14,7 +14,7 @@
 // Mirrors HarfBuzz's hb_ot_map_builder_t / hb_ot_shape_plan_t.
 namespace ot {
 
-enum class ShaperKind : uint8_t { Default, Indic, Use };
+enum class ShaperKind : uint8_t { Default, Indic, Use, Thai, Khmer, Myanmar };
 
 // Work done between GSUB stages (HarfBuzz pause callbacks).
 enum class Pause : uint8_t {
@@ -27,6 +27,10 @@ enum class Pause : uint8_t {
   UseRecordRphf,
   UseRecordPref,
   UseReorder,
+  KhmerSetupSyllables,
+  KhmerReorder,
+  MyanmarSetupSyllables,
+  MyanmarReorder,
 };
 
 // Indic scripts shaped here, in Unicode block order from U+0900.
@@ -40,7 +44,12 @@ enum class Script : uint8_t {
   Telugu,
   Kannada,
   Malayalam,
-  Sinhala
+  Sinhala,
+  // XOReader (OtSea.cpp)
+  Thai,
+  Lao,
+  Khmer,
+  Myanmar
 };
 
 // Most lookups a plan takes per table; fonts with more are not shaped.
@@ -118,6 +127,7 @@ class Plan {
   bool isOldSpec = false;  // the font uses v1 script tags (deva, beng, ...)
   enum IndicMask { RPHF, PREF, BLWF, ABVF, HALF, PSTF, INIT, INDIC_MASK_COUNT };
   uint32_t indicMasks[INDIC_MASK_COUNT] = {};
+  uint32_t khmerCfarMask = 0;
   enum WouldFeature { WS_RPHF, WS_PREF, WS_BLWF, WS_PSTF, WS_VATU, WS_COUNT };
   static constexpr uint8_t NO_STAGE = 0xFF;
   // GSUB stage of each would-substitute feature; NO_STAGE when the font lacks it.

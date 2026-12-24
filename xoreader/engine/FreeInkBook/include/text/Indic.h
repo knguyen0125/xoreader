@@ -1,4 +1,5 @@
-// XOReader: what layout must know about the Indic scripts. The shaping itself
+// XOReader: what layout must know about the Indic scripts, and about Thai, Lao,
+// Khmer and Myanmar, which write without spaces between words. The shaping itself
 // is in engine/shaper. The lists of signs come from CrossPoint's
 // lib/Utf8/IndicScripts.h (MIT, Copyright (c) 2025 CrossPoint Reader organization).
 #pragma once
@@ -16,9 +17,22 @@ constexpr bool isJoiner(uint32_t cp) { return cp == 0x200C || cp == 0x200D; }
 constexpr bool isDanda(uint32_t cp) { return cp == 0x0964 || cp == 0x0965; }
 // Signs that each script uses: they belong to the text around them.
 constexpr bool isShared(uint32_t cp) { return (cp >= 0x0951 && cp <= 0x0954) || isDanda(cp) || isJoiner(cp) || cp == 0x25CC; }
-// 0 to 9, or -1.
-constexpr int scriptOf(uint32_t cp) { return cp < kFirst || cp > kLast || isShared(cp) ? -1 : static_cast<int>((cp - kFirst) >> 7); }
-constexpr bool isLead(uint8_t b0, uint8_t b1) { return b0 == 0xE0 && b1 >= 0xA4 && b1 <= 0xB7; }
+constexpr int kThai = 10, kLao = 11, kKhmer = 12, kMyanmar = 13, kScripts = 14;
+// 0 to 9, kThai to kMyanmar, or -1. The same numbers as ot::Script.
+constexpr int scriptOf(uint32_t cp) {
+  return cp < kFirst || cp > 0x17FF || isShared(cp) ? -1
+         : cp <= kLast                              ? static_cast<int>((cp - kFirst) >> 7)
+         : cp <= 0x0EFF                             ? (cp < 0x0E80 ? kThai : kLao)
+         : cp >= 0x1000 && cp <= 0x109F             ? kMyanmar
+         : cp >= 0x1780                             ? kKhmer
+                                                    : -1;
+}
+constexpr uint32_t firstOf(int script) { return script == kKhmer ? 0x1780 : script == kMyanmar ? 0x1000 : kFirst + static_cast<uint32_t>(script) * 0x80; }
+constexpr bool isLead(uint8_t b0, uint8_t b1) {
+  return (b0 == 0xE0 && b1 >= 0xA4 && b1 <= 0xBB) || (b0 == 0xE1 && (b1 == 0x9E || b1 == 0x9F || (b1 >= 0x80 && b1 <= 0x82)));
+}
+// No spaces between words: a word list says where a line can end.
+constexpr bool noSpaces(int script) { return script >= kThai; }
 
 constexpr bool isVirama(uint32_t cp) {
   return cp == 0x094D || cp == 0x09CD || cp == 0x0A4D || cp == 0x0ACD || cp == 0x0B4D || cp == 0x0BCD || cp == 0x0C4D || cp == 0x0CCD ||
@@ -36,8 +50,12 @@ inline bool isSign(uint32_t cp) {
       {0x0C00, 0x0C04}, {0x0C3C, 0x0C3C}, {0x0C3E, 0x0C44}, {0x0C46, 0x0C48}, {0x0C4A, 0x0C4D}, {0x0C55, 0x0C56}, {0x0C62, 0x0C63}, {0x0C81, 0x0C83},
       {0x0CBC, 0x0CBC}, {0x0CBE, 0x0CC4}, {0x0CC6, 0x0CC8}, {0x0CCA, 0x0CCD}, {0x0CD5, 0x0CD6}, {0x0CE2, 0x0CE3}, {0x0CF3, 0x0CF3}, {0x0D00, 0x0D03},
       {0x0D3B, 0x0D3C}, {0x0D3E, 0x0D44}, {0x0D46, 0x0D48}, {0x0D4A, 0x0D4D}, {0x0D57, 0x0D57}, {0x0D62, 0x0D63}, {0x0D81, 0x0D83}, {0x0DCA, 0x0DCA},
-      {0x0DCF, 0x0DD4}, {0x0DD6, 0x0DD6}, {0x0DD8, 0x0DDF}, {0x0DF2, 0x0DF3}};
-  if (cp < kFirst || cp > kLast) return false;
+      {0x0DCF, 0x0DD4}, {0x0DD6, 0x0DD6}, {0x0DD8, 0x0DDF}, {0x0DF2, 0x0DF3},
+      // Thai, Lao, Myanmar, Khmer
+      {0x0E31, 0x0E31}, {0x0E34, 0x0E3A}, {0x0E47, 0x0E4E}, {0x0EB1, 0x0EB1}, {0x0EB4, 0x0EBC}, {0x0EC8, 0x0ECE}, {0x102B, 0x103E},
+      {0x1056, 0x1059}, {0x105E, 0x1060}, {0x1062, 0x1064}, {0x1067, 0x106D}, {0x1071, 0x1074}, {0x1082, 0x108D}, {0x108F, 0x108F},
+      {0x109A, 0x109D}, {0x17B4, 0x17D3}, {0x17DD, 0x17DD}};
+  if (cp < kFirst || cp > 0x17FF) return false;
   uint32_t lo = 0, hi = sizeof(kSigns) / sizeof(kSigns[0]);
   while (lo < hi) {
     const uint32_t mid = (lo + hi) / 2;
@@ -48,9 +66,31 @@ inline bool isSign(uint32_t cp) {
   return false;
 }
 
-// False inside a syllable: before a sign, after a virama or a dot reph, at a joiner.
-inline bool syllableEnds(uint32_t before, uint32_t after) {
+// Signs that end a word or a sentence, or repeat the word before: a line does
+// not start with them. They are no part of a word.
+constexpr bool endsWord(uint32_t cp) {
+  return cp == 0x0E2F || cp == 0x0E46 || cp == 0x0E5A || cp == 0x0E5B || cp == 0x0EAF || cp == 0x0EC6 || (cp >= 0x104A && cp <= 0x104F && cp != 0x104E) ||
+         (cp >= 0x17D4 && cp <= 0x17DA && cp != 0x17D9);
+}
+constexpr bool isDigitOf(uint32_t cp) {
+  return (cp >= 0x0E50 && cp <= 0x0E59) || (cp >= 0x0ED0 && cp <= 0x0ED9) || (cp >= 0x1040 && cp <= 0x1049) || (cp >= 0x1090 && cp <= 0x1099) ||
+         (cp >= 0x17E0 && cp <= 0x17E9);
+}
+
+// False inside a syllable: before a sign, after a virama or a dot reph, at a
+// joiner. `next` is the character behind `after`, or 0.
+inline bool syllableEnds(uint32_t before, uint32_t after, uint32_t next) {
   if (isSign(after) || isVirama(before) || before == 0x0D4E || isJoiner(after)) return false;
+  if (after >= 0x0E00) {
+    if (after <= 0x0EFF) {  // Thai and Lao: a vowel behind its letter, a letter behind its vowel
+      const uint32_t a = after & ~0x80u, b = before & ~0x80u;
+      if (a == 0x0E30 || a == 0x0E32 || a == 0x0E33 || after == 0x0E45 || after == 0x0EBD) return false;
+      if (before >= 0x0E00 && before <= 0x0EFF && b >= 0x0E40 && b <= 0x0E44) return false;
+    }
+    if (before == 0x17D2 || before == 0x1039) return false;  // a letter below
+    if (after < 0x1100 && (next == 0x103A || next == 0x1039)) return false;  // Myanmar: the last letter of the syllable
+    if (isDigitOf(before) && isDigitOf(after)) return false;
+  }
   return before != 0x200D;
 }
 

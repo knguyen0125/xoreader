@@ -129,7 +129,7 @@ class Normalizer {
     if (!count) return;
     // The Indic shapers decompose everything (COMPOSED_DIACRITICS_NO_SHORT_
     // CIRCUIT); the default shaper keeps characters the font maps.
-    const bool mightShortCircuit = plan_.shaper == ShaperKind::Default;
+    const bool mightShortCircuit = plan_.shaper == ShaperKind::Default || plan_.shaper == ShaperKind::Thai;
     const bool allSimple = decomposeAll(count, mightShortCircuit);
     if (!buffer_.successful || allSimple) return;
     reorderMarks();
@@ -143,6 +143,7 @@ class Normalizer {
     if (plan_.shaper == ShaperKind::Indic && (ab == 0x0931 || ab == 0x09DC || ab == 0x09DD || ab == 0x0B94)) {
       return false;
     }
+    if (plan_.script >= Script::Thai) return seaDecompose(plan_.script, ab, a, b);
     for (const auto& d : ucd::DECOMPOSITIONS) {
       if (d.ab == ab) {
         *a = d.a;
@@ -155,7 +156,9 @@ class Normalizer {
 
   bool compose1(const uint32_t a, const uint32_t b, uint32_t* ab) const {
     // Split matras stay split: nothing composes onto a mark.
-    if (plan_.shaper != ShaperKind::Default && gc::isMark(charData(a).genCat)) return false;
+    const bool split = plan_.shaper == ShaperKind::Indic || plan_.shaper == ShaperKind::Use || plan_.shaper == ShaperKind::Khmer;
+    if (split && gc::isMark(charData(a).genCat)) return false;
+    if (plan_.script >= Script::Thai) return seaCompose(a, b, ab);
     // Bengali YYA is a composition exclusion the Indic shaper composes anyway.
     if (plan_.shaper == ShaperKind::Indic && a == 0x09AF && b == 0x09BC) {
       *ab = 0x09DF;
@@ -301,6 +304,7 @@ CharData charData(const uint32_t cp) {
   uint32_t packed;
   if (cp >= ucd::FIRST && cp <= ucd::LAST) {
     packed = ucd::PROPS[ucd::PROPS_INDEX[cp - ucd::FIRST]];
+  } else if (seaCharData(cp, &packed)) {
   } else if (cp == 0x200C) {
     packed = ucd::ZWNJ_PROPS;
   } else if (cp == 0x200D) {

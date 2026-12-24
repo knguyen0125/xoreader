@@ -2794,9 +2794,11 @@ class LayoutEngine : public XmlHandler {
       uint16_t from, to;       // in parText_
       uint16_t width16;        // 1/16 px
       uint8_t before, after;   // characters at both sides that belong to the word
+      uint8_t syllables;       // of a script without spaces, else 0
     } words[kMaxShapedWords];
     uint16_t count;
     ShapedGlyph glyphs[160];
+    WordFinder finder;
   };
   Indic* indic_ = nullptr;  // on the heap, only for text of these scripts
   bool hasIndic_ = false;
@@ -2824,18 +2826,76 @@ class LayoutEngine : public XmlHandler {
     const int n = shapeWord(w, span);
     if (n < 0) return false;
     int32_t width16 = letterSpacing16(span);
-    for (int k = 0; k < n; ++k) width16 += indic_->glyphs[k].advance16;
+    const bool spreads = indicText::noSpaces(indicText::scriptOf(decodeAt(w.from)));
+    w.syllables = 0;
+    for (int k = 0; k < n; ++k) {
+      width16 += indic_->glyphs[k].advance16;
+      w.syllables = static_cast<uint8_t>(w.syllables + (spreads && indic_->glyphs[k].starts));
+    }
     w.width16 = static_cast<uint16_t>(width16 < 0 ? 0 : width16 < 0xFFFF ? width16 : 0xFFFF);
     indic_->words[indic_->count++] = w;
     levels_[w.from] |= kShapedWord;
     return true;
   }
-  void shapeIndic(int32_t maxWidth) {
-    if (params_.fine == nullptr) return;
-    if (indic_ == nullptr) {
-      indic_ = static_cast<Indic*>(malloc(sizeof(Indic)));
-      if (indic_ == nullptr) return;
+  bool indicReady() {
+    if (indic_ == nullptr) indic_ = static_cast<Indic*>(malloc(sizeof(Indic)));
+    return indic_ != nullptr;
+  }
+  // Thai, Lao, Khmer and Myanmar: a line can end between two words. Long text
+  // goes through the finder in parts, each from a word start of the part before.
+  void findWords() {
+    WordFinder& f = indic_->finder;
+    for (uint32_t i = 0; i < parLen_;) {
+      uint32_t next = i;
+      const int script = indicText::scriptOf(decodeUtf8(parText_, parLen_, next));
+      if (!indicText::noSpaces(script)) {
+        i = next;
+        continue;
+      }
+      f.clear();
+      uint32_t last = 0, at = i;
+      while (at < parLen_ && !f.full()) {
+        next = at;
+        const uint32_t cp = decodeUtf8(parText_, parLen_, next);
+        if (indicText::scriptOf(cp) != script && !indicText::isJoiner(cp)) break;
+        f.add(cp, static_cast<uint16_t>(at), last != 0 && indicText::syllableEnds(last, cp, next < parLen_ ? decodeAt(next) : 0));
+        last = cp;
+        at = next;
+      }
+      f.find(params_.fine->wordList(script), indicText::firstOf(script));
+      uint32_t keep = f.count();
+      if (at < parLen_ && f.full()) {  // the last words of a part can change with the text behind it
+        while (keep > WordFinder::kLetters / 2 && !(keep < f.count() && keep <= WordFinder::kLetters - 60 && f.startsAt(keep))) --keep;
+        at = f.byteOf(keep);
+      }
+      for (uint32_t k = 1; k <= keep && k < f.count(); ++k) {
+        if (f.startsAt(k) && breaks_[f.byteOf(k) - 1] == LINEBREAK_NOBREAK) breaks_[f.byteOf(k) - 1] = LINEBREAK_ALLOWBREAK;
+      }
+      i = at;
     }
+  }
+  // Two words without a space between them.
+  bool wordsTouch(uint32_t at) const {
+    if (!hasIndic_ || at == 0 || at >= parLen_ || (levels_[at] & kShapedWord) == 0) return false;
+    const uint32_t before = decodeAt(lastLetter(at));
+    return indicText::noSpaces(indicText::scriptOf(decodeAt(at))) && (indicText::noSpaces(indicText::scriptOf(before)) || before == 0x200B);
+  }
+  bool wordGapAt(uint32_t at) const { return wordsTouch(at) && breaks_[at - 1] == LINEBREAK_ALLOWBREAK; }
+  // How many shaped words a line has, and the places between their syllables.
+  uint32_t shapedIn(uint32_t from, uint32_t to, uint32_t* places) const {
+    *places = 0;
+    if (!hasIndic_ || indic_ == nullptr) return 0;
+    uint32_t n = 0;
+    for (uint32_t k = 0; k < indic_->count && indic_->words[k].from < to; ++k) {
+      const Indic::Word& w = indic_->words[k];
+      if (w.from < from) continue;
+      ++n;
+      if (w.syllables > 0) *places += w.syllables - 1u + (w.from > from && wordsTouch(w.from));
+    }
+    return n;
+  }
+  void shapeIndic(int32_t maxWidth) {
+    if (params_.fine == nullptr || !indicReady()) return;
     indic_->count = 0;
     for (uint32_t i = 0; i < parLen_;) {
       // A word: one script and the signs that all scripts share, in one span.
@@ -2850,10 +2910,11 @@ class LayoutEngine : public XmlHandler {
         const int s = indicText::scriptOf(cp);
         if (s != script && !(s < 0 && indicText::isShared(cp))) break;
         if (indicText::isDanda(last) && !indicText::isDanda(cp) && !indicText::isSign(cp)) break;  // the end of a sentence without a space
+        if (indicText::noSpaces(script) && breaks_[at - 1] == LINEBREAK_ALLOWBREAK) break;         // the next word
         // The text of a word must be one piece of the book: it ends before an
         // invisible character that was left out, and at generated text.
-        if ((placeStepCount_ > 1 && placeStepAt(at)) || (genCount_ > 0 && genEdge(at)) || at == markerEnd_ || (rubyCount_ > 0 && rubyEdge(at))) break;
-        if (indicText::syllableEnds(last, cp)) cut = at;
+        if (cutAt(at)) break;
+        if (indicText::syllableEnds(last, cp, next < parLen_ ? decodeAt(next) : 0)) cut = at;
         if (next - from > kMaxShapedBytes) {
           to = cut > from + 3 ? cut : at;  // 60 letters without an end: a syllable of nonsense is cut anywhere
           break;
@@ -2862,7 +2923,17 @@ class LayoutEngine : public XmlHandler {
         at = to = next;
       }
       i = to;
-      Indic::Word word{static_cast<uint16_t>(from), static_cast<uint16_t>(to), 0, 0, 0};
+      Indic::Word word{static_cast<uint16_t>(from), static_cast<uint16_t>(to), 0, 0, 0, 0};
+      if (indicText::noSpaces(script)) {  // the syllables beside the word: fonts move letters of two words together
+        if (from > 0 && &spanAt(lastLetter(from)) == &span && !cutAt(from)) word.before = lettersBefore(from, script);
+        if (to < parLen_ && &spanAt(to) == &span && !cutAt(to) && indicText::scriptOf(decodeAt(to)) == script) {
+          const uint32_t behind = nextSyllable(to, parLen_);
+          uint32_t n = 0;
+          bool same = true;
+          for (uint32_t at = to; at < behind; ++n) same = indicText::scriptOf(decodeUtf8(parText_, parLen_, at)) == script && same;
+          if (same && n <= 8 && &spanAt(behind - 1) == &span) word.after = static_cast<uint8_t>(n);
+        }
+      }
       const uint16_t was = indic_->count;
       if (!addShaped(word, span)) continue;  // no such letters in the font: they stay as they are
       if (round16(indic_->words[was].width16) <= maxWidth) continue;
@@ -2874,7 +2945,7 @@ class LayoutEngine : public XmlHandler {
         uint32_t end = nextSyllable(syllable, to), n = 0;
         const uint32_t next = end < to ? nextSyllable(end, to) : end;
         for (uint32_t at = end; at < next; ++n) decodeUtf8(parText_, parLen_, at);
-        Indic::Word part{static_cast<uint16_t>(syllable), static_cast<uint16_t>(end), 0, static_cast<uint8_t>(before), static_cast<uint8_t>(n)};
+        Indic::Word part{static_cast<uint16_t>(syllable), static_cast<uint16_t>(end), 0, static_cast<uint8_t>(before), static_cast<uint8_t>(n), 0};
         if (!addShaped(part, span)) {
           part.before = part.after = 0;
           addShaped(part, span);
@@ -2884,13 +2955,29 @@ class LayoutEngine : public XmlHandler {
       }
     }
   }
+  bool cutAt(uint32_t at) const {
+    return (placeStepCount_ > 1 && placeStepAt(at)) || (genCount_ > 0 && genEdge(at)) || at == markerEnd_ || (rubyCount_ > 0 && rubyEdge(at));
+  }
+  // How many letters the last syllable before `at` has; 0: none that helps.
+  uint8_t lettersBefore(uint32_t at, int script) const {
+    uint32_t behind = 0;
+    for (uint8_t n = 1; n <= 8 && at > 0; ++n) {
+      const uint32_t next = at;
+      at = lastLetter(at);
+      const uint32_t cp = decodeAt(at);
+      if (indicText::scriptOf(cp) != script || &spanAt(at) != &spanAt(next - 1)) return 0;
+      if (at == 0 || indicText::syllableEnds(decodeAt(lastLetter(at)), cp, behind)) return n;
+      behind = cp;
+    }
+    return 0;
+  }
   uint32_t decodeAt(uint32_t at) const { return decodeUtf8(parText_, parLen_, at); }
   uint32_t nextSyllable(uint32_t at, uint32_t to) const {
     uint32_t last = decodeUtf8(parText_, parLen_, at);
     while (at < to) {
       uint32_t next = at;
       const uint32_t cp = decodeUtf8(parText_, parLen_, next);
-      if (indicText::syllableEnds(last, cp)) return at;
+      if (indicText::syllableEnds(last, cp, next < parLen_ ? decodeAt(next) : 0)) return at;
       last = cp;
       at = next;
     }
@@ -3013,6 +3100,7 @@ class LayoutEngine : public XmlHandler {
     paraRtl_ = computeBidiLevels(parText_, parLen_, levels_, &hasArabic);
     if (hasArabic) shapeArabic(parText_, parLen_, levels_, params_.font);
     if (params_.focusReading) markFocusWords(parText_, parLen_, levels_);
+    if (hasIndic_ && params_.fine != nullptr && indicReady()) findWords();
 
     // "ko-keep-all": word-unit breaking (CSS word-break: keep-all). UAX #14
     // allows breaks between Hangul syllables; this style demotes them so
@@ -3209,6 +3297,7 @@ class LayoutEngine : public XmlHandler {
         lastBreakEnd = i;
         breakInkWidth16 = inkWidth16;
         lastBreakShy_ = cp == 0xAD;  // breaking here must render a hyphen
+        if (wordsOk && wordGapAt(i)) ++spaces;
         if (wordsOk && !lastBreakShy_) {
           if (wordCount_ + 2 >= kMaxWords) {
             wordsOk = evenSoFar();
@@ -3501,7 +3590,7 @@ class LayoutEngine : public XmlHandler {
       // syllable of an Indic script, a Thai letter, a letter with a separate mark.
       uint32_t behind = at;
       const uint32_t next = at < parLen_ ? decodeUtf8(parText_, parLen_, behind) : 0;
-      const bool alone = !(cp >= 0x0900 && cp <= 0x109F) && !indicText::isShared(cp) && !joinsBefore(next) && !indicText::isJoiner(next);
+      const bool alone = !(cp >= 0x0900 && cp <= 0x109F) && !(cp >= 0x1780 && cp <= 0x17FF) && !indicText::isShared(cp) && !joinsBefore(next) && !indicText::isJoiner(next);
       if (cp != '\n' && at < parLen_ && alone) {
         para_.dropCapCp = cp;
         // Text from ::before has no place.
@@ -3669,7 +3758,8 @@ class LayoutEngine : public XmlHandler {
 
   // At most as many runs as this line needs on the page.
   uint32_t wordsOf(const LineRec& rec) const {
-    uint32_t count = 2u + rec.spaceCount + rec.cjkGaps + rec.hangulGaps;
+    uint32_t places;
+    uint32_t count = 2u + rec.spaceCount + rec.cjkGaps + rec.hangulGaps + shapedIn(rec.start, rec.end, &places);
     for (uint16_t k = 0; k < spanCount_; ++k) count += spans_[k].start > rec.start && spans_[k].start < rec.end;
     for (uint8_t k = 0; k < rubyCount_; ++k) count += ruby_[k].from >= rec.start && ruby_[k].from < rec.end ? 3 : 0;
     return count < 64 ? count : 64;
@@ -3688,6 +3778,7 @@ class LayoutEngine : public XmlHandler {
     bool compressBefore;  // punctuation pair: half an em comes OUT before it
     uint8_t extraFlags;   // style added beyond the span's (focus-reading bold)
     const Span* spaceSpan;  // the style of the space before it: its width was measured with it
+    bool touches = false;   // a word of a script without spaces is directly before it
   };
 
   void placeLine(const LineRec& rec, uint16_t sizePx, int16_t lineHeight, bool firstLine) {
@@ -3713,8 +3804,12 @@ class LayoutEngine : public XmlHandler {
     const bool hangulStretch = rec.spaceCount == 0;
     const uint32_t gaps = static_cast<uint32_t>(rec.spaceCount) + rec.cjkGaps +
                           (hangulStretch ? rec.hangulGaps : 0);
+    // Thai, Lao, Khmer, Myanmar: a space ends a phrase, so it must not get
+    // wide. The rest goes between the syllables, 1 or 2 px each.
+    uint32_t places = 0;
+    if (hasIndic_) shapedIn(rec.start, rec.end, &places);
     const bool justify = para_.align == TextAlign::Justify && !(rec.flags & kLineLast) &&
-                         gaps > 0 && leftover > 0;
+                         (gaps > 0 || places > 0) && leftover > 0;
     // RTL paragraphs mirror the alignment semantics: default/Left reads as
     // the start edge, which is the RIGHT edge for a Hebrew paragraph.
     TextAlign align = para_.align;
@@ -3733,8 +3828,16 @@ class LayoutEngine : public XmlHandler {
     // pixels, the errors of the words added up: a long line ended several
     // pixels after the right edge.
     int32_t x16 = x * 16;
-    const int32_t perGap16 = justify ? leftover * 16 / static_cast<int32_t>(gaps) : 0;
-    int32_t gapRemainder16 = justify ? leftover * 16 % static_cast<int32_t>(gaps) : 0;
+    int32_t inGaps16 = justify && gaps > 0 ? leftover * 16 : 0;
+    spread_ = spreadRest_ = 0;
+    if (justify && places > 0) {
+      const int32_t most = static_cast<int32_t>(gaps) * advance16For(' ', 0, spanAt(rec.start));
+      if (inGaps16 > most) inGaps16 = most;
+      spread_ = (leftover * 16 - inGaps16) / static_cast<int32_t>(places);
+      spreadRest_ = (leftover * 16 - inGaps16) % static_cast<int32_t>(places);
+    }
+    const int32_t perGap16 = inGaps16 > 0 ? inGaps16 / static_cast<int32_t>(gaps) : 0;
+    int32_t gapRemainder16 = inGaps16 > 0 ? inGaps16 % static_cast<int32_t>(gaps) : 0;
 
     int16_t baselineY = static_cast<int16_t>(pageY_ + baselineOffset(gridPx_));
 
@@ -3849,7 +3952,7 @@ class LayoutEngine : public XmlHandler {
       for (uint32_t at = rec.start; at < rec.end; ++at) {
         const uint16_t place = placeInPage(at, rec.end);
         if (place != PageTextRun::kNoPlace) {
-          lineProbe({pageFirstChar_ + place, placeOf(lastByte) + 1 + joinedIn(lastByte, rec.end - lastByte), maxWidth, leftover, gaps, para_.align == TextAlign::Justify,
+          lineProbe({pageFirstChar_ + place, placeOf(lastByte) + 1 + joinedIn(lastByte, rec.end - lastByte), maxWidth, leftover, gaps + places, para_.align == TextAlign::Justify,
                      (rec.flags & kLineLast) != 0});
         }
         if (parText_[at] != ' ') break;
@@ -3888,6 +3991,7 @@ class LayoutEngine : public XmlHandler {
         x16 += ruby_[k].pad * 8;
         rubyX16_ = x16;
       }
+      if (sg.start > rec.start && spread_ + spreadRest_ > 0) segs[order[v]].touches = wordsTouch(sg.start);
       if (!emitSeg(sg, addHyphen, baselineY, x16)) return;
       for (uint8_t k = 0; k < rubyCount_; ++k) {
         if (ruby_[k].to == sg.end && ruby_[k].from >= rec.start && !placeRuby(ruby_[k], rubyX16_, x16, baselineY)) return;
@@ -3906,6 +4010,14 @@ class LayoutEngine : public XmlHandler {
     const uint32_t place = placeOf(byte < markerEnd_ ? markerEnd_ : byte);
     const uint32_t delta = place >= pageFirstChar_ ? place - pageFirstChar_ : 0;
     return static_cast<uint16_t>(delta < PageTextRun::kNoPlace ? delta : PageTextRun::kNoPlace);
+  }
+
+  // The space for the next place between two syllables of a justified line.
+  int32_t spread_ = 0, spreadRest_ = 0;
+  int32_t nextSpread() {
+    if (spreadRest_ <= 0) return spread_;
+    --spreadRest_;
+    return spread_ + 1;
   }
 
   // Emits one segment as a page run at x (advancing it). Splits pages when
@@ -3988,12 +4100,22 @@ class LayoutEngine : public XmlHandler {
     // start, matching natural width accounting at gap boundaries).
     uint32_t outLen = 0;
     uint32_t ci = sg.start;
+    int32_t spread16 = 0;
     if (shapedCount > 0) {
+      if (indic_->words[shaped].syllables > 0 && spread_ + spreadRest_ > 0) {
+        if (sg.touches) x16 += nextSpread();
+        for (int k = 1; k < shapedCount; ++k) {
+          if (!indic_->glyphs[k].starts) continue;
+          const int32_t more = nextSpread();
+          indic_->glyphs[k - 1].advance16 = static_cast<int16_t>(indic_->glyphs[k - 1].advance16 + more);
+          spread16 += more;
+        }
+      }
       for (int k = 0; k < shapedCount; ++k) outLen += writeShaped(indic_->glyphs[k], copy + outLen);
       copy[outLen] = static_cast<char>(sourceCount(sg.start, segLen));
       copy[outLen + 1] = static_cast<char>(segLen);
       memcpy(copy + outLen + 2, parText_ + sg.start, segLen);
-      segWidth = indic_->words[shaped].width16;
+      segWidth = indic_->words[shaped].width16 + spread16;
       ci = sg.end;
     }
     uint32_t prevShaped = 0;

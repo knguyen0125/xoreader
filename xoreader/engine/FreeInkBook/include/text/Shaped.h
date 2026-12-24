@@ -23,6 +23,7 @@ struct ShapedGlyph {
   uint16_t glyph;
   int16_t advance16;  // 1/16 px
   int8_t dx, dy;      // px, to the right and down
+  bool starts = false;  // a syllable or a letter with its marks starts here (not in the page)
 };
 
 inline uint32_t writeShaped(const ShapedGlyph& g, char* out) {

@@ -62,7 +62,7 @@ Each goal below has its meaning, the work that makes it possible (the enablers),
   - Hebrew: the letters stand in the correct sequence. In a mixed line, brackets, numbers and English words can be in a wrong place, and short lines start at the left. `dir` and `direction` are ignored. `XO-Bitter-CJK` has the letters, Noto Sans does not.
   - Arabic: the engine joins the letters, but no XO font has them, so boxes show.
   - Hindi, Bengali, Tamil and seven more Indic scripts are complete, with a font for the script on the card (`scripts/build-indic-fonts.sh`, or Manage Fonts). XO fonts and Noto Sans do not have these letters. A family has one script.
-  - Thai, Lao, Khmer and Myanmar show boxes: no font, no shaping, and lines do not break between words.
+  - Thai, Lao, Khmer and Myanmar are complete with a font family for the script on the card (the same command). It has the word list for the ends of the lines. The normal fonts do not have these letters.
 - Hyphenation knows 14 languages. Czech is missing, because its patterns are under the GPL. A book cannot turn it on.
 
 ## 2. Delightful: fast and seamless

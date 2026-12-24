@@ -1,8 +1,11 @@
 """Letters of the Indic scripts, real words and random ones, for the tests here."""
 import re, unicodedata
 
-NAMES = ["Devanagari", "Bengali", "Gurmukhi", "Gujarati", "Oriya", "Tamil", "Telugu", "Kannada", "Malayalam", "Sinhala"]
-VIRAMA = [0x94D, 0x9CD, 0xA4D, 0xACD, 0xB4D, 0xBCD, 0xC4D, 0xCCD, 0xD4D, 0xDCA]
+NAMES = ["Devanagari", "Bengali", "Gurmukhi", "Gujarati", "Oriya", "Tamil", "Telugu", "Kannada", "Malayalam", "Sinhala",
+         "Thai", "Lao", "Khmer", "Myanmar"]
+FIRST = [0x900 + 0x80 * k for k in range(12)] + [0x1780, 0x1000]
+SIZE = [0x80] * 13 + [0xA0]
+VIRAMA = [0x94D, 0x9CD, 0xA4D, 0xACD, 0xB4D, 0xBCD, 0xC4D, 0xCCD, 0xD4D, 0xDCA, 0xE3A, 0xEBC, 0x17D2, 0x1039]
 # From the Universal Declaration of Human Rights, article 1.
 TEXT = {
     "Devanagari": "सभी मनुष्यों को गौरव और अधिकारों के मामले में जन्मजात स्वतन्त्रता और समानता प्राप्त है। उन्हें बुद्धि और अन्तरात्मा की देन प्राप्त है और परस्पर उन्हें भाईचारे के भाव से बर्ताव करना चाहिए। क्षत्रिय ज्ञान श्रृंगार राष्ट्र कर्म द्ध्य ट्ट ङ्क क्‍ष क्‌ष र्‍य र्कि",
@@ -14,14 +17,18 @@ TEXT = {
     "Telugu": "ప్రతిపత్తిస్వత్వముల విషయమున మానవులెల్లరును జన్మతః స్వతంత్రులును సమానులును నగుదురు క్ష స్త్రీ కై",
     "Kannada": "ಎಲ್ಲಾ ಮಾನವರೂ ಸ್ವತಂತ್ರರಾಗಿಯೇ ಜನಿಸಿದ್ದಾರೆ ಘನತೆ ಮತ್ತು ಹಕ್ಕುಗಳಲ್ಲಿ ಸಮಾನರಾಗಿದ್ದಾರೆ ಕ್ಷ ಸ್ತ್ರೀ ರ್ಕ ಕೋ",
     "Malayalam": "മനുഷ്യരെല്ലാവരും തുല്യാവകാശങ്ങളോടും അന്തസ്സോടും സ്വാതന്ത്ര്യത്തോടുംകൂടി ജനിച്ചിട്ടുള്ളവരാണ് ക്ഷ സ്ത്രീ കൊ കോ",
+    "Thai": "มนุษย์ ทั้งหลาย เกิด มา มี อิสระ และ เสมอภาค กัน ใน เกียรติศักดิ์ และ สิทธิ ต่าง มี เหตุผล มโนธรรม ควร ปฏิบัติ ต่อ ด้วย เจตนารมณ์ แห่ง ภราดรภาพ น้ำ ที่นี่ ผู้ใหญ่ ปู่ ฟ้า ญู ฐู กฎุมพี ซ้ำๆ ฯลฯ",
+    "Lao": "ມະນຸດ ທຸກ ຄົນ ເກີດ ມາ ມີ ກຽດສັກສີ ສິດທິ ເສລີພາບ ແລະ ຄວາມ ສະເໝີພາບ ເທົ່າທຽມກັນ ນ້ຳ ທີ່ ຫຼາຍ ໝູ່",
+    "Khmer": "មនុស្ស ទាំងអស់ កើត មក មាន សេរីភាព និង ភាព ស្មើៗ គ្នា ក្នុង ផ្នែក សេចក្ដី ថ្លៃថ្នូរ និង សិទ្ធិ ស្ត្រី ក្រោយ ប្រកប ដោយ វិចារណញ្ញាណ ង្គ្រ ង្រ្គ កៅអី កោះ កំពុង",
+    "Myanmar": "လူတိုင်းသည် တူညီ လွတ်လပ်သော ဂုဏ်သိက္ခာဖြင့် လည်းကောင်း တူညီ အခွင့်အရေးများဖြင့် မွေးဖွားလာသူများ ဖြစ်သည် ကြွေ အင်္ဂလိပ် ဘုရားသခင် စက္ကူ မြန်မာ",
     "Sinhala": "සියලු මනුෂ්‍යයෝ නිදහස්ව උපත ලබා ඇත ගරුත්වයෙන් හා අයිතිවාසිකම්වලින් සමාන වෙති ක්‍ෂ ශ්‍රී කෝ",
 }
 
 
 class Letters:
     def __init__(self, k):
-        first = 0x900 + 0x80 * k
-        cps = [c for c in range(first, first + 0x80) if unicodedata.category(chr(c)) != "Cn"]
+        first = FIRST[k]
+        cps = [c for c in range(first, first + SIZE[k]) if unicodedata.category(chr(c)) != "Cn"]
         self.virama = chr(VIRAMA[k])
         self.signs = [chr(c) for c in cps if unicodedata.category(chr(c)) in ("Mn", "Mc") and chr(c) != self.virama]
         self.letters = [chr(c) for c in cps if unicodedata.category(chr(c)) == "Lo"]

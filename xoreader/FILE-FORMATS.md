@@ -213,6 +213,32 @@ Version 4, the format of CrossPoint. One file has one size and up to 4 styles. T
 
 They occur in page files and fonts, never in a clipping or a search: `Reader::plainText` changes them back.
 
+## Word list
+
+`<language>.words` in the folder of a font family: `thai`, `lao`, `khmer` or `myanmar`. `tools/words.py` writes it from a list of ICU.
+
+| At | Type | Notes |
+|---|---|---|
+| 0 | `XOWL` | |
+| 4 | `u16` | Version (1) |
+| 6 | `u8` | Script: 10 Thai, 11 Lao, 12 Khmer, 13 Myanmar |
+| 7 | `u8` | Number of parts of 128 KB (the last one is shorter) |
+| 8 | `u32` | Bytes of the tree |
+| 12 | `u32` | Letters of the longest word |
+| 16 | `u32` for each part | Hash (FNV-1a, last bit set) |
+| 64 | the tree | `u16` units, the first node at 0 |
+
+A node is a list of edges. An edge is one unit:
+
+| Bits | Meaning |
+|---|---|
+| 0-6 | The letter, from the first character of the script |
+| 7 | The last edge of the node |
+| 8 | A word ends with this letter |
+| 9 | The next node follows this edge directly |
+| 10 | There is no next node |
+| 11-15 | Without bits 9 and 10: the high bits of the place of the next node. The next unit has the low 16 bits |
+
 ## When a format changes
 
 1. Change the version of the file (`kFormatVersion`, `kVersion`, `kCachesVersion` and others), or `kLayoutRevision` when only the content is different.

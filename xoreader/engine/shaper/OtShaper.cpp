@@ -52,6 +52,18 @@ void runPause(const Pause pause, const Face& face, const Plan& plan, Buffer& buf
     case Pause::UseReorder:
       useReorder(face, buffer);
       break;
+    case Pause::KhmerSetupSyllables:
+      khmerSetupSyllables(buffer);
+      break;
+    case Pause::KhmerReorder:
+      khmerReorder(face, plan, buffer);
+      break;
+    case Pause::MyanmarSetupSyllables:
+      myanmarSetupSyllables(buffer);
+      break;
+    case Pause::MyanmarReorder:
+      myanmarReorder(face, buffer);
+      break;
   }
 }
 
@@ -92,9 +104,10 @@ void position(const Face& face, const Scale& scale, const Plan& plan, Buffer& bu
   for (unsigned i = 0; i < len; i++) buffer.pos[i].xAdvance = scale.emScaleX(face.advance(buffer.info[i].codepoint));
   // USE zeroes mark advances before GPOS, the default shaper after it.
   const bool adjustOffsets = plan.adjustMarkPositioningWhenZeroing;
-  if (plan.zeroMarks && plan.shaper == ShaperKind::Use) zeroMarkWidths(buffer, adjustOffsets);
+  const bool early = plan.shaper == ShaperKind::Use || plan.shaper == ShaperKind::Myanmar;
+  if (plan.zeroMarks && early) zeroMarkWidths(buffer, adjustOffsets);
   if (plan.applyGpos) applyTable(face, scale, plan, buffer, GPOS);
-  if (plan.zeroMarks && plan.shaper == ShaperKind::Default) zeroMarkWidths(buffer, adjustOffsets);
+  if (plan.zeroMarks && !early) zeroMarkWidths(buffer, adjustOffsets);
   if (buffer.hasDefaultIgnorables) {
     for (unsigned i = 0; i < len; i++) {
       if (buffer.info[i].isDefaultIgnorable()) {
@@ -186,12 +199,13 @@ bool shape(const Face& face, const Scale& scale, const Plan& plan, const uint32_
     buffer.info.push_back(g);
   }
 
-  if (plan.shaper != ShaperKind::Default) preprocessVowelConstraints(plan.script, buffer);
+  if (plan.shaper == ShaperKind::Indic || plan.shaper == ShaperKind::Use) preprocessVowelConstraints(plan.script, buffer);
+  if (plan.shaper == ShaperKind::Thai) thaiPreprocess(buffer);
   normalize(face, plan, buffer);
   if (!buffer.successful) return false;
 
-  if (plan.shaper == ShaperKind::Indic) {
-    indicSetupMasks(buffer);
+  if (plan.shaper == ShaperKind::Indic || plan.shaper == ShaperKind::Khmer || plan.shaper == ShaperKind::Myanmar) {
+    indicSetupMasks(buffer);  // the category of each character
   } else if (plan.shaper == ShaperKind::Use) {
     useSetupMasks(buffer);
   }

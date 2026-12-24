@@ -10,6 +10,7 @@
 #include <stdint.h>
 
 #include "text/Shaped.h"
+#include "text/Words.h"
 
 namespace freeink {
 namespace book {
@@ -48,6 +49,11 @@ class FineMetrics {
                     ShapedGlyph* out, uint32_t cap) {
     (void)text, (void)len, (void)before, (void)after, (void)language, (void)sizePx, (void)styleFlags, (void)out, (void)cap;
     return -1;
+  }
+  // The word list of a script without spaces (indicText::noSpaces), or nullptr.
+  virtual const WordList* wordList(int script) {
+    (void)script;
+    return nullptr;
   }
   // The size of a drop cap: the font's size, larger than the text's, with
   // capitals of about `capPx` and not visibly higher. 0: there is none.

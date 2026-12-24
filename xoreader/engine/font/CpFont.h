@@ -90,6 +90,9 @@ class CpFamily {
   // headings or drop caps, and is no reading size.
   static constexpr uint16_t kSupportSize = 0x0008;
   bool addFile(const std::string& name, std::unique_ptr<FontFileSource> file);
+  // A word list next to the fonts (khmer.words). Its tables are in use only
+  // during a layout that has text of its script.
+  bool addWords(std::unique_ptr<FontFileSource> file);
   // Host helper: adds every *.cpfont file in `dir`, then finish().
   bool loadDir(const std::string& dir, std::string* error);
   // Call after the last addFile. False when no file loaded.
@@ -167,6 +170,7 @@ class CpFamily {
   const uint8_t* pageGlyph(const SizeFile& f, uint8_t style, uint32_t cp);
   uint32_t ligature(const SizeFile& f, uint8_t style, uint32_t left, uint32_t right);
   uint8_t resolveStyle(const SizeFile& f, uint8_t style) const;
+  const freeink::book::WordList* wordList(int script);
   int shape(const SizeFile& f, uint8_t style, const char* text, uint32_t len, uint8_t before, uint8_t after, const char* language,
             freeink::book::ShapedGlyph* out, uint32_t cap);
   uint8_t kernClass(const SizeFile& f, const Style& s, bool left, uint32_t cp);
@@ -184,6 +188,12 @@ class CpFamily {
     void operator()(Shaping* s) const;
   };
   std::unique_ptr<Shaping, ShapingDeleter> shaping_;
+  struct Words;
+  struct WordsDeleter {
+    void operator()(Words* w) const;
+  };
+  std::vector<std::unique_ptr<Words, WordsDeleter>> words_;
+  void releaseWords();
   bool read(const SizeFile& f, uint32_t offset, void* dst, uint32_t len, Stats::Kind kind = Stats::kTables);
 
   std::vector<std::unique_ptr<SizeFile>> files_;

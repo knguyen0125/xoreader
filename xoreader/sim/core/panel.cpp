@@ -891,11 +891,14 @@ void Reader::runPlaces(const PageTextRun& run, std::vector<std::pair<uint32_t, u
   if (rtl) std::reverse(out->begin(), out->end());
 }
 
-// Whether character `nth` (from 1) of the text is a danda, the full stop of these scripts.
+// Thai, Lao, Khmer and Myanmar: words without a space between them.
+static bool noSpaces(uint32_t cp) { return freeink::book::indicText::noSpaces(freeink::book::indicText::scriptOf(cp)); }
+
+// Whether character `nth` (from 1) of the text is a danda, the full stop of these scripts, or another sign behind a word.
 static bool isDandaAt(const freeink::book::ShapedSource& source, uint32_t nth) {
   uint32_t cp = 0;
   for (uint32_t i = 0; i < source.bytes && nth > 0; --nth) cp = decode(source.text, source.bytes, i);
-  return freeink::book::indicText::isDanda(cp);
+  return freeink::book::indicText::isDanda(cp) || freeink::book::indicText::endsWord(cp);
 }
 
 void Reader::openPageWords(std::vector<PageWord>* out) {
@@ -916,7 +919,9 @@ void Reader::openPageWords(std::vector<PageWord>* out) {
       const uint32_t from = places.empty() ? 0 : places[0].first, to = places.empty() ? 0 : from + chars;
       if (chars == 0) continue;
       const bool shapedBefore = r > 0 && openPage_.runs[r - 1].letterSpacingQ == freeink::book::kShapedRun;
-      if (shapedBefore && !out->empty() && out->back().lastRun == r - 1 && out->back().baselineY == run.baselineY && out->back().to == from &&
+      uint32_t start = 0;
+      const bool wordOfItsOwn = noSpaces(decode(source.text, source.bytes, start));  // each run is a word of the word list
+      if (shapedBefore && !wordOfItsOwn && !out->empty() && out->back().lastRun == r - 1 && out->back().baselineY == run.baselineY && out->back().to == from &&
           from < to) {
         out->back().lastRun = r;
         out->back().end = run.len;
@@ -1125,7 +1130,7 @@ bool Reader::openPageText(uint32_t from, uint32_t to, std::string* out) const {
         // No white space in the source: a new block, or a break inside a word.
         const auto joins = [](uint32_t cp) {
           return cp == '-' || cp == '/' || (cp >= 0x3000 && cp <= 0x30FF) || cp == 0x2010 || (cp >= 0x2012 && cp <= 0x2015) || cp == 0x2026 ||
-                 isIdeograph(cp);
+                 isIdeograph(cp) || noSpaces(cp);
         };
         // "word<U+2060>—word": one character more in the source, but no space.
         const bool joined = first == end + 1 && firstHere == 0x2014 && text.size() > 3 && text[3] != ' ';
@@ -1144,7 +1149,7 @@ bool Reader::openPageText(uint32_t from, uint32_t to, std::string* out) const {
           pen16 += params_.fine->advance16(cp, before->sizePx, before->styleFlags) + before->letterSpacingQ * 4;
           prev = cp;
         }
-        space = run.x * 16 > pen16 + size * 3 / 2;  // a tenth of an em
+        space = run.x * 16 > pen16 + (noSpaces(last) && noSpaces(firstHere) ? size * 16 / 5 : size * 3 / 2);  // a tenth of an em, or a fifth
       }
       if (space && out->size() > 0 && out->back() != ' ' && text[0] != ' ') *out += ' ';
     }

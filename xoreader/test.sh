@@ -143,15 +143,19 @@ echo "== letters with separate marks"
 tests/marks/run.sh out/fonts/XO-Bitter out/fonts/XO-NotoSans || fail=1
 python3 -I tests/fractions.py || fail=1
 
-# The shaper is a copy of CrossPoint's: the firmware links that one.
-echo "== Indic scripts"
+# The shaper is CrossPoint's lib/OtShaper with our changes (engine/shaper/changes.patch)
+# and OtSea*. When CrossPoint changes its files, apply the patch to the new ones.
+echo "== scripts that need shaping"
 if [ -d "$ROOT/../lib/OtShaper" ]; then
-  for f in "$ROOT"/../lib/OtShaper/*.cpp "$ROOT"/../lib/OtShaper/*.h; do cmp -s "$f" "engine/shaper/$(basename "$f")" || { echo "   engine/shaper/$(basename "$f") is not the file of lib/OtShaper"; fail=1; }; done
+  tests/indic/shaper-patch.sh | cmp -s - engine/shaper/changes.patch || { echo "   engine/shaper is not lib/OtShaper with changes.patch: see tests/indic/shaper-patch.sh"; fail=1; }
 fi
-if [ -d out/indic-fonts/NotoSerifSinhala ]; then
-  c++ -std=c++17 -O1 -Iengine/FreeInkBook/include -Iengine/font -Iengine/shaper -I../freeink-sdk/libs/font/FreeInkFont/include tests/indic/shape.cpp \
-    build/xo/obj/*.o -o build/xo/bin/indic-shape || fail=1
+if [ -d out/indic-fonts/NotoSerifSinhala ] && [ -f out/indic-fonts/NotoSerifKhmer/khmer.words ]; then
+  for t in shape word_ends; do
+    c++ -std=c++17 -O1 -Iengine/FreeInkBook/include -Iengine/font -Iengine/shaper -I../freeink-sdk/libs/font/FreeInkFont/include "tests/indic/$t.cpp" \
+      build/xo/obj/*.o -o "build/xo/bin/indic-$(echo "$t" | sed 's/word_ends/words/')" || fail=1
+  done
   out/font-venv/bin/python tests/indic/compare.py --count 1500 out/indic-fonts/Noto* || fail=1
+  python3 tests/indic/word_ends.py out/indic-fonts/NotoSerifThai out/indic-fonts/NotoSerifLao out/indic-fonts/NotoSerifKhmer out/indic-fonts/NotoSerifMyanmar || fail=1
 else
   echo "   NOT TESTED: no fonts. Build them once: scripts/build-indic-fonts.sh"
 fi
@@ -288,7 +292,7 @@ grep -v " x page: " "$OUT/fuzz.txt" | sed 's/^/   /'
 python3 -I tests/marks/strange.py --count 60 --keep "$OUT/marks-strange" >"$OUT/marks-strange.txt" 2>&1 || fail=1
 grep -v ": page: " "$OUT/marks-strange.txt"
 if [ -d out/indic-fonts/NotoSerifSinhala ]; then
-  python3 -I tests/indic/strange.py --count 60 --keep "$OUT/indic-strange" >"$OUT/indic-strange.txt" 2>&1 || fail=1
+  python3 -I tests/indic/strange.py --count 84 --keep "$OUT/indic-strange" >"$OUT/indic-strange.txt" 2>&1 || fail=1
   tail -8 "$OUT/indic-strange.txt"
 fi
 

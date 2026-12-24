@@ -14,6 +14,8 @@ constexpr uint32_t SCRIPT_TAGS[][3] = {
     {tag("ory3"), tag("ory2"), tag("orya")}, {tag("tml3"), tag("tml2"), tag("taml")},
     {tag("tel3"), tag("tel2"), tag("telu")}, {tag("knd3"), tag("knd2"), tag("knda")},
     {tag("mlm3"), tag("mlm2"), tag("mlym")}, {tag("sinh"), 0, 0},
+    {tag("thai"), 0, 0},                     {tag("lao "), 0, 0},
+    {tag("khmr"), 0, 0},                     {tag("mym2"), tag("mymr"), 0},
 };
 
 // Binary search in a RecordList (count, then tag + offset records), as
@@ -177,7 +179,7 @@ void Plan::setFeatureMasks(const uint32_t* masks) {
 void Plan::finish(const Face& face) {
   applyGpos = !face.layout(GPOS).empty();
   fallbackGlyphClasses = !face.hasGlyphClasses();
-  zeroMarks = shaper != ShaperKind::Indic;
+  zeroMarks = shaper != ShaperKind::Indic && shaper != ShaperKind::Khmer;
   adjustMarkPositioningWhenZeroing = !applyGpos;
   buildFilters(face);
   if (shaper == ShaperKind::Indic) {

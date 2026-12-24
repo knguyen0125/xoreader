@@ -9,7 +9,7 @@ use a font of another script, or a damaged font. The text of all pages together
 must be the text of the book: no letter lost, none twice, each word at its place.
 No crash, no endless work, and the same pages after stops at random moments.
 """
-import argparse, os, random, re, shutil, struct, subprocess, sys, tempfile, zipfile
+import glob, argparse, os, random, re, shutil, struct, subprocess, sys, tempfile, zipfile
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -20,11 +20,12 @@ a = argparse.ArgumentParser()
 a.add_argument("--first", type=int, default=1)
 a.add_argument("--count", type=int, default=100)
 a.add_argument("--jobs", type=int, default=6)
+a.add_argument("--damage", type=float, default=0.2, help="part of the books with damaged fonts and word lists")
 a.add_argument("--keep", default=os.path.join(ROOT, "out", "indic-strange"))
 a.add_argument("--bin", default=os.path.join(ROOT, "build", "asan", "bin"))
 a.add_argument("--fonts", default=os.path.join(ROOT, "out", "indic-fonts"))
 o = a.parse_args()
-LETTERS = [Letters(k) for k in range(10)]
+LETTERS = [Letters(k) for k in range(len(NAMES))]
 
 
 def inside(R, word):
@@ -50,7 +51,8 @@ def body(R, k, rtl):
             w = inside(R, w)
             w = R.choice(["%s"] * 12 + ["%s।", "%s,", "(%s)", "“%s”", "%s-", "%s।।", "%s।" + w, "word%s", "%s123", "\u00a0%s", "%s\u00ad", "é%s", "漢%s字"] + ["א%s", "%s א"] * rtl) % w
             words.append(w)
-        text = " ".join(words)
+        # Thai, Lao, Khmer and Myanmar: a space only behind some words.
+        text = " ".join(words) if k < 10 else "".join(w + (" " if R.random() < 0.15 else "") for w in words)
         out.append(R.choice(["<p>%s</p>"] * 5 + ["<h2>%s</h2>", "<p class='d'>%s</p>", "<p class='s'>%s</p>", "<p class='u'>%s</p>", "<p class='l'>%s</p>", "<p class='c'>%s</p>",
                              "<div class='n'>%s</div>", "<ul><li>%s</li></ul>", "<ol><li>%s</li></ol>", "<pre>%s</pre>", "<blockquote>%s</blockquote>", "<p><a href='#x'>%s</a></p>",
                              "<p class='b'>%s</p>", "<table><thead><tr><th>" + L.words[0] + "</th></tr></thead><tr><td>x</td><td>%s</td></tr></table>",
@@ -60,6 +62,14 @@ def body(R, k, rtl):
 
 CSS = (".d::first-letter{float:left;font-size:3em} .s{font-variant:small-caps} .u{text-transform:uppercase} .l{letter-spacing:.1em} .c{text-align:center} "
        ".n{width:3em} .b::before{content:'\u0915\u094d'} td{border:1px solid} p{text-indent:1em}")
+
+
+def shapes(c):
+    return 0x900 <= ord(c) < 0xF00 or 0x1000 <= ord(c) < 0x10A0 or 0x1780 <= ord(c) < 0x1800
+
+
+def ends_word(c):  # the signs that belong to no word (text/Indic.h)
+    return c in "\u0964\u0965\u0e2f\u0e46\u0e5a\u0e5b\u0eaf\u0ec6\u104a\u104b\u104c\u104d\u104f\u17d4\u17d5\u17d6\u17d7\u17d8\u17da"
 
 
 def source_text(b):
@@ -89,6 +99,24 @@ def damaged(R, family, d):
                 h = (h ^ v) * 16777619 & 0xFFFFFFFF
             struct.pack_into("<I", b, at + 16, h)
     open(os.path.join(d, name + "_14.cpfont"), "wb").write(b)
+    for file in glob.glob(os.path.join(family, "*.words")):
+        w = bytearray(open(file, "rb").read())
+        kind = R.randrange(5)
+        if kind == 0:
+            w = w[:R.choice([0, 10, 64, 1000, len(w) - 1])]
+        elif kind == 1:
+            struct.pack_into("<I", w, 8, R.choice([0, 1, 2, len(w) - 66, 0xFFFFFFFF]))
+        elif kind == 2:
+            w[R.choice([4, 6, 7])] = R.randrange(256)
+        else:
+            for _ in range(R.choice([1, 50, 20000])):
+                w[64 + R.randrange(len(w) - 64)] = R.randrange(256)
+            for part in range(w[7] if kind == 4 else 0):  # with hashes that fit: the search must survive the tree
+                h = 2166136261
+                for v in w[64 + part * 131072:64 + (part + 1) * 131072]:
+                    h = (h ^ v) * 16777619 & 0xFFFFFFFF
+                struct.pack_into("<I", w, 16 + 4 * part, h | 1)
+        open(os.path.join(d, os.path.basename(file)), "wb").write(w)
 
 
 def run(name, args, env=None):
@@ -105,11 +133,11 @@ def run(name, args, env=None):
 
 def one(seed):
     R = random.Random(seed)
-    k = seed % 10
+    k = seed % len(NAMES)
     d, faults = tempfile.mkdtemp(prefix="indic"), []
     try:
-        family = os.path.join(o.fonts, "NotoSerif" + NAMES[k if R.random() < 0.9 else R.randrange(10)])
-        broken = R.random() < 0.2
+        family = os.path.join(o.fonts, "NotoSerif" + NAMES[k if R.random() < 0.9 else R.randrange(len(NAMES))])
+        broken = R.random() < o.damage
         if broken:
             damaged(R, family, d + "/font")
             family = d + "/font"
@@ -122,7 +150,7 @@ def one(seed):
                        'full-path="p.opf" media-type="application/oebps-package+xml"/></rootfiles></container>')
             z.writestr("p.opf", '<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>I</dc:title>'
                        '<dc:language>%s</dc:language></metadata><manifest>%s</manifest><spine>%s</spine></package>' % (
-                           R.choice(["hi", "mr", "ne", "sa", "bn", "ta", "en", "", "x" * 300]),
+                           R.choice(["hi", "mr", "ne", "sa", "bn", "ta", "th", "km", "my", "en", "", "x" * 300]),
                            "".join('<item id="c%d" href="c%d.xhtml" media-type="application/xhtml+xml"/>' % (i, i) for i in range(2)),
                            "".join('<itemref idref="c%d"/>' % i for i in range(2))))
             for i in range(2):
@@ -148,14 +176,16 @@ def one(seed):
                 for at, to, word in ((int(x), int(y), w) for x, y, w in re.findall(r"^W (\d+) (\d+) \d (.*)$", part, re.M)):
                     if at == to:
                         continue  # generated text, a repeated header
-                    if any(0x900 <= ord(c) < 0xE00 for c in word) and not broken:
+                    if word.endswith("-") and text[to:to + 1] == "\u00ad":
+                        word = word[:-1]  # the line ends at a soft hyphen
+                    if any(shapes(c) for c in word) and not broken:
                         plain = lambda t: "".join(c for c in t if c not in hidden).casefold()
                         if plain(text[at:to]) != plain(word) and not plain(word).endswith("\u0915\u094d" + plain(text[at:to])):  # after ::before
                             faults.append("wrong place %d-%d: %s, not %s" % (at, to, ascii(word)[:60], ascii(text[at:to])[:60]))
                             break
                     for c in range(at, min(to, len(text))):
                         seen[c] += 1
-                lost = [c for c, n in enumerate(seen) if n == 0 and 0x900 <= ord(text[c]) < 0xE00 and ord(text[c]) not in (0x964, 0x965)]
+                lost = [c for c, n in enumerate(seen) if n == 0 and shapes(text[c]) and not ends_word(text[c])]
                 if lost:
                     faults.append("lost letters: %d, first at %d %s" % (len(lost), lost[0], ascii(text[max(0, lost[0] - 6):lost[0] + 6])))
         if faults:

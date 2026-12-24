@@ -485,6 +485,12 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
       char name[96] = {};
       f.getName(name, sizeof(name));
       const size_t n = strlen(name);
+      if (n > 6 && strcmp(name + n - 6, ".words") == 0) {  // where the lines of Thai, Lao, Khmer or Myanmar end
+        if (!fonts_->addWords(std::unique_ptr<xo::FontFileSource>(new SdFontFile(std::move(f), layout.fontDir + "/" + name)))) {
+          LOG_ERR("XO", "[FONT] %s is not a word list", name);
+        }
+        continue;
+      }
       if (n < 8 || strcmp(name + n - 7, ".cpfont") != 0) continue;
       auto* source = new SdFontFile(std::move(f), layout.fontDir + "/" + name);
       if (!source->contiguous()) LOG_ERR("XO", "[FONT] %s is fragmented: reads are slow", name);

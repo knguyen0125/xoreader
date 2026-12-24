@@ -88,4 +88,14 @@ void useRecordRphf(const Plan& plan, Buffer& buffer);
 void useRecordPref(Buffer& buffer);
 void useReorder(const Face& face, Buffer& buffer);
 
+// Thai, Lao, Khmer and Myanmar (OtSea.cpp).
+bool seaCharData(uint32_t cp, uint32_t* packed);
+bool seaDecompose(Script script, uint32_t ab, uint32_t* a, uint32_t* b);
+bool seaCompose(uint32_t a, uint32_t b, uint32_t* ab);
+void thaiPreprocess(Buffer& buffer);
+void khmerSetupSyllables(Buffer& buffer);
+void khmerReorder(const Face& face, const Plan& plan, Buffer& buffer);
+void myanmarSetupSyllables(Buffer& buffer);
+void myanmarReorder(const Face& face, Buffer& buffer);
+
 }  // namespace ot

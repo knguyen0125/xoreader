@@ -1,0 +1,7 @@
+{
+  "name": "XoShaper",
+  "version": "0.1.0",
+  "description": "CrossPoint's OtShaper (rules of HarfBuzz) with Thai, Lao, Khmer and Myanmar. It takes the place of lib/OtShaper in the firmware.",
+  "platforms": "*",
+  "frameworks": "*"
+}

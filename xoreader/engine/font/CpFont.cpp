@@ -285,6 +285,7 @@ void CpFamily::beginLayout() {
 void CpFamily::endLayout() {
   drawOnly_ = true;
   shaping_.reset();
+  releaseWords();
   for (auto& f : files_) {
     for (auto& s : f->styles) dropLayout(s);
   }
@@ -1338,6 +1339,9 @@ class CpFamily::Fine : public freeink::book::FineMetrics {
     const SizeFile* f = family_->pick(sizePx);
     return f != nullptr ? family_->shape(*f, family_->resolveStyle(*f, styleFlags & 3), text, len, before, after, language, out, cap) : -1;
   }
+  const freeink::book::WordList* wordList(int script) override {
+    return family_->wordList(script);
+  }
   uint16_t dropCapSize(int32_t capPx, uint16_t textPx, uint8_t styleFlags) override {
     const SizeFile* text = family_->pick(textPx);
     const SizeFile* best = nullptr;
@@ -1391,6 +1395,92 @@ struct CpFamily::Shaping {
   uint32_t clock = 0;
 };
 void CpFamily::ShapingDeleter::operator()(Shaping* s) const { delete s; }
+
+struct CpFamily::Words {
+  std::unique_ptr<FontFileSource> file;
+  int script = -1;
+  uint32_t bytes = 0;
+  uint32_t keys[freeink::book::WordList::kMaxParts] = {};
+  freeink::book::WordList list;  // units is 0: not loaded
+  std::unique_ptr<uint8_t[]> owned;
+  uint32_t mapped = 0;  // parts that are a copy in flash
+  bool tried = false;
+  void release() {
+    for (uint32_t k = 0; k < mapped; ++k) file->unmap(list.part[k]);
+    mapped = 0;
+    owned.reset();
+    list = {};
+    tried = false;
+  }
+  ~Words() { release(); }
+};
+void CpFamily::WordsDeleter::operator()(Words* w) const { delete w; }
+void CpFamily::releaseWords() {
+  for (auto& w : words_) w->release();
+}
+
+namespace {
+constexpr uint32_t kWordsHead = 64;                                            // before the tree
+constexpr uint32_t kWordsPart = freeink::book::WordList::kPartUnits * 2;
+}  // namespace
+
+// "XOWL", u16 version, u8 script, u8 parts, u32 bytes, u32 letters of the
+// longest word, u32 hash of each part
+bool CpFamily::addWords(std::unique_ptr<FontFileSource> file) {
+  uint8_t head[kWordsHead];
+  if (file == nullptr || file->readAt(0, head, sizeof(head)) != static_cast<int32_t>(sizeof(head)) || memcmp(head, "XOWL", 4) != 0 || rd16(head + 4) != 1) {
+    return false;
+  }
+  std::unique_ptr<Words, WordsDeleter> w(new (std::nothrow) Words());
+  if (w == nullptr) return false;
+  w->script = head[6];
+  w->bytes = rd32(head + 8);
+  w->list.longest = 0;
+  const uint32_t parts = (w->bytes + kWordsPart - 1) / kWordsPart;
+  if (!freeink::book::indicText::noSpaces(w->script) || w->script >= freeink::book::indicText::kScripts || w->bytes < 2 || (w->bytes & 1) != 0 ||
+      parts > freeink::book::WordList::kMaxParts || parts != head[7] || file->size() != kWordsHead + w->bytes) {
+    return false;
+  }
+  for (uint32_t k = 0; k < parts; ++k) w->keys[k] = rd32(head + 16 + 4 * k);
+  fingerprint_ = (fingerprint_ ^ w->bytes) * 16777619u;  // other line ends
+  file->release();
+  w->file = std::move(file);
+  words_.push_back(std::move(w));
+  return true;
+}
+
+const freeink::book::WordList* CpFamily::wordList(int script) {
+  for (auto& w : words_) {
+    if (w->script != script) continue;
+    if (w->tried) return w->list.units > 0 ? &w->list : nullptr;
+    const uint32_t parts = (w->bytes + kWordsPart - 1) / kWordsPart;
+    const auto bytesOf = [&](uint32_t k) { return k + 1 < parts ? kWordsPart : w->bytes - k * kWordsPart; };
+    bool ok = true;
+    for (uint32_t k = 0; ok && k < parts; ++k) {
+      w->list.part[k] = w->file->map(kWordsHead + k * kWordsPart, bytesOf(k), w->keys[k]);
+      ok = w->list.part[k] != nullptr;
+      if (ok) ++w->mapped;
+    }
+    if (!ok) {
+      w->release();
+      constexpr size_t kLeave = 48 * 1024;  // for the layout
+      if (memoryLeft_ == nullptr || memoryLeft_() >= w->bytes + kLeave) w->owned.reset(new (std::nothrow) uint8_t[w->bytes]);
+      ok = w->owned != nullptr && w->file->readAt(kWordsHead, w->owned.get(), w->bytes) == static_cast<int32_t>(w->bytes);
+      for (uint32_t k = 0; ok && k < parts; ++k) {
+        w->list.part[k] = w->owned.get() + k * kWordsPart;
+        uint32_t hash = 2166136261u;
+        for (uint32_t i = 0; i < bytesOf(k); ++i) hash = (hash ^ w->list.part[k][i]) * 16777619u;
+        ok = (hash | 1u) == w->keys[k];
+      }
+    }
+    if (ok) w->list.units = w->bytes / 2;
+    else w->release();
+    w->file->release();
+    w->tried = true;
+    return ok ? &w->list : nullptr;
+  }
+  return nullptr;
+}
 
 int CpFamily::shape(const SizeFile& f, uint8_t style, const char* text, uint32_t len, uint8_t before, uint8_t after, const char* language,
                     freeink::book::ShapedGlyph* out, uint32_t cap) {
@@ -1464,7 +1554,8 @@ int CpFamily::shape(const SizeFile& f, uint8_t style, const char* text, uint32_t
   }
   if (script < 0 || s.letters.size() > 250u || static_cast<uint32_t>(before) + after >= s.letters.size()) return -1;
   uint32_t probe = 0;
-  static constexpr uint16_t kKa[] = {0x0915, 0x0995, 0x0A15, 0x0A95, 0x0B15, 0x0B95, 0x0C15, 0x0C95, 0x0D15, 0x0D9A};
+  static constexpr uint16_t kKa[] = {0x0915, 0x0995, 0x0A15, 0x0A95, 0x0B15, 0x0B95, 0x0C15, 0x0C95, 0x0D15, 0x0D9A,
+                                     0x0E01, 0x0E81, 0x1780, 0x1000};
   if (!t->face.nominalGlyph(kKa[script], &probe)) return -1;  // the font is for another script
   auto* p = t->plans[0].script == script ? &t->plans[0] : t->plans[1].script == script ? &t->plans[1] : nullptr;
   if (p == nullptr) {
@@ -1491,7 +1582,8 @@ int CpFamily::shape(const SizeFile& f, uint8_t style, const char* text, uint32_t
     if (n >= cap || glyph > freeink::book::kMaxShapedGlyph) return -1;
     const int32_t advance = (s.buffer.pos[k].xAdvance + 2) >> 2;  // 26.6 to 1/16 px
     out[n++] = ShapedGlyph{static_cast<uint16_t>(glyph), static_cast<int16_t>(advance < 0 ? 0 : advance > 8191 ? 8191 : advance),
-                           byte(px(s.buffer.pos[k].xOffset)), byte(-px(s.buffer.pos[k].yOffset))};
+                           byte(px(s.buffer.pos[k].xOffset)), byte(-px(s.buffer.pos[k].yOffset)),
+                           k == 0 || s.buffer.info[k].syllable != s.buffer.info[k - 1].syllable};
   }
   return static_cast<int>(n);
 }
@@ -1584,6 +1676,9 @@ bool CpFamily::loadDir(const std::string& dir, std::string* error) {
   while (dirent* e = readdir(d)) {
     const std::string n = e->d_name;
     if (n.size() > 7 && n.compare(n.size() - 7, 7, ".cpfont") == 0) names.push_back(n);
+    if (n.size() > 6 && n.compare(n.size() - 6, 6, ".words") == 0) {
+      if (FILE* fp = fopen((dir + "/" + n).c_str(), "rb")) addWords(std::make_unique<HostFontFile>(fp));
+    }
   }
   closedir(d);
   std::sort(names.begin(), names.end());

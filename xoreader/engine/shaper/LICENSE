@@ -1,6 +1,8 @@
 The files in this folder are a copy of lib/OtShaper of CrossPoint Reader
 (https://github.com/crosspoint-reader/crosspoint-reader, MIT License, Copyright (c) 2025
-CrossPoint Reader organization), which is a port of parts of HarfBuzz:
+CrossPoint Reader organization), which is a port of parts of HarfBuzz.
+XOReader changed it (changes.patch) and added OtSea.cpp, OtSeaData.h and OtSeaMachines.h, a
+port of HarfBuzz's Thai, Khmer and Myanmar shapers, under the same terms:
 
 HarfBuzz 14.5.0
 Source: https://github.com/harfbuzz/harfbuzz/tree/14.5.0
