@@ -28,6 +28,7 @@
 #include "text/CaseMap.h"
 #include "text/FigureBlock.h"
 #include "text/SmallCapsBlock.h"
+#include "text/Bidi.h"
 #include "text/Compose.h"
 #include "text/Indic.h"
 #include "text/arab_shaping.h"
@@ -260,125 +261,6 @@ int32_t cjkCompression(uint32_t prev, uint32_t cp, uint16_t sizePx) {
   if (!prevPunct || !curPunct) return 0;
   if (cjTrailingHalf(prev) || cjLeadingHalf(cp)) return -(static_cast<int32_t>(sizePx) / 2);
   return 0;
-}
-
-// --- Bidi (UAX #9 subset for book text) ---------------------------------------
-//
-// Hebrew-class RTL: strong-R runs, embedded LTR words/numbers, mirrored
-// brackets. Levels 0-2 cover real books (base direction + one embedding).
-// Arabic additionally gets contextual joining forms (see shapeArabic below).
-
-enum : uint8_t { kBidiL = 0, kBidiR = 1, kBidiEN = 2, kBidiNeutral = 3 };
-
-uint8_t bidiClass(uint32_t cp) {
-  if ((cp >= 0x0590 && cp <= 0x05FF) || (cp >= 0xFB1D && cp <= 0xFB4F)) return kBidiR;  // Hebrew
-  if ((cp >= 0x0600 && cp <= 0x07BF) || (cp >= 0x08A0 && cp <= 0x08FF) ||
-      (cp >= 0xFB50 && cp <= 0xFDFF) || (cp >= 0xFE70 && cp <= 0xFEFF)) {
-    return kBidiR;  // Arabic block (reorder-only; no shaping)
-  }
-  if (cp >= '0' && cp <= '9') return kBidiEN;
-  if (cp >= 0x0900 && cp <= 0x1FFF) return kBidiL;  // Indic, Thai, Georgian, Ethiopic, Khmer and others
-  if ((cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') || (cp >= 0x00C0 && cp <= 0x024F) ||
-      (cp >= 0x0370 && cp <= 0x058F) || cp >= 0x2E80) {
-    return kBidiL;  // Latin/Greek/Cyrillic/CJK — strong L for our purposes
-  }
-  return kBidiNeutral;
-}
-
-// Fills levels[byte] for every byte of text (continuation bytes copy their
-// lead). Returns true when the paragraph base direction is RTL (first strong
-// character is R). Levels: base 0/1; opposite-direction strong runs and
-// numbers inside RTL get base+1 (numbers in RTL → 2). Sets *hasArabic when
-// any codepoint needs joining analysis (shapeArabic).
-bool computeBidiLevels(const char* text, uint32_t len, uint8_t* levels, bool* hasArabic) {
-  // P2/P3: base = first strong.
-  bool baseRtl = false;
-  {
-    uint32_t i = 0;
-    while (i < len) {
-      uint32_t j = i;
-      const uint32_t cp = decodeUtf8(text, len, j);
-      const uint8_t cls = bidiClass(cp);
-      if (cls == kBidiR) { baseRtl = true; break; }
-      if (cls == kBidiL) break;
-      i = j;
-    }
-  }
-  const uint8_t base = baseRtl ? 1 : 0;
-  // First pass: strong/EN levels, neutrals marked 0xFF.
-  uint32_t i = 0;
-  while (i < len) {
-    const uint32_t start = i;
-    const uint32_t cp = decodeUtf8(text, len, i);
-    if (cp >= kArabJoinLo && cp <= kArabJoinHi) *hasArabic = true;
-    const uint8_t cls = bidiClass(cp);
-    uint8_t level;
-    if (cls == kBidiR) level = 1;                       // R is always odd
-    else if (cls == kBidiL) level = base == 0 ? 0 : 2;  // L inside RTL embeds
-    else if (cls == kBidiEN) level = base == 0 ? 0 : 2; // numbers read LTR
-    else level = 0xFF;
-    for (uint32_t b = start; b < i; ++b) levels[b] = level;
-  }
-  // Second pass: neutrals take the surrounding level when both sides agree,
-  // else the base level (N1/N2 simplified).
-  uint32_t pos = 0;
-  uint8_t prev = base;
-  while (pos < len) {
-    if (levels[pos] != 0xFF) { prev = levels[pos]; ++pos; continue; }
-    uint32_t end = pos;
-    while (end < len && levels[end] == 0xFF) ++end;
-    uint8_t next = base;
-    if (end < len) next = levels[end];
-    const uint8_t fill = prev == next ? prev : base;
-    for (uint32_t b = pos; b < end; ++b) levels[b] = fill;
-    pos = end;
-  }
-  return baseRtl;
-}
-
-// UAX #9 L4: mirrored characters in RTL runs.
-uint32_t bidiMirror(uint32_t cp) {
-  switch (cp) {
-    case '(': return ')';
-    case ')': return '(';
-    case '[': return ']';
-    case ']': return '[';
-    case '{': return '}';
-    case '}': return '{';
-    case '<': return '>';
-    case '>': return '<';
-    case 0x00AB: return 0x00BB;  // « »
-    case 0x00BB: return 0x00AB;
-    default: return cp;
-  }
-}
-
-// UAX #9 L2 at character granularity: an odd-level segment's codepoints are
-// stored in visual order so the renderer's left-to-right blit is correct.
-// Classic in-place trick: reverse all bytes, then re-reverse each multibyte
-// sequence (a continuation byte now precedes its lead byte).
-void reverseUtf8(char* s, uint32_t len) {
-  for (uint32_t a = 0, b = len - 1; a < b; ++a, --b) {
-    const char t = s[a];
-    s[a] = s[b];
-    s[b] = t;
-  }
-  uint32_t i = 0;
-  while (i < len) {
-    if ((static_cast<uint8_t>(s[i]) & 0xC0) == 0x80) {
-      uint32_t j = i;
-      while (j + 1 < len && (static_cast<uint8_t>(s[j + 1]) & 0xC0) == 0x80) ++j;
-      if (j + 1 < len) ++j;  // include the lead byte
-      for (uint32_t a = i, b = j; a < b; ++a, --b) {
-        const char t = s[a];
-        s[a] = s[b];
-        s[b] = t;
-      }
-      i = j + 1;
-    } else {
-      ++i;
-    }
-  }
 }
 
 // --- Arabic joining (contextual forms) -----------------------------------------
@@ -892,6 +774,7 @@ class LayoutEngine : public XmlHandler {
     free(styleSheetHeap_);
     free(words_);
     free(indic_);
+    free(dirMarks_);
   }
 
   // What init() takes from the buffer arena.
@@ -957,6 +840,9 @@ class LayoutEngine : public XmlHandler {
     root.whiteSpace = 0;
     root.orphans = root.widows = 0;
     root.spaceAfterRootPct = 0;
+    root.dir = kDirUnset;
+    root.dirMarks = 0;
+    bookRtl_ = bidi::rtlLanguage(params_.language);
     root.lineThrough = root.listInside = false;
     root.lineHeightPct = 0;
     root.rightInsetPx = 0;
@@ -1029,6 +915,7 @@ class LayoutEngine : public XmlHandler {
       }
       return;
     }
+    if (strcmp(local, "html") == 0) stack_[0].dir = dirAttr(atts);
     if (strcmp(local, "body") == 0) {
       inBody_ = true;
       // Books style body{} heavily (font-size, text-align); apply it as the
@@ -1048,6 +935,7 @@ class LayoutEngine : public XmlHandler {
       }
       bodyDecl = withWidths(bodyDecl);
       pushState(bodyDecl, true);
+      if (const uint8_t dir = dirAttr(atts); dir != kDirUnset && bodyDecl.direction < 0) stack_[stackTop_].dir = dir;
       latchParagraphFromStack();
       return;
     }
@@ -1062,7 +950,13 @@ class LayoutEngine : public XmlHandler {
     const bool hasInline = styleAttr != nullptr;
     if (hasInline) inlineDecl = parseInlineStyle(styleAttr);
     const bool tracked = cssOpen(local, atts);
-    CssDecl decl = tracked ? cssCascade(hasInline ? &inlineDecl : nullptr, true, alignAttr(local, atts)) : CssDecl{};
+    const uint8_t dirHere = dirAttr(atts);
+    const auto isRtl = [this](uint8_t dir) { return dir == kDirRtl || (dir == kDirUnset && bookRtl_); };
+    const bool rtl = isRtl(dirHere != kDirUnset ? dirHere : stack_[stackTop_].dir);
+    CssDecl decl = tracked ? cssCascade(hasInline ? &inlineDecl : nullptr, true, alignAttr(local, atts), rtl) : CssDecl{};
+    if (decl.direction >= 0 && (decl.direction == 1) != rtl) {
+      decl = cssCascade(hasInline ? &inlineDecl : nullptr, true, alignAttr(local, atts), !rtl);
+    }
     if (decl.hidden()) decl.displayNone = 1;
     // Words of another language ("je ne sais quoi"): no hyphens of this one.
     if (params_.hyphenator != nullptr && params_.language != nullptr) {
@@ -1084,6 +978,8 @@ class LayoutEngine : public XmlHandler {
                    strcmp(local, "table") != 0 && local[0] != 't';
     pushState(decl, block);
     narrowBlock_ = false;
+    if (dirHere != kDirUnset && decl.direction < 0) stack_[stackTop_].dir = dirHere;
+    if (!block) openDirection(local, atts, decl);
     if (block) {
       listStart(local, atts);
       tableStart(local, decl, atts);
@@ -1344,7 +1240,7 @@ class LayoutEngine : public XmlHandler {
     if (base != kNoRuby && base < parLen_ && rubyCount_ < kMaxRuby && rubyPoolUsed_ + n <= kRubyPool && rubyPoolShown_ + shown <= kRubyPoolShown && inlineCount_ < kMaxInline &&
         genCount_ < kMaxGen && !para_.preserved && parLen_ + 8 < kParTextCap && placeStepCount_ < kMaxPlaceSteps) {
       Ruby r{base, static_cast<uint16_t>(parLen_), rubyPoolUsed_, n, 0, 0, rubyPlace_, false, static_cast<uint8_t>(shown)};
-      const PageTextRun run{rubyText_, shown, 0, 0, rubySizePx(base), static_cast<uint8_t>(spanAt(base).flags & ~kStyleMono)};
+      const PageTextRun run{rubyText_, shown, 0, 0, rubySizePx(base), static_cast<uint8_t>(spanAt(base).flags & ~kStyleMono), 0, PageTextRun::kNoPlace, nullptr, 0, false, false, false};
       r.w = static_cast<int16_t>(runWidth(run));
       const int32_t lack = r.w - measureRange(base, parLen_);
       if (r.w <= params_.baseSizePx * 6) {
@@ -1429,7 +1325,8 @@ class LayoutEngine : public XmlHandler {
                           rubySizePx(r.from),
                           static_cast<uint8_t>((spanAt(r.from).flags & (StyleBold | StyleItalic)) | StyleSuperscript),
                           0,
-                          static_cast<uint16_t>(delta < PageTextRun::kNoPlace ? delta : PageTextRun::kNoPlace)};
+                          static_cast<uint16_t>(delta < PageTextRun::kNoPlace ? delta : PageTextRun::kNoPlace),
+                          nullptr, 0, false, false, false};
     return true;
   }
 
@@ -1515,6 +1412,7 @@ class LayoutEngine : public XmlHandler {
     if ((generated_ & kPseudoAfter) != 0 && cssOverflow_ == 0) placeGenerated(kPseudoAfter);
     if (!block && pendingSpace_) appendPendingSpace();
     const uint16_t spaceAfter = stackOverflow_ == 0 && !block ? stack_[stackTop_].spaceAfterRootPct : 0;
+    if (!block) closeDirection();
     popState();
     pendingMarginRootPct_ += spaceAfter;
     // A container's bottom margin (its own paragraph's margin is applied when
@@ -1754,7 +1652,11 @@ class LayoutEngine : public XmlHandler {
     uint8_t orphans;           // XOReader: 0: LayoutParams (inherited)
     uint8_t widows;
     uint16_t spaceAfterRootPct;  // XOReader: right margin and padding of a span, % of the base size
+    uint8_t dir : 4;           // XOReader: Direction (inherited)
+    uint8_t dirMarks : 4;      // XOReader: this inline element ends with 1: PDI, 2: PDF and PDI
   };
+  // What dir="" and `direction` say. Unset: the text decides.
+  enum Direction : uint8_t { kDirUnset = 0, kDirLtr, kDirRtl, kDirAuto };
 
   struct ParaStyle {
     uint16_t sizePct;
@@ -1767,6 +1669,7 @@ class LayoutEngine : public XmlHandler {
     uint16_t spaceBeforePct;
     uint16_t spaceAfterPct;
     uint16_t lineHeightPct = 0;  // XOReader: CSS line-height of the paragraph; 0 = normal
+    uint8_t dir = 0;             // XOReader: Direction
     uint8_t gapPct = 0;          // XOReader: LayoutParams::paragraphGapPct, or 0
     uint8_t orphans = 0;         // XOReader: least lines at a page end and at a page top; 0: LayoutParams
     uint8_t widows = 0;
@@ -1797,6 +1700,8 @@ class LayoutEngine : public XmlHandler {
     if (decl.weightBold == 1) next.flags |= StyleBold;
     if (decl.weightBold == 0) next.flags &= static_cast<uint8_t>(~StyleBold);
     next.spaceAfterRootPct = 0;
+    next.dirMarks = 0;
+    if (decl.direction >= 0) next.dir = decl.direction == 1 ? kDirRtl : kDirLtr;
     if (decl.styleItalic == 1) next.flags |= StyleItalic;
     if (decl.styleItalic == 0) next.flags &= static_cast<uint8_t>(~StyleItalic);
     if (decl.underline == 1) next.flags |= StyleUnderline;
@@ -2226,6 +2131,7 @@ class LayoutEngine : public XmlHandler {
     genCount_ = gens;
     shiftRuby(from);
     shiftJoined(from);
+    shiftDirMarks(from);
 
     parLen_ -= from;
     memmove(parText_, parText_ + from, parLen_);
@@ -2357,7 +2263,7 @@ class LayoutEngine : public XmlHandler {
   // "justify" for all text, and the headings inherit it.
   static TextAlign usedAlign(const ElemState& state, const char* local) {
     const bool heading = local[0] == 'h' && local[1] >= '1' && local[1] <= '6' && local[2] == 0;
-    return state.align == TextAlign::Justify && (heading || state.sizePct >= 125) ? TextAlign::Left : state.align;
+    return state.align == TextAlign::Justify && (heading || state.sizePct >= 125) ? TextAlign::Start : state.align;
   }
 
   void latchParagraph(const char* local, const CssDecl& decl) {
@@ -2373,12 +2279,13 @@ class LayoutEngine : public XmlHandler {
     para_.indentPx = state.insetPx;
     para_.rightIndentPx = state.rightInsetPx;
     para_.hangPx = 0;
+    para_.dir = state.dir;
     para_.textIndentPct = state.textIndentPct;
     // XOReader: the reader's indent and gap, for ordinary paragraphs.
     para_.gapPct = 0;
     if (strcmp(local, "p") == 0 && listDepth_ == 0 && tableDepth_ == 0) {
       para_.gapPct = params_.paragraphGapPct;
-      const bool start = state.align == TextAlign::Left || state.align == TextAlign::Justify;
+      const bool start = state.align == TextAlign::Left || state.align == TextAlign::Start || state.align == TextAlign::Justify;
       if (params_.indentPct >= 0 && start && state.textIndentPct >= 0 && !(decl.textIndentSet && decl.textIndentPct == 0)) {
         para_.textIndentPct = params_.indentPct;
       }
@@ -2403,6 +2310,7 @@ class LayoutEngine : public XmlHandler {
         decl.marginBottomPct >= 0 ? static_cast<uint16_t>(decl.marginBottomPct) : 0;
     resetParagraphLinks();
     parLen_ = 0;
+    dirMarkCount_ = 0;
     spanCount_ = 0;
     pendingMarginRootPct_ = 0;
     pendingSpace_ = false;
@@ -2430,7 +2338,7 @@ class LayoutEngine : public XmlHandler {
     para_.orphans = state.orphans;
     para_.widows = state.widows;
     para_.preserved = keepsSpaces(state.whiteSpace);
-    if ((para_.preserved || inTableRows()) && para_.align == TextAlign::Justify) para_.align = TextAlign::Left;
+    if ((para_.preserved || inTableRows()) && para_.align == TextAlign::Justify) para_.align = TextAlign::Start;
   }
 
   void latchParagraphFromStack() {
@@ -2441,6 +2349,7 @@ class LayoutEngine : public XmlHandler {
     para_.indentPx = state.insetPx;
     para_.rightIndentPx = state.rightInsetPx;
     para_.hangPx = 0;
+    para_.dir = state.dir;
     para_.textIndentPct = 0;
     para_.gapPct = 0;
     para_.lineHeightPct = state.lineHeightPct;
@@ -2451,6 +2360,7 @@ class LayoutEngine : public XmlHandler {
     para_.spaceAfterPct = 0;
     resetParagraphLinks();
     parLen_ = 0;
+    dirMarkCount_ = 0;
     spanCount_ = 0;
     pendingMarginRootPct_ = 0;
     pendingSpace_ = false;
@@ -3174,13 +3084,123 @@ class LayoutEngine : public XmlHandler {
     return indent > line * 6 / 10 ? (line > 0 ? line * 6 / 10 : 0) : indent;  // text stays on the line
   }
 
+  // --- XOReader: text from right to left (UAX #9) ----------------------------
+  bool bookRtl_ = false;   // the language of the book
+  bool hasBidi_ = false;   // some characters of the paragraph stand from right to left
+  static constexpr uint8_t kMaxDirMarks = 48;
+  bidi::Mark* dirMarks_ = nullptr;  // from <span dir>, <bdi> and <bdo> in the paragraph; on the heap
+  uint8_t dirMarkCount_ = 0;
+
+  void addDirMark(uint8_t kind) {
+    if (dirMarks_ == nullptr) dirMarks_ = static_cast<bidi::Mark*>(malloc(kMaxDirMarks * sizeof(bidi::Mark)));
+    if (dirMarks_ != nullptr && dirMarkCount_ < kMaxDirMarks) dirMarks_[dirMarkCount_++] = {static_cast<uint16_t>(parLen_), kind};
+  }
+  // <span dir="rtl"> and others: their text is a unit for the text around it.
+  void openDirection(const char* local, const char** atts, const CssDecl& decl) {
+    const bool bdo = strcmp(local, "bdo") == 0, bdi = strcmp(local, "bdi") == 0;
+    ElemState& state = stack_[stackTop_];
+    const uint8_t attr = dirAttr(atts);
+    if (attr == kDirUnset && !bdi && !bdo && (decl.unicodeBidi <= 0 || (decl.direction < 0 && decl.unicodeBidi != 3))) return;
+    if (dirMarkCount_ + 6 > kMaxDirMarks || stackOverflow_ > 0) return;  // with room for the ends
+    uint8_t dir = decl.direction >= 0 ? (decl.direction == 1 ? kDirRtl : kDirLtr) : attr;
+    if (dir == kDirUnset || decl.unicodeBidi == 3) dir = kDirAuto;
+    addDirMark(dir == kDirRtl ? bidi::kRLI : dir == kDirLtr ? bidi::kLRI : bidi::kFSI);
+    state.dirMarks = 1;
+    if ((bdo || decl.unicodeBidi == 2) && dir != kDirAuto) {
+      addDirMark(dir == kDirRtl ? bidi::kRLO : bidi::kLRO);
+      state.dirMarks = 2;
+    }
+  }
+  void closeDirection() {
+    if (stackOverflow_ > 0) return;
+    const uint8_t marks = stack_[stackTop_].dirMarks;
+    if (marks == 2) addDirMark(bidi::kPDF);
+    if (marks > 0) addDirMark(bidi::kPDI);
+  }
+  static uint8_t dirAttr(const char** atts) {
+    const char* v = attrLocal(atts, "dir");
+    if (v == nullptr) return kDirUnset;
+    return strcasecmp(v, "rtl") == 0 ? kDirRtl : strcasecmp(v, "ltr") == 0 ? kDirLtr : strcasecmp(v, "auto") == 0 ? kDirAuto : kDirUnset;
+  }
+  // The marks that are open at byte `at`, and those behind it, for the text from there on.
+  uint8_t dirMarksFrom(uint32_t at, bidi::Mark* out, uint8_t most) const {
+    uint8_t n = 0;
+    for (uint8_t k = 0; k < dirMarkCount_; ++k) {
+      const bidi::Mark& m = dirMarks_[k];
+      if (m.at >= at && m.at > 0) {
+        if (n < most) out[n++] = {static_cast<uint16_t>(m.at - at), m.kind};
+        continue;
+      }
+      const bool end = m.kind == bidi::kPDI || m.kind == bidi::kPDF;
+      if (!end && n < most) out[n++] = {0, m.kind};
+      if (end && n > 0) --n;
+    }
+    return n;
+  }
+  void shiftDirMarks(uint32_t by) {
+    if (dirMarkCount_ == 0) return;
+    bidi::Mark kept[kMaxDirMarks];
+    dirMarkCount_ = dirMarksFrom(by, kept, kMaxDirMarks);
+    memcpy(dirMarks_, kept, dirMarkCount_ * sizeof(kept[0]));
+  }
+
+  // Whether the paragraph starts at the right. Without a word of the book about
+  // it, most of its letters decide: "שלום means hello" is an English sentence.
+  bidi::Base baseDirection() const {
+    if (para_.dir == kDirRtl) return bidi::Base::Rtl;
+    if (para_.dir == kDirLtr) return bidi::Base::Ltr;
+    if (para_.dir == kDirAuto) return bidi::Base::Auto;
+    uint32_t right = 0, left = 0;
+    for (uint32_t i = 0; i < parLen_;) {
+      const bidi::Class c = bidi::classOf(decodeUtf8(parText_, parLen_, i));
+      if (c == bidi::kR || c == bidi::kAL) ++right;
+      else if (c == bidi::kL) ++left;
+    }
+    return right > 0 && (right > left || (bookRtl_ && right * 4 > left)) ? bidi::Base::Rtl : bidi::Base::Ltr;
+  }
+
+  // Fills levels_ and paraRtl_. Nearly all paragraphs need only the first lines.
+  void resolveDirection() {
+    memset(levels_, 0, parLen_);
+    hasBidi_ = false;
+    const bool rtlBefore = paraRtl_;
+    paraRtl_ = false;
+    bool marked = para_.dir == kDirRtl;
+    for (uint8_t k = 0; k < dirMarkCount_ && !marked; ++k) marked = dirMarks_[k].kind == bidi::kRLI || dirMarks_[k].kind == bidi::kRLO;
+    if (!marked && !bidi::needed(parText_, parLen_)) return;
+    const bidi::Base base = continued_ && para_.dir != kDirAuto ? (rtlBefore ? bidi::Base::Rtl : bidi::Base::Ltr) : baseDirection();
+    void* work = malloc(bidi::workBytes(parLen_, kMaxDirMarks));
+    if (work == nullptr) {  // no memory: each letter from left to right, but in its place
+      paraRtl_ = base == bidi::Base::Rtl;
+      return;
+    }
+    // A line end (<br>) ends the paragraph for the direction.
+    for (uint32_t from = 0; from < parLen_;) {
+      uint32_t to = from;
+      while (to < parLen_ && parText_[to] != '\n') ++to;
+      bidi::Mark marks[kMaxDirMarks];
+      uint8_t count = dirMarksFrom(from, marks, kMaxDirMarks);
+      while (count > 0 && marks[count - 1].at > to - from) --count;
+      const uint8_t level = bidi::resolve(parText_ + from, to - from, base, marks, count, levels_ + from, work, kInlineBase, inlineCount_);
+      if (from == 0) paraRtl_ = level == 1;
+      if (to < parLen_) levels_[to] = level;
+      from = to + 1;
+    }
+    free(work);
+    bool hasArabic = false;
+    for (uint32_t i = 0; i < parLen_; ++i) {
+      if (levels_[i] > kBidiLevelMask) levels_[i] = static_cast<uint8_t>((kBidiLevelMask - 1) | (levels_[i] & 1));
+      hasBidi_ = hasBidi_ || levels_[i] != 0;
+      hasArabic = hasArabic || static_cast<uint8_t>(parText_[i]) - 0xD8u < 6;  // U+0600 to U+077F
+    }
+    if (hasArabic) shapeArabic(parText_, parLen_, levels_, params_.font);
+  }
+
   void measureParagraphLines() {
     lineCount_ = 0;
     set_linebreaks_utf8(reinterpret_cast<const utf8_t*>(parText_), parLen_, params_.language,
                         breaks_);
-    bool hasArabic = false;
-    paraRtl_ = computeBidiLevels(parText_, parLen_, levels_, &hasArabic);
-    if (hasArabic) shapeArabic(parText_, parLen_, levels_, params_.font);
+    resolveDirection();
     if (params_.focusReading) markFocusWords(parText_, parLen_, levels_);
     if (hasIndic_ && params_.fine != nullptr && indicReady()) findWords();
 
@@ -3678,7 +3698,7 @@ class LayoutEngine : public XmlHandler {
       // syllable of an Indic script, a Thai letter, a letter with a separate mark.
       uint32_t behind = at;
       const uint32_t next = at < parLen_ ? decodeUtf8(parText_, parLen_, behind) : 0;
-      const bool alone = !(cp >= 0x0900 && cp <= 0x109F) && !(cp >= 0x1780 && cp <= 0x17FF) && !indicText::isShared(cp) && !joinsBefore(next) && !indicText::isJoiner(next);
+      const bool alone = bidi::classOf(next) != bidi::kNSM && !(cp >= 0x0900 && cp <= 0x109F) && !(cp >= 0x1780 && cp <= 0x17FF) && !indicText::isShared(cp) && !joinsBefore(next) && !indicText::isJoiner(next);
       if (cp != '\n' && at < parLen_ && alone) {
         para_.dropCapCp = cp;
         // Text from ::before has no place.
@@ -3700,6 +3720,7 @@ class LayoutEngine : public XmlHandler {
         placeStepCount_ = steps;
         placeSteps_[0].add = static_cast<uint16_t>(used < 0xFFFF ? used : 0xFFFF);
         shiftJoined(at);
+        shiftDirMarks(at);
         memmove(parText_, parText_ + at, parLen_ - at);
         memmove(levels_, levels_ + at, parLen_ - at);
         parLen_ -= at;
@@ -3842,6 +3863,7 @@ class LayoutEngine : public XmlHandler {
       return;  // flushAndContinue does the rest
     }
     parLen_ = 0;
+    dirMarkCount_ = 0;
     genCount_ = 0;
     inlineCount_ = 0;
     rubyCount_ = 0;
@@ -3910,17 +3932,15 @@ class LayoutEngine : public XmlHandler {
     if (hasIndic_) shapedIn(rec.start, rec.end, &places);
     const bool justify = para_.align == TextAlign::Justify && !(rec.flags & kLineLast) &&
                          (gaps > 0 || places > 0) && leftover > 0;
-    // RTL paragraphs mirror the alignment semantics: default/Left reads as
-    // the start edge, which is the RIGHT edge for a Hebrew paragraph.
+    // A line starts at the right in a Hebrew paragraph, also the last one of
+    // justified text.
     TextAlign align = para_.align;
-    if (paraRtl_) {
-      if (align == TextAlign::Left) align = TextAlign::Right;
-      else if (align == TextAlign::Right) align = TextAlign::Left;
-    }
+    if (align == TextAlign::Start || (align == TextAlign::Justify && !justify)) align = paraRtl_ ? TextAlign::Right : TextAlign::Left;
+    else if (align == TextAlign::End) align = paraRtl_ ? TextAlign::Left : TextAlign::Right;
     int32_t x = params_.marginLeft + para_.indentPx + rec.left +
                 (paraRtl_ ? 0 : textIndentPx);
     if (align == TextAlign::Right) {
-      x += leftover + (paraRtl_ ? 0 : 0);
+      x += leftover;
     } else if (align == TextAlign::Center) {
       x += leftover / 2;
     }
@@ -3940,6 +3960,15 @@ class LayoutEngine : public XmlHandler {
     int32_t gapRemainder16 = inGaps16 > 0 ? inGaps16 % static_cast<int32_t>(gaps) : 0;
 
     int16_t baselineY = static_cast<int16_t>(pageY_ + baselineOffset(gridPx_));
+    if (hasBidi_) {
+      if (gaps > 0 && justify) spread_ = spreadRest_ = 0;
+      const int32_t all16 = gaps > 0 && justify ? leftover * 16 : 0;
+      if (!placeBidi(rec, x16, all16, gaps, maxWidth, leftover, baselineY)) return;
+      const uint32_t lastAt = lastLetter(rec.end);
+      placedEnd_ = placeOf(lastAt) + 1 + joinedIn(lastAt, rec.end - lastAt);
+      pageY_ = static_cast<int16_t>(pageY_ + lineHeight + rec.below);
+      return;
+    }
 
     // --- collect segments in LOGICAL order -----------------------------------
     Seg segs[64];
@@ -4014,56 +4043,14 @@ class LayoutEngine : public XmlHandler {
       return;
     }
 
-    // --- reorder to VISUAL order (UAX #9 L2) ---------------------------------
-    uint8_t order[64];
-    for (uint32_t s = 0; s < segCount; ++s) order[s] = static_cast<uint8_t>(s);
-    uint8_t maxLevel = 0, minOdd = 255;
-    for (uint32_t s = 0; s < segCount; ++s) {
-      if (segs[s].level > maxLevel) maxLevel = segs[s].level;
-      if ((segs[s].level & 1) && segs[s].level < minOdd) minOdd = segs[s].level;
-    }
-    const uint8_t base = paraRtl_ ? 1 : 0;
-    for (uint8_t lvl = maxLevel; lvl >= (minOdd == 255 ? 1 : minOdd) && lvl >= base + 1u &&
-                                 lvl != 0; --lvl) {
-      uint32_t s = 0;
-      while (s < segCount) {
-        if (segs[order[s]].level < lvl) { ++s; continue; }
-        uint32_t e = s;
-        while (e < segCount && segs[order[e]].level >= lvl) ++e;
-        for (uint32_t a = s, b = e - 1; a < b; ++a, --b) {
-          const uint8_t t = order[a]; order[a] = order[b]; order[b] = t;
-        }
-        s = e;
-      }
-    }
-    if (paraRtl_) {  // base level 1: reverse everything once more (L2 for lvl 1)
-      for (uint32_t a = 0, b = segCount - 1; a < b; ++a, --b) {
-        const uint8_t t = order[a]; order[a] = order[b]; order[b] = t;
-      }
-      // RTL first-line indent comes off the right edge: shift line body left.
-      // (x already excludes textIndent; the line simply starts at the margin.)
-    }
-
 #if !defined(ARDUINO)
-    if (lineProbe != nullptr && !paraRtl_) {
-      uint32_t lastByte = rec.end - 1;
-      while (lastByte > rec.start && (static_cast<uint8_t>(parText_[lastByte]) & 0xC0) == 0x80) --lastByte;
-      // Spaces at the start of the line can be a run or not: both places count.
-      for (uint32_t at = rec.start; at < rec.end; ++at) {
-        const uint16_t place = placeInPage(at, rec.end);
-        if (place != PageTextRun::kNoPlace) {
-          lineProbe({pageFirstChar_ + place, placeOf(lastByte) + 1 + joinedIn(lastByte, rec.end - lastByte), maxWidth, leftover, gaps + places, para_.align == TextAlign::Justify,
-                     (rec.flags & kLineLast) != 0});
-        }
-        if (parText_[at] != ' ') break;
-      }
-    }
+    probeLine(rec, maxWidth, leftover, gaps + places);
 #endif
 
     joinCp_ = 0;
     // --- emit in visual order -------------------------------------------------
     for (uint32_t v = 0; v < segCount; ++v) {
-      const Seg& sg = segs[order[v]];
+      const Seg& sg = segs[v];
       // Gap handling follows VISUAL adjacency: apply the logical gap cost of
       // the segment it precedes (space advance + justify stretch).
       if (v > 0) {
@@ -4086,18 +4073,18 @@ class LayoutEngine : public XmlHandler {
         x16 += marginBeforePx(*sg.span) * 16;
       }
       const bool lastLogical = sg.end == rec.end;
-      const bool addHyphen = lastLogical && (rec.flags & kLineHyphen) != 0 && !paraRtl_;
+      const bool addHyphen = lastLogical && (rec.flags & kLineHyphen) != 0;
       for (uint8_t k = 0; k < rubyCount_; ++k) {
         if (ruby_[k].from != sg.start) continue;
         x16 += ruby_[k].pad * 8;
         rubyX16_ = x16;
       }
-      if (sg.start > rec.start && spread_ + spreadRest_ > 0) segs[order[v]].touches = wordsTouch(sg.start);
+      if (sg.start > rec.start && spread_ + spreadRest_ > 0) segs[v].touches = wordsTouch(sg.start);
       // A line under the words goes on under the space between them, when the
       // space has it too: two links side by side stay two.
       lineGoesOn_ = false;
       if (v + 1 < segCount) {
-        const Seg& next = segs[order[v + 1]];
+        const Seg& next = segs[v + 1];
         const auto linesOf = [](const Span& s) { return static_cast<uint8_t>((s.flags & StyleUnderline) | (s.lineThrough ? kStyleLineThrough : 0)); };
         const uint8_t both = linesOf(*sg.span) & linesOf(*next.span);
         lineGoesOn_ = both != 0 && (next.spaceBefore ? (linesOf(*next.spaceSpan) & both) != 0 : next.start == sg.end);
@@ -4113,6 +4100,155 @@ class LayoutEngine : public XmlHandler {
     const uint32_t lastAt = lastLetter(rec.end);
     placedEnd_ = placeOf(lastAt) + 1 + joinedIn(lastAt, rec.end - lastAt);
     pageY_ = static_cast<int16_t>(pageY_ + lineHeight + rec.below);
+  }
+
+#if !defined(ARDUINO)
+  void probeLine(const LineRec& rec, int32_t maxWidth, int32_t leftover, uint32_t gaps) const {
+    if (lineProbe == nullptr) return;
+    uint32_t lastByte = rec.end - 1;
+    while (lastByte > rec.start && (static_cast<uint8_t>(parText_[lastByte]) & 0xC0) == 0x80) --lastByte;
+    // Spaces at the start of the line can be a run or not: both places count.
+    for (uint32_t at = rec.start; at < rec.end; ++at) {
+      const uint16_t place = placeInPage(at, rec.end);
+      if (place != PageTextRun::kNoPlace) {
+        const int32_t left = params_.marginLeft + para_.indentPx + rec.left;
+        lineProbe({pageFirstChar_ + place, placeOf(lastByte) + 1 + joinedIn(lastByte, rec.end - lastByte), maxWidth, leftover, gaps, para_.align == TextAlign::Justify,
+                   (rec.flags & kLineLast) != 0, hasBidi_, paraRtl_, left});
+      }
+      if (parText_[at] != ' ') break;
+    }
+  }
+#endif
+
+  // A line with text from right to left. Its parts, also each space, get their
+  // places from left to right by the levels (rule L2); then they go to the page
+  // in the sequence of the text, as bookmarks and clippings read it.
+  bool placeBidi(const LineRec& rec, int32_t x16, int32_t all16, uint32_t gaps, int32_t maxWidth, int32_t leftover, int16_t& baselineY) {
+    struct Part {
+      Seg seg;
+      bool space;
+      int32_t width16;
+      int32_t kern16;  // to the part before it, when they stand side by side
+      int32_t x16;
+    };
+    constexpr uint32_t kMost = 64;
+    auto* parts = static_cast<Part*>(malloc(kMost * sizeof(Part)));
+    if (parts == nullptr) {
+      failed_ = true;
+      return false;
+    }
+    uint32_t end = rec.end;
+    while (end > rec.start + 1 && parText_[end - 1] == ' ') --end;  // L1: they would push the text over the edge
+    uint32_t n = 0;
+    const auto add = [&](uint32_t from, uint32_t to, bool space) {
+      if (to <= from) return;
+      if (n == kMost) {  // keep the text
+        parts[n - 1].seg.end = to;
+        parts[n - 1].space = false;
+        return;
+      }
+      parts[n++] = {{from, to, &spanAt(from), static_cast<uint8_t>(levels_[from] & kBidiLevelMask), false, false, false, false, focusExtra(from), &spanAt(from)},
+                    space, 0, 0, 0};
+    };
+    uint32_t from = rec.start, before = 0;
+    for (uint32_t i = rec.start; i < end;) {
+      const uint32_t at = i;
+      const Span& span = spanAt(at);
+      const uint32_t cp = decodeShaped(end, i, span);
+      const bool space = cp == ' ';
+      const bool edge = at > from && (&span != &spanAt(from) || ((levels_[at] ^ levels_[from]) & kBidiLevelMask) != 0 || focusExtra(at) != focusExtra(from) ||
+                                      cp >= kShapedBase || before >= kShapedBase || inlineFor(cp) != nullptr || inlineFor(before) != nullptr || at - from >= 240 ||
+                                      (para_.preserved && before == ' ' && placeStepAt(at)) || (genCount_ > 0 && genEdge(at)) || (rubyCount_ > 0 && rubyEdge(at)));
+      if (edge || space) {
+        add(from, at, false);
+        from = at;
+      }
+      if (space) {
+        add(at, i, true);
+        from = i;
+      }
+      before = cp;
+    }
+    add(from, end, false);
+
+    uint32_t spaces = 0;
+    for (uint32_t k = 0; k < n; ++k) spaces += parts[k].space;
+    if (all16 > 0 && spaces != gaps && spaces > 0) gaps = spaces;  // two scripts in one line: only the spaces grow
+    const int32_t perGap = spaces > 0 ? all16 / static_cast<int32_t>(gaps) : 0;
+    int32_t rest = spaces > 0 ? all16 % static_cast<int32_t>(gaps) : 0;
+    uint32_t lastCp = 0;
+    uint8_t most = 0;
+    uint8_t order[kMost];
+    for (uint32_t k = 0; k < n; ++k) {
+      Part& p = parts[k];
+      order[k] = static_cast<uint8_t>(k);
+      if (p.seg.level > most) most = p.seg.level;
+      uint32_t prev = 0;
+      for (uint32_t i = p.seg.start; i < p.seg.end;) {
+        const uint32_t cp = decodeShaped(p.seg.end, i, *p.seg.span);
+        if (prev == 0 && k > 0 && !p.space && lastCp != 0 && cp < kShapedBase && sameFont(*parts[k - 1].seg.span, parts[k - 1].seg.extraFlags, *p.seg.span, p.seg.extraFlags)) {
+          p.kern16 = kerning16For(lastCp, cp, spanSizePx(*p.seg.span), static_cast<uint8_t>(p.seg.span->flags | p.seg.extraFlags));
+        }
+        p.width16 += advance16For(cp, prev, *p.seg.span, p.seg.extraFlags);
+        prev = cp;
+      }
+      lastCp = p.space || prev >= kShapedBase ? 0 : prev;
+      if (p.seg.start == p.seg.span->start && p.seg.span->marginBeforeRootPct > 0) p.width16 += marginBeforePx(*p.seg.span) * 16;
+      if (p.space) {
+        p.width16 += perGap + (rest > 0 ? 1 : 0);
+        if (rest > 0) --rest;
+      }
+    }
+    const bool hyphen = (rec.flags & kLineHyphen) != 0;
+    if (hyphen) parts[n - 1].width16 += params_.font->advance('-', spanSizePx(*parts[n - 1].seg.span), parts[n - 1].seg.span->flags) * 16;
+    for (uint8_t level = most; level > 0; --level) {
+      for (uint32_t a = 0; a < n;) {
+        uint32_t b = a;
+        while (b < n && parts[order[b]].seg.level >= level) ++b;
+        std::reverse(order + a, order + b);
+        a = b + 1;
+      }
+    }
+    for (uint32_t v = 0; v < n; ++v) {
+      Part& p = parts[order[v]];
+      if (v > 0) {
+        const uint32_t a = order[v - 1], b = order[v];
+        if (a + 1 == b) x16 += p.kern16;
+        else if (b + 1 == a) x16 += parts[a].kern16;
+      }
+      p.x16 = x16;
+      x16 += p.width16;
+    }
+#if !defined(ARDUINO)
+    probeLine(rec, maxWidth, leftover, gaps);
+#else
+    (void)maxWidth, (void)leftover;
+#endif
+    bool ok = true;
+    for (uint32_t k = 0; ok && k < n; ++k) {
+      const Part& p = parts[k];
+      if (p.space) continue;
+      int32_t at16 = p.x16;
+      if (p.seg.start == p.seg.span->start && p.seg.span->marginBeforeRootPct > 0) at16 += marginBeforePx(*p.seg.span) * 16;
+      uint32_t next = k + 1;
+      while (next < n && parts[next].space) ++next;
+      const auto linesOf = [](const Span& s) { return static_cast<uint8_t>((s.flags & StyleUnderline) | (s.lineThrough ? kStyleLineThrough : 0)); };
+      lineGoesOn_ = next < n && (linesOf(*p.seg.span) & linesOf(*parts[next].seg.span) & linesOf(*parts[next - 1].seg.span)) != 0;
+      joinCp_ = 0;
+      ok = emitSeg(p.seg, hyphen && k + 1 == n, baselineY, at16);
+    }
+    for (uint8_t r = 0; ok && r < rubyCount_; ++r) {
+      if (ruby_[r].placed || ruby_[r].from < rec.start || ruby_[r].from >= rec.end) continue;
+      int32_t left = INT32_MAX, right = 0;
+      for (uint32_t k = 0; k < n; ++k) {
+        if (parts[k].seg.end <= ruby_[r].from || parts[k].seg.start >= ruby_[r].to) continue;
+        left = std::min(left, parts[k].x16);
+        right = std::max(right, parts[k].x16 + parts[k].width16);
+      }
+      ok = left == INT32_MAX || placeRuby(ruby_[r], left, right, baselineY);
+    }
+    free(parts);
+    return ok;
   }
 
   uint16_t placeInPage(uint32_t byte, uint32_t end) const {
@@ -4298,10 +4434,8 @@ class LayoutEngine : public XmlHandler {
       segWidth += advance16For(cp2, prevShaped, *sg.span, sg.extraFlags);
       prevShaped = cp2;
       if (noGlyph) continue;
-      if (sg.level & 1) cp2 = bidiMirror(cp2);
       outLen += encodeUtf8(cp2, copy + outLen);
     }
-    if ((sg.level & 1) && outLen > 1) reverseUtf8(copy, outLen);  // store visual order (L2)
     if (addHyphen && shapedCount == 0) {
       copy[outLen++] = '-';
       if (stepCount < kMaxRunSteps && shown < 256) {
@@ -4338,9 +4472,11 @@ class LayoutEngine : public XmlHandler {
                           spanSizePx(*sg.span),
                           runFlags,
                           shapedCount > 0 ? kShapedRun : static_cast<int8_t>(letterSpacingQ(*sg.span)),
-                          placeInPage(sg.start, sg.end)};
+                          placeInPage(sg.start, sg.end),
+                          nullptr, 0, false, false, false};
     runs_[runCount_ - 1].lineGoesOn = lineGoesOn_;
     runs_[runCount_ - 1].startsLine = startsLine_;
+    runs_[runCount_ - 1].rtl = (sg.level & 1) != 0 && shapedCount == 0;
     startsLine_ = false;
     if (sg.span->link != 0) {
       const char* target = linkPool_ + linkPath_[sg.span->link - 1];
@@ -4958,7 +5094,7 @@ class LayoutEngine : public XmlHandler {
   uint16_t spanCount_ = 0;
   uint32_t pendingMarginRootPct_ = 0;
   uint32_t lineCount_ = 0;
-  ParaStyle para_{100, StyleNone, TextAlign::Left, 0, 0, 0, 0, 0, 40};
+  ParaStyle para_{100, StyleNone, TextAlign::Start, 0, 0, 0, 0, 0, 40};
   bool pendingSpace_ = false;
   bool continued_ = false;
 
@@ -5075,6 +5211,7 @@ class LayoutEngine : public XmlHandler {
     }
     if (atStart && !stack_[stackTop_].listInside) para_.hangPx = static_cast<int16_t>((width16 + 8) >> 4);
     if (atStart) markerEnd_ = parLen_;
+    for (uint8_t k = 0; atStart && k < dirMarkCount_; ++k) dirMarks_[k].at = static_cast<uint16_t>(parLen_);  // the number is before <span dir>
     keepPlaces_ = false;
     pendingMarkerLen_ = 0;
   }
@@ -5082,6 +5219,7 @@ class LayoutEngine : public XmlHandler {
   // --- XOReader: table columns ----------------------------------------------
 
   struct TableState {
+    bool rtl;                  // the first column is at the right
     int16_t marginBottomPx;  // XOReader: the table's CSS bottom margin, carried after it
     int16_t lastRowH;        // XOReader: the height of the last row laid out on one page (0: none yet)
     uint8_t cols;   // 0 = not laid out as columns (cells stack)
@@ -5183,6 +5321,7 @@ class LayoutEngine : public XmlHandler {
       t.cols = cols;
       for (int k = 0; k < 4; ++k) t.box[k] = decl.borderPx(k) > 0 ? static_cast<uint8_t>(decl.borderPx(k)) : 0;
       t.firstRow = true;
+      t.rtl = stack_[stackTop_].dir == kDirRtl || (stack_[stackTop_].dir == kDirUnset && bookRtl_);
       t.baseLeft = stack_[stackTop_].insetPx;
       t.baseRight = stack_[stackTop_].rightInsetPx;
       t.avail = static_cast<int16_t>(params_.pageWidth - params_.marginLeft - params_.marginRight - t.baseLeft -
@@ -5287,10 +5426,11 @@ class LayoutEngine : public XmlHandler {
       fixColumn(*t, k, decl.widthPct > 0 && decl.widthPct < 90 ? decl.widthPct / span : 0, padL + padR, sizePx);
     }
     ElemState& s = stack_[stackTop_];
-    if (s.align == TextAlign::Justify) s.align = TextAlign::Left;  // a column is too narrow for even gaps
-    s.insetPx = static_cast<int16_t>(t->baseLeft + t->x[c] + padL);
+    if (s.align == TextAlign::Justify) s.align = TextAlign::Start;  // a column is too narrow for even gaps
     const uint8_t last = static_cast<uint8_t>(c + span - 1);
-    s.rightInsetPx = static_cast<int16_t>(t->baseRight + (t->avail - t->x[last] - t->w[last]) + padR);
+    const int32_t start = t->x[c], rest = t->avail - t->x[last] - t->w[last];  // beside the cell
+    s.insetPx = static_cast<int16_t>(t->baseLeft + (t->rtl ? rest : start) + padL);
+    s.rightInsetPx = static_cast<int16_t>(t->baseRight + (t->rtl ? start : rest) + padR);
     if (span > 1) {
       // The lines of the columns end above this row and go on below it.
       if (t->skip == 0 && t->vActive && pageCount_ == t->rowTopPage) {
@@ -5300,10 +5440,11 @@ class LayoutEngine : public XmlHandler {
       for (uint8_t k = c + 1; k <= last; ++k) t->skip = static_cast<uint16_t>(t->skip | 1u << k);
     }
     // Borders of this cell: column edges and the row's lines (collapsed).
-    if (decl.borderPx(3) > 0) t->edge[c] = maxU8(t->edge[c], decl.borderPx(3));
-    if (decl.borderPx(1) > 0) t->edge[last + 1] = maxU8(t->edge[last + 1], decl.borderPx(1));
-    if (c == 0) t->edge[0] = maxU8(t->edge[0], t->box[3]);
-    if (last + 1 == t->cols) t->edge[last + 1] = maxU8(t->edge[last + 1], t->box[1]);
+    const int first = t->rtl ? 1 : 3, second = t->rtl ? 3 : 1;  // the sides in the sequence of the columns
+    if (decl.borderPx(first) > 0) t->edge[c] = maxU8(t->edge[c], decl.borderPx(first));
+    if (decl.borderPx(second) > 0) t->edge[last + 1] = maxU8(t->edge[last + 1], decl.borderPx(second));
+    if (c == 0) t->edge[0] = maxU8(t->edge[0], t->box[first]);
+    if (last + 1 == t->cols) t->edge[last + 1] = maxU8(t->edge[last + 1], t->box[second]);
     if (decl.borderPx(0) > 0) t->rowTopLine = maxU8(t->rowTopLine, decl.borderPx(0));
     if (decl.borderPx(2) > 0) t->rowBottomLine = maxU8(t->rowBottomLine, decl.borderPx(2));
     if (!t->vActive && hasEdges(*t)) {
@@ -5351,7 +5492,8 @@ class LayoutEngine : public XmlHandler {
     for (uint8_t k = 0; k <= t.cols && k < 9; ++k) {
       const uint8_t w = t.edge[k];
       if (w == 0 || (t.skip >> k & 1) != 0) continue;
-      const int32_t x = k == 0 ? left : k == t.cols ? left + t.avail - w : left + t.x[k] - w / 2;
+      int32_t x = k == 0 ? left : k == t.cols ? left + t.avail - w : left + t.x[k] - w / 2;
+      if (t.rtl) x = 2 * left + t.avail - x - w;
       addRuleBox(x, t.vStartY, w, endY - t.vStartY);
     }
   }
@@ -5530,7 +5672,7 @@ class LayoutEngine : public XmlHandler {
       uint8_t end = k;
       while (end + 1 < t.cols && end < 7 && (not_ >> (end + 1) & 1) == 0) ++end;
       const int32_t right = end + 1 == t.cols ? t.avail : t.x[end] + t.w[end];
-      addRuleBox(left + t.x[k], y, right - t.x[k], height);
+      addRuleBox(t.rtl ? left + t.avail - right : left + t.x[k], y, right - t.x[k], height);
       k = static_cast<uint8_t>(end + 1);
     }
   }
@@ -5747,15 +5889,18 @@ class LayoutEngine : public XmlHandler {
     }
     runs_[runCount_++] = {text,
                           static_cast<uint16_t>(len),
-                          static_cast<int16_t>(params_.marginLeft + para_.indentPx),
+                          static_cast<int16_t>(paraRtl_ ? params_.pageWidth - params_.marginRight - para_.rightIndentPx - para_.dropCapW + paragraphSizePx() / 4
+                                                        : params_.marginLeft + para_.indentPx),
                           static_cast<int16_t>(pageY_ + baselineOffset(gridPx_) + (para_.dropCapLines - 1) * lineHeight),
                           para_.dropCapPx,
                           static_cast<uint8_t>(para_.baseFlags & ~(kStyleSmallCaps | kStyleAllSmallCaps)),
                           0,
                           static_cast<uint16_t>(dropCapNoPlace_ != 2 && dropCapPlace_ - pageFirstChar_ < PageTextRun::kNoPlace
                                                     ? dropCapPlace_ - pageFirstChar_
-                                                    : PageTextRun::kNoPlace)};
+                                                    : PageTextRun::kNoPlace),
+                          nullptr, 0, false, false, false};
     runs_[runCount_ - 1].startsLine = startsLine_;
+    runs_[runCount_ - 1].rtl = paraRtl_;
     startsLine_ = false;
     dropCapBottomY_ = pageY_ + para_.dropCapBeside * lineHeight;
     dropCapPage_ = pageCount_;
@@ -5792,7 +5937,7 @@ class LayoutEngine : public XmlHandler {
     return TextAlign::Inherit;
   }
 
-  CssDecl cssCascade(const CssDecl* inlineDecl, bool widths = true, TextAlign align = TextAlign::Inherit) {
+  CssDecl cssCascade(const CssDecl* inlineDecl, bool widths = true, TextAlign align = TextAlign::Inherit, bool rtl = false) {
     CssContext ctx;
     ctx.path = cssPath_;
     ctx.depth = cssDepth_;
@@ -5802,7 +5947,7 @@ class LayoutEngine : public XmlHandler {
     ctx.hasCount = hasArgCount_;
     const CssStylesheet* sheets[4] = {&uaSheet_, params_.userStylesheet, params_.stylesheet,
                                       chapterSheet_.ruleCount > 0 ? &chapterSheet_ : nullptr};
-    const CssDecl d = cascadeFor(sheets, 4, ctx, inlineDecl, kPseudoNone, align);
+    const CssDecl d = cascadeFor(sheets, 4, ctx, inlineDecl, kPseudoNone, align, rtl);
     return widths ? withWidths(d) : d;
   }
   // Margins and padding in % of the container's width, as % of em (kCssOfWidth).

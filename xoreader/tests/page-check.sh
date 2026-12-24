@@ -16,6 +16,7 @@ trap 'rm -rf "$D"' EXIT
 python3 -I tests/css21/make.py "$D/css21.epub"
 python3 -I tests/dropcaps/make.py "$D/dropcaps.epub"
 cp build/se-features/test-author_xoreader-feature-test.epub "$D/feature.epub"
+python3 -I tests/bidi/make.py "$D/bidi.epub"
 # A complete book in one chapter file: 1.4 MB, more than 4,096 pages.
 python3 -I - "$D/onefile.epub" "$D/css21.epub" <<'P'
 import sys, zipfile
@@ -35,6 +36,10 @@ for book in css21 dropcaps feature; do
     { "$BIN/xo-check" --cpfont "$FONT" --size "$size" --out "$D/$book-$size" "$D/$book.epub" >"$D/$book-$size.txt" 2>&1 ||
       echo "E xo-check failed" >>"$D/$book-$size.txt"; } &
   done
+done
+for size in 10 14 20; do  # Hebrew, when the font with these letters is here
+  [ -d out/x4-fonts/XO-Bitter-CJK ] || break
+  "$BIN/xo-check" --cpfont out/x4-fonts/XO-Bitter-CJK --size "$size" --out "$D/bidi-$size" "$D/bidi.epub" >"$D/bidi-$size.txt" 2>&1 &
 done
 for tracking in -5 5; do
   "$BIN/xo-check" --cpfont "$FONT" --tracking "$tracking" --out "$D/css21-tracking$tracking-14" "$D/css21.epub" >"$D/css21-tracking$tracking-14.txt" 2>&1 &

@@ -127,7 +127,7 @@ scripts/gen-builtin-sheet.sh --check
 
 echo "== font sizes"
 c++ -std=c++17 -O1 -Iengine/font -Iengine/FreeInkBook/include -I../freeink-sdk/libs/font/FreeInkFont/include \
-  tests/fonts-engine/sizes.cpp build/xo/obj/CpFont.o build/xo/obj/Ot*.o -o build/xo/bin/font-sizes
+  tests/fonts-engine/sizes.cpp build/xo/obj/CpFont.o build/xo/obj/Bidi.o build/xo/obj/Ot*.o -o build/xo/bin/font-sizes
 build/xo/bin/font-sizes | sed 's/^/   /'
 build/xo/bin/font-sizes >/dev/null || fail=1
 
@@ -138,6 +138,14 @@ build/xo/bin/prepare-plan || fail=1
 echo "== hyphenation"
 c++ -std=c++17 -O1 -Wall -Wextra -Iengine/FreeInkBook/include tests/hyphenation/words.cpp build/xo/obj/Hyphenator.o build/xo/obj/Languages.o -o build/xo/bin/hyph-words
 build/xo/bin/hyph-words || fail=1
+
+echo "== text from right to left"
+if [ -f out/unicode/BidiTest.txt ]; then
+  c++ -std=c++17 -O2 -Wall -Wextra -fsanitize=address,undefined -Iengine/FreeInkBook/include tests/bidi/bidi.cpp engine/FreeInkBook/src/text/Bidi.cpp -o build/xo/bin/bidi &&
+    build/xo/bin/bidi out/unicode/BidiCharacterTest.txt out/unicode/BidiTest.txt || fail=1
+else
+  echo "   NOT TESTED: no test files of Unicode. Get them once: tests/bidi/get.sh"
+fi
 
 echo "== letters with separate marks"
 tests/marks/run.sh out/fonts/XO-Bitter out/fonts/XO-NotoSans || fail=1

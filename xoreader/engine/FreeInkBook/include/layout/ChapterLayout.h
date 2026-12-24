@@ -61,7 +61,7 @@ struct LayoutParams {
   // Typography (Phase 4).
   uint16_t lineSpacingPct = 100;                 // line height multiplier (CrossPoint parity)
   uint16_t paragraphSpacingPct = 100;            // scales block margins (0 = compact)
-  TextAlign defaultAlign = TextAlign::Left;      // body alignment when CSS is silent
+  TextAlign defaultAlign = TextAlign::Start;     // body alignment when CSS is silent
   uint8_t orphanLines = 2;                       // min paragraph lines at a page bottom
   uint8_t widowLines = 2;                        // min paragraph lines carried over
   bool embeddedStyles = true;                    // honor chapter <style> blocks
@@ -110,6 +110,9 @@ struct LineIntent {
   uint32_t gaps;
   bool justified;     // the paragraph's alignment
   bool last;          // of the paragraph, or before a <br>
+  bool bidi;          // some text stands from right to left
+  bool rtl;           // the line starts at the right
+  int32_t left;       // where the line can start, without the indent
 };
 extern void (*lineProbe)(const LineIntent& line);
 #endif
@@ -139,7 +142,12 @@ struct PageTextRun {
   // XOReader: a paragraph starts here, or a line behind a <br>: a clipping has a new line.
   bool startsLine = false;
   // The underline or line-through goes on over the gap to the next run.
-  bool lineGoesOn = false;
+  bool lineGoesOn : 1;
+  // Hebrew and Arabic: the first character stands at the right end, and the
+  // pen moves to the left. `x` is the left end, as in other runs, and the text
+  // is in reading order. Brackets are drawn mirrored (bidi::mirror).
+  // One byte with lineGoesOn: a page has up to 304 runs.
+  bool rtl : 1;
 };
 
 // One placed image. `href` is the container path of the image entry,

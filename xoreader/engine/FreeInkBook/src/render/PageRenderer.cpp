@@ -1,6 +1,7 @@
 // FreeInkBook — Page → 1bpp framebuffer compositor.
 
 #include "render/PageRenderer.h"
+#include "text/Bidi.h"
 #include "text/MissingGlyph.h"
 
 #include <string.h>
@@ -347,6 +348,27 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
     const PageTextRun& run = page.runs[r];
     if (run.styleFlags & kStyleInvisible) continue;  // XOReader: visibility: hidden keeps only its space
     int32_t pen16 = run.x * 16;  // XOReader: pen position in 1/16 px
+    // XOReader: text from right to left starts at its right end.
+    const auto advanceOf = [&](uint32_t cp) {
+      int32_t w = fine != nullptr ? fine->advance16(cp, run.sizePx, run.styleFlags) : fonts.advance(cp, run.sizePx, run.styleFlags) * 16;
+      if (w == 0 && missingGlyph::showsBox(cp)) {  // no font has it: a box, as in the layout
+        uint8_t flags = 0;
+        RenderFont* font = fonts.fontFor(cp, run.styleFlags, &flags);
+        if (font == nullptr || font->rasterize(cp, run.sizePx) == nullptr) w = missingGlyph::advance16(run.sizePx);
+      }
+      return w + run.letterSpacingQ * 4;
+    };
+    int32_t rightEnd16 = pen16;
+    if (run.rtl) {
+      uint32_t before = 0;
+      for (uint32_t at = 0; at < run.len;) {
+        const uint32_t cp = decodeUtf8(run.text, run.len, at);
+        if (before != 0) rightEnd16 += fine != nullptr ? fine->kerning16(before, cp, run.sizePx, run.styleFlags) : fonts.kerning(before, cp, run.sizePx, run.styleFlags) * 16;
+        rightEnd16 += advanceOf(cp);
+        before = cp;
+      }
+      pen16 = rightEnd16;
+    }
     uint32_t i = 0;
     uint32_t prev = 0;
     LetterBox letter;
@@ -366,15 +388,16 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
       } else if (kernSkip != UINT32_MAX) {
         --kernSkip;
       }
-      if (prev != 0 && run.kerns != nullptr) {
-        pen16 += storedKern;
-      } else if (prev != 0) {
-        pen16 += fine != nullptr ? fine->kerning16(prev, cp, run.sizePx, run.styleFlags)
-                                 : fonts.kerning(prev, cp, run.sizePx, run.styleFlags) * 16;
+      if (prev != 0) {
+        const int32_t kern = run.kerns != nullptr ? storedKern
+                             : fine != nullptr    ? fine->kerning16(prev, cp, run.sizePx, run.styleFlags)
+                                                  : fonts.kerning(prev, cp, run.sizePx, run.styleFlags) * 16;
+        pen16 += run.rtl ? -kern : kern;
       }
+      if (run.rtl) pen16 -= advanceOf(cp);
       const int32_t penX = pen16 >= 0 ? (pen16 + 8) >> 4 : -((-pen16 + 8) >> 4);
       uint8_t faceFlags = 0;
-      const uint32_t drawn = monoBlock::glyphFor(cp, run.styleFlags);
+      const uint32_t drawn = monoBlock::glyphFor(run.rtl ? bidi::mirror(cp) : cp, run.styleFlags);
       RenderFont* font = fonts.fontFor(drawn, run.styleFlags, &faceFlags);
       const GlyphBitmap* glyph = font != nullptr ? font->rasterize(drawn, run.sizePx) : nullptr;
       if (glyph == nullptr && cp != ' ' && cp != 0xA0) {
@@ -426,38 +449,52 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
             }
           }
         }
-        pen16 += missingGlyph::advance16(run.sizePx) + run.letterSpacingQ * 4;
+        if (!run.rtl) pen16 += missingGlyph::advance16(run.sizePx) + run.letterSpacingQ * 4;
         prev = 0;
         continue;
       }
+      prev = cp;
+      if (run.rtl) continue;
       pen16 += fine != nullptr ? fine->advance16(cp, run.sizePx, run.styleFlags)
                                : fonts.advance(cp, run.sizePx, run.styleFlags) * 16;
       pen16 += run.letterSpacingQ * 4;  // XOReader: letter-spacing
-      prev = cp;
     }
+    if (run.rtl) pen16 = rightEnd16;
+    int32_t lineX = run.x;  // where an underline starts
     // XOReader: over the gap to the next word, when the layout says so.
     const auto lineEnd = [&](uint8_t line) {
       const int32_t end = (pen16 + 8) >> 4;
       if (!run.lineGoesOn || r + 1 >= page.runCount) return end;
       const PageTextRun& next = page.runs[r + 1];
+      if (next.baselineY == run.baselineY && (next.styleFlags & line) != 0 && next.x < run.x) {  // the text goes on at the left
+        int32_t nextEnd16 = next.x * 16;
+        uint32_t before = 0;
+        for (uint32_t at = next.letterSpacingQ == kShapedRun ? next.len : 0; at < next.len;) {
+          const uint32_t cp = decodeUtf8(next.text, next.len, at);
+          if (fine != nullptr) nextEnd16 += (before != 0 ? fine->kerning16(before, cp, next.sizePx, next.styleFlags) : 0) + fine->advance16(cp, next.sizePx, next.styleFlags) + next.letterSpacingQ * 4;
+          before = cp;
+        }
+        if (fine != nullptr && nextEnd16 / 16 < run.x && run.x - nextEnd16 / 16 < run.sizePx * 4) lineX = nextEnd16 / 16;
+        return end;
+      }
       return next.baselineY == run.baselineY && (next.styleFlags & line) != 0 && next.x > end ? static_cast<int32_t>(next.x) : end;
     };
     if (run.styleFlags & kStyleLineThrough) {  // XOReader: at about half the height of small letters
       const int32_t y = run.baselineY - run.sizePx / 4;
       const int32_t thickness = run.sizePx >= 28 ? 2 : 1;
       const int32_t endX = lineEnd(kStyleLineThrough);
-      add(nullptr, run.x, y, endX - run.x, thickness, 1);
+      add(nullptr, lineX, y, endX - lineX, thickness, 1);
       for (int32_t t = 0; t < thickness; ++t) {
-        for (int32_t x = run.x; x < endX; ++x) inkPixel(target, x, y + t, 255);
+        for (int32_t x = lineX; x < endX; ++x) inkPixel(target, x, y + t, 255);
       }
     }
     if (run.styleFlags & StyleUnderline) {
       const int32_t y = run.baselineY + (run.sizePx >= 24 ? 3 : 2);
       const int32_t thickness = run.sizePx >= 28 ? 2 : 1;
       const int32_t endX = lineEnd(StyleUnderline);
-      add(nullptr, run.x, y, endX - run.x, thickness, 1);
+      add(nullptr, lineX, y, endX - lineX, thickness, 1);
       for (int32_t t = 0; t < thickness; ++t) {
-        for (int32_t x = run.x; x < endX; ++x) inkPixel(target, x, y + t, 255);
+        for (int32_t x = lineX; x < endX; ++x) inkPixel(target, x, y + t, 255);
       }
     }
   }

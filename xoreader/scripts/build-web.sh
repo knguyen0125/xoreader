@@ -31,7 +31,7 @@ for src in "$BOOK"/src/vendor/{miniz_impl,expat_xmlparse,expat_xmlrole,expat_xml
   emcc "${FLAGS[@]}" -std=c99 -c "$src" -o "$OUT/obj/$(basename "$src" .c).o" & JOBS+=($!)
 done
 for src in "$BOOK"/src/{FreeInkBook,BookCatalog}.cpp "$BOOK"/src/epub/{ZipCatalog,XmlSax,PackageParsers,ImageProbe}.cpp \
-  "$BOOK"/src/text/{EntityFilter,Hyphenator}.cpp "$BOOK/src/css/Css.cpp" "$BOOK/src/layout/ChapterLayout.cpp" \
+  "$BOOK"/src/text/{EntityFilter,Hyphenator,Languages,Compose,Bidi}.cpp "$BOOK/src/css/Css.cpp" "$BOOK/src/layout/ChapterLayout.cpp" \
   "$BOOK/src/cache/PageCache.cpp" "$BOOK"/src/render/{ImageRenderer,PageRenderer}.cpp "$FONT/src/TtfFont.cpp" \
   "$ROOT"/sim/core/{host_storage,reader,panel,book_index}.cpp "$ROOT/engine/font/CpFont.cpp" "$ROOT/sim/web/xo_web.cpp"; do
   em++ "${FLAGS[@]}" -std=c++17 -c "$src" -o "$OUT/obj/$(basename "$src" .cpp).o" & JOBS+=($!)

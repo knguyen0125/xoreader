@@ -28,6 +28,7 @@
 // scripts/check-pages.py runs it on many books.
 #include "../core/reader.h"
 
+#include <text/Bidi.h>
 #include <text/MissingGlyph.h>
 
 #include <algorithm>
@@ -136,17 +137,27 @@ class Checker {
       const auto it = intents.find(page.firstChar + run.place);
       if (it != intents.end()) intent = &it->second;
     }
+    // "3" and "." of a list number, in text from right to left.
+    if (intent == nullptr && run.place == PageTextRun::kNoPlace && !lines_.empty() && lines_.back().intent == nullptr && !lines_.back().letters.empty() &&
+        lines_.back().baseline == run.baselineY && std::abs(run.x - lines_.back().x) < run.sizePx * 3) {
+      return;
+    }
     if (intent == nullptr && !lines_.empty()) {
       const Line& last = lines_.back();
       // Another table cell. One that starts with generated text ("(") has no place.
       const bool beside = last.intent != nullptr && run.x > last.x + last.intent->width + (run.place == PageTextRun::kNoPlace ? -1 : 2);
       if (!beside && std::abs(run.baselineY - last.baseline) < std::max<int>(last.size, run.sizePx) * 2 / 3 &&
-          run.x * 16 >= last.end16() - last.size * 6) {  // kerning can move it back, as in P.’s
+          (run.x * 16 >= last.end16() - last.size * 6 || (last.intent != nullptr && last.intent->bidi))) {  // kerning can move it back, as in P.’s
         return;
       }
     }
     // Generated text at the start of a line has no place: the line is known at
     // the first run that has one.
+    if (intent != nullptr && !lines_.empty() && lines_.back().intent == nullptr && !lines_.back().letters.empty() &&
+        lines_.back().baseline == run.baselineY && intent->bidi && std::abs(run.x - lines_.back().x) < intent->width + run.sizePx * 3) {
+      lines_.back().intent = intent;
+      return;
+    }
     if (intent != nullptr && !lines_.empty() && lines_.back().intent == nullptr && !lines_.back().letters.empty() &&
         lines_.back().baseline == run.baselineY && run.x * 16 >= lines_.back().end16() - run.sizePx * 6 && run.x * 16 <= lines_.back().end16() + run.sizePx * 48) {
       lines_.back().intent = intent;
@@ -203,12 +214,27 @@ class Checker {
     return *ink;
   }
 
+  int32_t widthOf(uint32_t cp, const PageTextRun& run) {
+    const Ink& ink = inkOf(run.rtl ? bidi::mirror(cp) : cp, run.sizePx, run.styleFlags);
+    if (!ink.known && missingGlyph::showsBox(cp)) return missingGlyph::advance16(run.sizePx) + run.letterSpacingQ * 4;
+    return family_->fine()->advance16(cp, run.sizePx, run.styleFlags) + run.letterSpacingQ * 4;
+  }
+
   // The pen moves as in PageRenderer::renderText.
   bool draw(const PageTextRun& run, const Page& page) {
     if (run.styleFlags & kStyleInvisible) return true;
     Line& line = lines_.back();
     const auto id = static_cast<uint16_t>(lines_.size());
     int32_t pen16 = run.x * 16;
+    if (run.rtl) {  // from its right end to the left
+      uint32_t before = 0;
+      for (uint32_t i = 0; i < run.len;) {
+        const uint32_t cp = decode(run.text, run.len, i);
+        if (before != 0) pen16 += family_->fine()->kerning16(before, cp, run.sizePx, run.styleFlags);
+        pen16 += widthOf(cp, run);
+        before = cp;
+      }
+    }
     uint32_t prev = 0;
     uint16_t kernAt = 0;
     uint32_t skip = run.kernCount > 0 ? run.kerns[0] : UINT32_MAX;
@@ -240,25 +266,29 @@ class Checker {
       } else if (skip != UINT32_MAX) {
         --skip;
       }
-      if (prev != 0) pen16 += run.kerns != nullptr ? kern : family_->fine()->kerning16(prev, cp, run.sizePx, run.styleFlags);
+      if (prev != 0) {
+        if (run.kerns == nullptr) kern = family_->fine()->kerning16(prev, cp, run.sizePx, run.styleFlags);
+        pen16 += run.rtl ? -kern : kern;
+      }
+      if (run.rtl) pen16 -= widthOf(cp, run);
       const int32_t penX = pen16 >= 0 ? (pen16 + 8) >> 4 : -((-pen16 + 8) >> 4);
-      const Ink& ink = inkOf(cp, run.sizePx, run.styleFlags);
+      const Ink& ink = inkOf(run.rtl ? bidi::mirror(cp) : cp, run.sizePx, run.styleFlags);
       const int32_t from16 = pen16;
       if (!ink.known && missingGlyph::showsBox(cp)) {
         ++missing[cp];
         char name[16];
         snprintf(name, sizeof(name), "U+%04X", cp);
         add("missing", penX, run.baselineY - run.sizePx, run.sizePx, run.sizePx, name);
-        pen16 += missingGlyph::advance16(run.sizePx) + run.letterSpacingQ * 4;
+        if (!run.rtl) pen16 += widthOf(cp, run);
         prev = 0;
         any = true;
       } else {
         any = any || !ink.pixels.empty();
         paint(ink, penX + ink.x, run.baselineY + ink.y, id, page, line);
-        pen16 += family_->fine()->advance16(cp, run.sizePx, run.styleFlags) + run.letterSpacingQ * 4;
+        if (!run.rtl) pen16 += widthOf(cp, run);
         prev = cp;
       }
-      if (!above_) line.letters.push_back({cp, from16, pen16, (run.styleFlags & kStyleMono) != 0});
+      if (!above_) line.letters.push_back({cp, from16, run.rtl ? from16 + widthOf(cp, run) : pen16, (run.styleFlags & kStyleMono) != 0});
     }
     if (above_ && !lines_.empty()) lines_.back().reading16 = std::max(lines_.back().reading16, pen16);
     const int bottom = h_ - reader_.params().marginBottom;
@@ -292,12 +322,33 @@ class Checker {
     }
   }
 
+  // A line with text from right to left: its two ends count, and no letter
+  // stands on another one.
+  void checkBidi(const Line& line, const LineIntent& want) {
+    int32_t from16 = INT32_MAX, to16 = INT32_MIN;
+    std::vector<std::pair<int32_t, int32_t>> boxes;
+    for (const Letter& l : line.letters) {
+      if (l.cp == ' ' || l.from16 == l.to16) continue;
+      from16 = std::min(from16, l.from16), to16 = std::max(to16, l.to16);
+      boxes.push_back({l.from16, l.to16});
+    }
+    if (boxes.empty() || !images_.empty()) return;
+    const int top = line.baseline - line.size, width = (to16 - from16) / 16;
+    if (width > want.width + 4) return add("over", from16 / 16, top, width, line.size + 6, line.text);
+    if (want.justified && !want.last && want.gaps > 0 && want.leftover > 0 && width < want.width - 4) add("edge", from16 / 16, top, width, line.size + 6, line.text);
+    std::sort(boxes.begin(), boxes.end());
+    for (size_t k = 1; k < boxes.size(); ++k) {
+      if (boxes[k].first < boxes[k - 1].second - line.size * 5) return add("touch", boxes[k].first / 16, top, 16, line.size + 6, line.text);
+    }
+  }
+
   void checkLine(const Line& line, const Line* next) {
     ++lines;
     if (line.intent == nullptr || line.letters.empty()) return;
     if (next != nullptr && next->letters.empty()) next = nullptr;
     ++checked;
     const LineIntent& want = *line.intent;
+    if (want.bidi) return checkBidi(line, want);
     // The end of the last letter that is no space.
     int32_t end16 = line.x * 16;
     for (const Letter& l : line.letters) {

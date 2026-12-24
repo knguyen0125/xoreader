@@ -45,7 +45,7 @@ std::string userStylesheetText(const Options& o) {
   const std::string align = bare(o.align);
   if (align == "justify" || align == "left") {
     css += forced(o.align) ? "body, p, li" : "body";
-    css += " { text-align: " + align + imp(o.align) + "; }\n";
+    css += " { text-align: " + (align == "left" ? std::string("start") : align) + imp(o.align) + "; }\n";
   }
   if (bare(o.indent) != "book") css += "p { text-indent: " + bare(o.indent) + "em" + imp(o.indent) + "; }\n";
   if (bare(o.paraSpace) != "book") {
@@ -381,7 +381,7 @@ bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& op
   params_.repeatTableHeader = options_.repeatTableHeader;
   // The built-in root alignment is left, as in browsers; the reader's
   // alignment comes from the user stylesheet.
-  params_.defaultAlign = TextAlign::Left;
+  params_.defaultAlign = TextAlign::Start;
   params_.fine = family_->fine();
   language_ = book_.language()[0] != '\0' ? book_.language() : "en";
   params_.language = language_.c_str();

@@ -37,7 +37,8 @@
 namespace freeink {
 namespace book {
 
-enum class TextAlign : uint8_t { Inherit = 0, Left, Right, Center, Justify };
+// Start, End (XOReader): left and right in most books, right and left in Hebrew ones.
+enum class TextAlign : uint8_t { Inherit = 0, Left, Right, Center, Justify, Start, End };
 
 // XOReader: pseudo-elements, as bits of CssCompound::firstChild.
 enum CssPseudo : uint8_t { kPseudoNone = 0, kPseudoFirstLetter = 2, kPseudoBefore = 4, kPseudoAfter = 8, kPseudoMask = 14 };
@@ -129,6 +130,8 @@ struct CssDecl {
   int16_t marginTopNegPct = -1;     // XOReader: as marginLeftNegPct
   int16_t marginBottomNegPct = -1;
   int16_t maxWidthEm = -1;          // XOReader: -1 unset or a %; max-width in % of em
+  int8_t direction = -1;            // XOReader: -1 unset, 0 ltr, 1 rtl (inherited)
+  int8_t unicodeBidi = -1;          // XOReader: -1 unset, 0 normal, 1 embed or isolate, 2 with override, 3 plaintext
   // XOReader: properties that go back to "unset" before the others here apply:
   // inherit, unset and width: auto, over a rule of less weight.
   enum Reset : uint32_t {
@@ -322,7 +325,8 @@ uint32_t cssHashLower(const char* s, uint32_t len);
 CssDecl cascadeFor(const CssStylesheet* const* sheets, uint8_t sheetCount, const CssContext& ctx,
                    const CssDecl* inlineDecl,
                    uint8_t pseudo = kPseudoNone,
-                   TextAlign alignAttr = TextAlign::Inherit);  // XOReader: align="center", weaker than each rule of the book
+                   TextAlign alignAttr = TextAlign::Inherit,  // XOReader: align="center", weaker than each rule of the book
+                   bool rtl = false);  // the side margins of the built-in sheet change places
 // XOReader: which of kPseudoBefore and kPseudoAfter have a rule with text.
 uint8_t cssGeneratedText(const CssStylesheet* const* sheets, uint8_t sheetCount);
 

@@ -1,6 +1,7 @@
 #include "CpFont.h"
 
 #include <OtShaper.h>
+#include <text/Bidi.h>
 #include <text/Indic.h>
 
 #include <algorithm>
@@ -1132,6 +1133,7 @@ void CpFamily::prewarmPage(const freeink::book::Page& page) {
         k = 2;
       }
       i += k;
+      if (run.rtl) cp = freeink::book::bidi::mirror(cp);
       cp = freeink::book::monoBlock::glyphFor(cp, run.styleFlags);
       const uint32_t key = glyphKey(*f, style, cp);
       if (PageSlot* slot = findPageSlot(key)) {  // kept from an earlier page

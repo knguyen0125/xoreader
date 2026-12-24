@@ -846,15 +846,20 @@ void Reader::plainText(uint32_t cp, std::string* out) {
   }
 }
 
-// The run is stored as it is drawn, from left to right: right-to-left text is
-// in the reverse sequence.
-static bool isRightToLeft(const PageTextRun& run) {
-  if (run.letterSpacingQ == freeink::book::kShapedRun) return false;
-  for (uint32_t i = 0; i < run.len;) {
+// The width of a run in 1/16 px: the way of the pen in PageRenderer::renderText.
+static int32_t runWidth16(const PageTextRun& run, freeink::book::FineMetrics& fine) {
+  int32_t width16 = 0;
+  freeink::book::ShapedGlyph g;
+  const bool shaped = run.letterSpacingQ == freeink::book::kShapedRun;
+  for (uint32_t i = 0; shaped && freeink::book::readShaped(run.text, run.len, i, &g);) width16 += g.advance16;
+  uint32_t prev = 0;
+  for (uint32_t i = shaped ? run.len : 0; i < run.len;) {
     const uint32_t cp = decode(run.text, run.len, i);
-    if ((cp >= 0x590 && cp <= 0x8FF) || (cp >= 0xFB1D && cp <= 0xFDFF) || (cp >= 0xFE70 && cp <= 0xFEFC)) return true;
+    if (prev != 0) width16 += fine.kerning16(prev, cp, run.sizePx, run.styleFlags);
+    width16 += fine.advance16(cp, run.sizePx, run.styleFlags) + run.letterSpacingQ * 4;
+    prev = cp;
   }
-  return false;
+  return width16;
 }
 
 // The place of each character of a run, and the place after it.
@@ -871,8 +876,6 @@ void Reader::runPlaces(const PageTextRun& run, std::vector<std::pair<uint32_t, u
     const uint32_t cp = decode(run.text, run.len, i);
     letters.push_back(cp < 0xFB00 || cp > 0xFB06 ? 1 : cp == 0xFB03 || cp == 0xFB04 ? 3 : 2);
   }
-  const bool rtl = isRightToLeft(run);
-  if (rtl) std::reverse(letters.begin(), letters.end());
   const auto* step = reinterpret_cast<const uint8_t*>(run.text + run.len);
   uint32_t left = *step++;
   uint32_t at = openPage_.firstChar + run.place;
@@ -888,7 +891,6 @@ void Reader::runPlaces(const PageTextRun& run, std::vector<std::pair<uint32_t, u
     out->push_back({at, at + letters[k]});
     at += letters[k];
   }
-  if (rtl) std::reverse(out->begin(), out->end());
 }
 
 // Thai, Lao, Khmer and Myanmar: words without a space between them.
@@ -943,7 +945,8 @@ void Reader::openPageWords(std::vector<PageWord>* out) {
     }
     size_t nth = 0;  // character of the run
     // The pen moves as in PageRenderer::renderText.
-    int32_t pen16 = run.x * 16;
+    int32_t pen16 = run.x * 16 + (run.rtl ? runWidth16(run, *params_.fine) : 0);
+    int32_t end16 = pen16;  // of the last character: its far side
     uint32_t prev = 0;
     uint16_t kernAt = 0;
     uint32_t skip = run.kernCount > 0 ? run.kerns[0] : UINT32_MAX;
@@ -955,8 +958,8 @@ void Reader::openPageWords(std::vector<PageWord>* out) {
       open = false;
       word.lastRun = r;
       word.end = static_cast<uint16_t>(end);
-      word.x = static_cast<int16_t>(from16 / 16);
-      word.width = static_cast<int16_t>(pen16 / 16 - word.x + 1);
+      word.x = static_cast<int16_t>((run.rtl ? end16 : from16) / 16);
+      word.width = static_cast<int16_t>((run.rtl ? from16 : pen16) / 16 - word.x + 1);
       // The second part of a word with two styles: directly after the first.
       const auto stopBefore = [&] {  // "word।word": two words
         const PageTextRun& b = openPage_.runs[r - 1];
@@ -966,17 +969,23 @@ void Reader::openPageWords(std::vector<PageWord>* out) {
       };
       if (word.start == 0 && r > 0 && !out->empty() && !stopBefore()) {
         PageWord& w = out->back();
-        const int gap = word.x - (w.x + w.width);
+        const bool toLeft = run.rtl && openPage_.runs[r - 1].rtl;
+        const int gap = toLeft ? w.x - (word.x + word.width) : word.x - (w.x + w.width);
+        const auto join = [&] {
+          const int right = std::max(w.x + w.width, word.x + word.width);
+          w.x = std::min(w.x, word.x);
+          w.width = static_cast<int16_t>(right - w.x);
+        };
         // A drop cap and the rest of its word, on the first of its lines: one
         // word, unless the source has a space there ("A lamp"). The mark goes
         // over the letter and the rest of the word, on that line.
         const PageTextRun& cap = openPage_.runs[r - 1];
         if (w.lastRun == r - 1 && w.run == r - 1 && w.end == cap.len && cap.len <= 7 && cap.sizePx > run.sizePx * 3 / 2 &&
-            word.x > w.x && word.baselineY <= w.baselineY && w.from < w.to && word.from == w.to) {
+            (toLeft ? word.x < w.x : word.x > w.x) && word.baselineY <= w.baselineY && w.from < w.to && word.from == w.to) {
           w.lastRun = r;
           w.end = word.end;
           w.to = word.to;
-          w.width = static_cast<int16_t>(word.x + word.width - w.x);
+          join();
           w.baselineY = word.baselineY;
           w.sizePx = word.sizePx;
           return;
@@ -994,7 +1003,7 @@ void Reader::openPageWords(std::vector<PageWord>* out) {
               w.from = w.from < w.to ? std::min(w.from, word.from) : word.from;
               w.to = std::max(w.to, word.to);
             }
-            w.width = static_cast<int16_t>(word.x + word.width - w.x);
+            join();
             return;
           }
         }
@@ -1014,7 +1023,10 @@ void Reader::openPageWords(std::vector<PageWord>* out) {
       }
       const bool inWord = isWordChar(cp);
       if (!inWord || (open && isIdeograph(cp)) || (open && isIdeograph(prev))) close(at);
-      if (prev != 0) pen16 += run.kerns != nullptr ? kern : params_.fine->kerning16(prev, cp, run.sizePx, run.styleFlags);
+      if (prev != 0) {
+        if (run.kerns == nullptr) kern = params_.fine->kerning16(prev, cp, run.sizePx, run.styleFlags);
+        pen16 += run.rtl ? -kern : kern;
+      }
       if (inWord && !open) {
         open = true;
         from16 = pen16;
@@ -1026,7 +1038,9 @@ void Reader::openPageWords(std::vector<PageWord>* out) {
         word.from = places.empty() ? 0 : places[nth].first;
         word.to = places.empty() ? 0 : places[nth].second;
       }
-      pen16 += params_.fine->advance16(cp, run.sizePx, run.styleFlags) + run.letterSpacingQ * 4;
+      const int32_t advance16 = params_.fine->advance16(cp, run.sizePx, run.styleFlags) + run.letterSpacingQ * 4;
+      pen16 += run.rtl ? -advance16 : advance16;
+      end16 = pen16;
       prev = cp;
       if (open && !places.empty()) {
         word.from = std::min(word.from, places[nth].first);
@@ -1095,7 +1109,6 @@ bool Reader::openPageText(uint32_t from, uint32_t to, std::string* out, bool lin
     if (run.styleFlags & kStyleInvisible) continue;
     runPlaces(run, &places);
     if (places.empty()) continue;
-    const bool rtl = isRightToLeft(run);
     std::string text;
     size_t nth = 0;
     uint32_t first = UINT32_MAX, runEnd = 0, lastHere = 0, firstHere = 0;
@@ -1113,7 +1126,7 @@ bool Reader::openPageText(uint32_t from, uint32_t to, std::string* out, bool lin
       if (a < from || a >= to) continue;
       std::string one;
       plainText(cp, &one);
-      text.insert(rtl ? 0 : text.size(), one);
+      text += one;
       if (firstHere == 0) firstHere = cp;
       lastHere = cp;
       first = std::min(first, a);
@@ -1125,9 +1138,10 @@ bool Reader::openPageText(uint32_t from, uint32_t to, std::string* out, bool lin
       *out += '\n';
     } else if (before != nullptr && !cut) {
       const int size = std::max(before->sizePx, run.sizePx);
-      const bool dropCap = before->len <= 7 && before->sizePx > run.sizePx * 3 / 2 && run.x > before->x;
+      const bool toLeft = before->rtl || run.rtl;  // the text can go on at the left
+      const bool dropCap = before->len <= 7 && before->sizePx > run.sizePx * 3 / 2 && (toLeft ? run.x < before->x : run.x > before->x);
       const bool raised = ((before->styleFlags | run.styleFlags) & StyleSuperscript) != 0;
-      const bool newLine = !dropCap && (run.x < before->x || std::abs(run.baselineY - before->baselineY) > size * 4 / 5);
+      const bool newLine = !dropCap && ((run.x < before->x && !toLeft) || std::abs(run.baselineY - before->baselineY) > size * 4 / 5);
       bool space = false;
       if (newLine) {
         // No white space in the source: a new block, or a break inside a word.
@@ -1141,18 +1155,9 @@ bool Reader::openPageText(uint32_t from, uint32_t to, std::string* out, bool lin
       } else if (dropCap) {
         space = first > end;  // "A lamp": the page shows no space there
       } else if (first > end) {
-        int32_t pen16 = before->x * 16;
-        uint32_t prev = 0;
-        const bool shapedBefore = before->letterSpacingQ == freeink::book::kShapedRun;
-        freeink::book::ShapedGlyph g;
-        for (uint32_t i = 0; shapedBefore && freeink::book::readShaped(before->text, before->len, i, &g);) pen16 += g.advance16;
-        for (uint32_t i = shapedBefore ? before->len : 0; i < before->len;) {
-          const uint32_t cp = decode(before->text, before->len, i);
-          if (prev != 0) pen16 += params_.fine->kerning16(prev, cp, before->sizePx, before->styleFlags);
-          pen16 += params_.fine->advance16(cp, before->sizePx, before->styleFlags) + before->letterSpacingQ * 4;
-          prev = cp;
-        }
-        space = run.x * 16 > pen16 + (noSpaces(last) && noSpaces(firstHere) ? size * 16 / 5 : size * 3 / 2);  // a tenth of an em, or a fifth
+        const int32_t least = noSpaces(last) && noSpaces(firstHere) ? size * 16 / 5 : size * 3 / 2;  // a tenth of an em, or a fifth
+        const int32_t end16 = before->x * 16 + runWidth16(*before, *params_.fine);
+        space = run.x * 16 > end16 + least || (toLeft && before->x * 16 > run.x * 16 + runWidth16(run, *params_.fine) + least);
       }
       if (space && out->size() > 0 && out->back() != ' ' && text[0] != ' ') *out += ' ';
     }
@@ -1180,12 +1185,10 @@ std::string Reader::openPageWordText(const PageWord& word) const {
       s.append(source.text, i);
       continue;
     }
-    const bool rtl = isRightToLeft(run);
-    const size_t before = s.size();
     for (uint32_t i = r == word.run ? word.start : 0; i < end && i < run.len;) {
       std::string one;
       plainText(decode(run.text, run.len, i), &one);
-      s.insert(rtl ? before : s.size(), one);
+      s += one;
     }
   }
   return s;

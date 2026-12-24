@@ -9,6 +9,7 @@
 
 #include <new>
 #include <type_traits>
+#include <utility>
 
 namespace freeink {
 namespace book {
@@ -437,10 +438,17 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
     else if (valueIs("capitalize")) decl->textTransform = 3;
     else if (valueIs("none")) decl->textTransform = 0;
   } else if (propIs("text-align")) {
-    if (valueIs("left") || valueIs("start")) decl->align = TextAlign::Left;
-    else if (valueIs("right") || valueIs("end")) decl->align = TextAlign::Right;
+    if (valueIs("left")) decl->align = TextAlign::Left;
+    else if (valueIs("right")) decl->align = TextAlign::Right;
+    else if (valueIs("start")) decl->align = TextAlign::Start;
+    else if (valueIs("end")) decl->align = TextAlign::End;
     else if (valueIs("center")) decl->align = TextAlign::Center;
     else if (valueIs("justify")) decl->align = TextAlign::Justify;
+  } else if (propIs("direction")) {
+    if (valueIs("rtl")) decl->direction = 1;
+    else if (valueIs("ltr")) decl->direction = 0;
+  } else if (propIs("unicode-bidi")) {
+    decl->unicodeBidi = valueIs("embed") || valueIs("isolate") ? 1 : valueIs("bidi-override") || valueIs("isolate-override") ? 2 : valueIs("plaintext") ? 3 : 0;
   } else if (propIs("text-indent")) {
     if (lengthToPct(value, valueLen, &pct)) {
       decl->textIndentPct = cssLength(value, valueLen, pct, -1000, 1000);
@@ -1238,6 +1246,8 @@ void CssDecl::applyOver(const CssDecl& over) {
   if (over.marginTopNegPct >= 0) marginTopNegPct = over.marginTopNegPct;
   if (over.marginBottomNegPct >= 0) marginBottomNegPct = over.marginBottomNegPct;
   if (over.maxWidthEm >= 0) maxWidthEm = over.maxWidthEm;
+  if (over.direction >= 0) direction = over.direction;
+  if (over.unicodeBidi >= 0) unicodeBidi = over.unicodeBidi;
   if (over.vertAlign >= 0) vertShift = over.vertShift;
   if (over.lineThrough >= 0) lineThrough = over.lineThrough;
   if (over.listInside >= 0) listInside = over.listInside;
@@ -1665,7 +1675,7 @@ CssDecl parseInlineStyle(const char* text) {
 
 CssDecl cascadeFor(const CssStylesheet* const* sheets, uint8_t sheetCount, const CssContext& ctx,
                    const CssDecl* inlineDecl,
-                   uint8_t pseudo, TextAlign alignAttr) {
+                   uint8_t pseudo, TextAlign alignAttr, bool rtl) {
   struct Match {
     uint8_t level;  // 0-2 normal by origin, 3-5 important (book, user, built-in)
     uint32_t specificity;
@@ -1737,6 +1747,10 @@ CssDecl cascadeFor(const CssStylesheet* const* sheets, uint8_t sheetCount, const
     }
     CssDecl decl;
     unpackCssDecl(matches[i].packed, &decl);
+    if (rtl && matches[i].level == static_cast<uint8_t>(CssOrigin::BuiltIn)) {  // as with :dir(rtl) in KOReader
+      std::swap(decl.marginLeftPct, decl.marginRightPct);
+      std::swap(decl.paddingLeftPct, decl.paddingRightPct);
+    }
     out.applyOver(decl);
   }
   if (!attrDone) out.align = alignAttr;
