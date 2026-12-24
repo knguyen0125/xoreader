@@ -1393,6 +1393,39 @@ struct CpFamily::Shaping {
   std::vector<uint32_t> letters;
   std::string language;
   uint32_t clock = 0;
+
+  // The header of the shaping part that was read last.
+  const void* headOf = nullptr;
+  uint32_t em = 0, bytes = 0, key = 0;
+
+  // Shaped words: the layout asks for each word at least twice (its width,
+  // then its glyphs), and texts repeat their words.
+  static constexpr uint32_t kSets = 128, kGlyphs = 1024;
+  struct Kept {
+    uint32_t hash[2] = {};
+    uint32_t at = 0;  // counts on over the end of `glyphs`: old words are overwritten
+    uint8_t count = 0;
+  } kept[kSets][2];
+  freeink::book::ShapedGlyph glyphs[kGlyphs];
+  uint32_t next = kGlyphs;
+  Kept* find(const uint32_t* hash) {
+    for (Kept& k : kept[hash[0] % kSets]) {
+      if (k.count > 0 && k.hash[0] == hash[0] && k.hash[1] == hash[1] && next - k.at <= kGlyphs) return &k;
+    }
+    return nullptr;
+  }
+  void keep(const uint32_t* hash, const freeink::book::ShapedGlyph* from, uint32_t n) {
+    if (n == 0 || n > 64) return;
+    if (next % kGlyphs + n > kGlyphs) next += kGlyphs - next % kGlyphs;
+    Kept* set = kept[hash[0] % kSets];
+    Kept& k = set[0].count == 0 || set[0].at < set[1].at ? set[0] : set[1];
+    k = Kept{{hash[0], hash[1]}, next, static_cast<uint8_t>(n)};
+    std::copy(from, from + n, glyphs + next % kGlyphs);
+    next += n;
+  }
+  void forget() {
+    for (auto& set : kept) set[0].count = set[1].count = 0;
+  }
 };
 void CpFamily::ShapingDeleter::operator()(Shaping* s) const { delete s; }
 
@@ -1487,26 +1520,62 @@ int CpFamily::shape(const SizeFile& f, uint8_t style, const char* text, uint32_t
   using freeink::book::ShapedGlyph;
   const Style& st = f.styles[style & 3];
   if (st.shapingAt == 0) return -1;
-  uint8_t head[20];
-  // "CPSH", u16 version, u16 0, u32 px of an em * 64, u32 bytes, u32 hash of the tables
-  if (!read(f, st.shapingAt, head, sizeof(head)) || memcmp(head, "CPSH", 4) != 0 || rd16(head + 4) != 2) return -1;
-  const uint32_t em = rd32(head + 8), bytes = rd32(head + 12), key = rd32(head + 16) | 1u;
-  if (em < 64 || em > 512 * 64 || bytes < 64 || bytes > 512 * 1024) return -1;
   if (shaping_ == nullptr) shaping_.reset(new (std::nothrow) Shaping());
   if (shaping_ == nullptr) return tablesMissing_ = true, -1;
   Shaping& s = *shaping_;
+  constexpr uint32_t kHead = 20;
+  if (s.headOf != &st) {
+    uint8_t head[kHead];
+    // "CPSH", u16 version, u16 0, u32 px of an em * 64, u32 bytes, u32 hash of the tables
+    if (!read(f, st.shapingAt, head, sizeof(head)) || memcmp(head, "CPSH", 4) != 0 || rd16(head + 4) != 2) return -1;
+    s.headOf = nullptr;
+    s.em = rd32(head + 8);
+    s.bytes = rd32(head + 12);
+    s.key = rd32(head + 16) | 1u;
+    if (s.em < 64 || s.em > 512 * 64 || s.bytes < 64 || s.bytes > 512 * 1024) return -1;
+    s.headOf = &st;
+  }
+  const uint32_t em = s.em, key = s.key;
   for (uint8_t k = 0; k < s.refusedCount; ++k) {
     if (s.refused[k] == key) return -1;
   }
-  const auto refuse = [&] {
-    if (s.refusedCount < 4) s.refused[s.refusedCount++] = key;
-    return -1;
-  };
   if (language == nullptr) language = "";
   if (s.language != language) {
     s.language = language;
     for (auto& t : s.tables) t.reset();
+    s.forget();
   }
+  uint32_t hash[2] = {2166136261u ^ em, 0x9E3779B9u ^ key};
+  const auto mix = [&hash](uint8_t b) {
+    hash[0] = (hash[0] ^ b) * 16777619u;
+    hash[1] = (hash[1] ^ b) * 0x01000197u + (hash[1] >> 15);
+  };
+  mix(before);
+  mix(after);
+  for (uint32_t i = 0; i < len; ++i) mix(static_cast<uint8_t>(text[i]));
+  if (const Shaping::Kept* k = s.find(hash); k != nullptr && k->count <= cap) {
+    std::copy_n(s.glyphs + k->at % Shaping::kGlyphs, k->count, out);
+    ++stats_.shapedKept;
+    return k->count;
+  }
+  ++stats_.shaped;
+  const uint32_t start = clockUs != nullptr ? clockUs() : 0;
+  const int n = shapeNew(f, st, text, len, before, after, hash, out, cap);
+  if (clockUs != nullptr) stats_.shapingUs += clockUs() - start;
+  return n;
+}
+
+int CpFamily::shapeNew(const SizeFile& f, const Style& st, const char* text, uint32_t len, uint8_t before, uint8_t after, const uint32_t* hash,
+                       freeink::book::ShapedGlyph* out, uint32_t cap) {
+  using freeink::book::ShapedGlyph;
+  Shaping& s = *shaping_;
+  const uint32_t em = s.em, bytes = s.bytes, key = s.key;
+  constexpr uint32_t kHead = 20;
+  const char* language = s.language.c_str();
+  const auto refuse = [&] {
+    if (s.refusedCount < 4) s.refused[s.refusedCount++] = key;
+    return -1;
+  };
 
   Shaping::Tables* t = nullptr;
   for (auto& one : s.tables) {
@@ -1518,7 +1587,7 @@ int CpFamily::shape(const SizeFile& f, uint8_t style, const char* text, uint32_t
     std::unique_ptr<Shaping::Tables> made(new (std::nothrow) Shaping::Tables());
     if (made == nullptr) return tablesMissing_ = true, -1;
     made->key = key;
-    made->data = f.file->map(st.shapingAt + sizeof(head), bytes, key);
+    made->data = f.file->map(st.shapingAt + kHead, bytes, key);
     if (made->data != nullptr) {
       made->mapped = f.file.get();
     } else {
@@ -1526,7 +1595,7 @@ int CpFamily::shape(const SizeFile& f, uint8_t style, const char* text, uint32_t
       if (memoryLeft_ != nullptr && memoryLeft_() < bytes + kLeave) return tablesMissing_ = true, -1;
       made->owned.reset(new (std::nothrow) uint8_t[bytes]);
       if (made->owned == nullptr) return tablesMissing_ = true, -1;
-      if (!read(f, st.shapingAt + sizeof(head), made->owned.get(), bytes)) return -1;
+      if (!read(f, st.shapingAt + kHead, made->owned.get(), bytes)) return -1;
       uint32_t hash = 2166136261u;
       for (uint32_t k = 0; k < bytes; ++k) hash = (hash ^ made->owned[k]) * 16777619u;
       if ((hash | 1u) != key) return refuse();  // a damaged file
@@ -1585,6 +1654,7 @@ int CpFamily::shape(const SizeFile& f, uint8_t style, const char* text, uint32_t
                            byte(px(s.buffer.pos[k].xOffset)), byte(-px(s.buffer.pos[k].yOffset)),
                            k == 0 || s.buffer.info[k].syllable != s.buffer.info[k - 1].syllable};
   }
+  s.keep(hash, out, n);
   return static_cast<int>(n);
 }
 

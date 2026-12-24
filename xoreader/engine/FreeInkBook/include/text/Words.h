@@ -32,6 +32,7 @@ class WordFinder {
  public:
   static constexpr uint32_t kLetters = 250;
 
+  void init() { startsOf_ = nullptr; }  // the finder lies in memory from malloc
   void clear() { count_ = 0; }
   uint32_t count() const { return count_; }
   bool full() const { return count_ >= kLetters; }
@@ -50,6 +51,7 @@ class WordFinder {
   // 100 places (tests/indic/word_ends.py).
   void find(const WordList* list, uint32_t first) {
     const uint32_t n = count_;
+    if (list != nullptr) readStarts(*list);
     for (uint32_t i = 0; i <= n; ++i) cost_[i] = kNone;
     cost_[0] = 0;
     for (uint32_t i = 0; i < n; ++i) {
@@ -82,10 +84,27 @@ class WordFinder {
   static constexpr uint8_t kSyllable = 1, kWord = 2, kPart = 4;
   static constexpr uint32_t kCompound = 10, kShortest = 3;  // letters
 
+  // Where the words with each first letter start: the longest list of edges,
+  // and each search needs it.
+  void readStarts(const WordList& list) {
+    if (startsOf_ == list.part[0] && startsUnits_ == list.units) return;
+    startsOf_ = list.part[0];
+    startsUnits_ = list.units;
+    for (uint16_t& s : start_) s = kNone;
+    for (uint32_t at = 0, k = 0; k < 128; ++k) {
+      const uint32_t u = list.unit(at);
+      start_[u & WordList::kLetter] = static_cast<uint16_t>(at);
+      if ((u & WordList::kLast) != 0) return;
+      at += (u & (WordList::kNext | WordList::kLeaf)) != 0 ? 1 : 2;
+    }
+  }
+
   // Calls `f` with the end of each word of the list that starts at letter i.
   template <typename F>
   void eachWord(const WordList& list, uint32_t first, uint32_t i, uint32_t n, F f) const {
-    uint32_t at = 0;
+    const uint32_t c0 = letter_[i] - first;
+    if (c0 > 127 || start_[c0] == kNone) return;
+    uint32_t at = start_[c0];
     for (uint32_t k = i; k < n; ++k) {
       const uint32_t c = letter_[k] - first;
       if (c > 127) return;
@@ -137,6 +156,9 @@ class WordFinder {
   uint16_t letter_[kLetters], byte_[kLetters], cost_[kLetters + 1], back_[kLetters + 1];
   uint8_t flags_[kLetters];
   uint32_t count_;
+  uint16_t start_[128];
+  const uint8_t* startsOf_;
+  uint32_t startsUnits_;
 };
 
 }  // namespace book

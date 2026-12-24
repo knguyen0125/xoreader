@@ -1,5 +1,11 @@
 #pragma once
 
+// XOReader: the lookups take most of the time of a layout. The rest of the
+// firmware is built for size.
+#if defined(ARDUINO)
+#pragma GCC optimize("O2")
+#endif
+
 // Shared by the lookup-application files (OtLayout.cpp, OtContext.cpp,
 // OtGsub.cpp, OtGpos.cpp). Not part of the public API.
 //

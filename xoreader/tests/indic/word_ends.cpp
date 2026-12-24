@@ -17,6 +17,7 @@ int main(int argc, char** argv) {
   const WordList* list = family.fine()->wordList(script);
   if (list == nullptr) return std::cerr << "no word list\n", 1;
   static WordFinder f;
+  f.init();
   while (std::getline(std::cin, line)) {
     std::vector<uint32_t> cps;
     for (size_t i = 0; i + 2 < line.size(); i += 3) {

@@ -2838,7 +2838,10 @@ class LayoutEngine : public XmlHandler {
     return true;
   }
   bool indicReady() {
-    if (indic_ == nullptr) indic_ = static_cast<Indic*>(malloc(sizeof(Indic)));
+    if (indic_ == nullptr) {
+      indic_ = static_cast<Indic*>(malloc(sizeof(Indic)));
+      if (indic_ != nullptr) indic_->finder.init();
+    }
     return indic_ != nullptr;
   }
   // Thai, Lao, Khmer and Myanmar: a line can end between two words. Long text
@@ -2924,7 +2927,9 @@ class LayoutEngine : public XmlHandler {
       }
       i = to;
       Indic::Word word{static_cast<uint16_t>(from), static_cast<uint16_t>(to), 0, 0, 0, 0};
-      if (indicText::noSpaces(script)) {  // the syllables beside the word: fonts move letters of two words together
+      // The syllables beside the word: a letter can have another form or place
+      // because of the next word (in 1 of 5,000 pairs of words in Khmer).
+      if (indicText::noSpaces(script)) {
         if (from > 0 && &spanAt(lastLetter(from)) == &span && !cutAt(from)) word.before = lettersBefore(from, script);
         if (to < parLen_ && &spanAt(to) == &span && !cutAt(to) && indicText::scriptOf(decodeAt(to)) == script) {
           const uint32_t behind = nextSyllable(to, parLen_);

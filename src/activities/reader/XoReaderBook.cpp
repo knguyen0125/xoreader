@@ -338,10 +338,12 @@ void logIo(const char* what, const IoStats& before, const xo::CpFamily::Stats& f
              w = d(gIo.cacheWrite, before.cacheWrite);
   LOG_INF("XO",
           "[IO] %s: font %u reads %u ms, book %u reads %u ms, cache read %u/%u ms, write %u/%u ms; "
-          "font reads for tables %u, classes %u, kerning %u, records %u, images %u; tables loaded %u times",
+          "font reads for tables %u, classes %u, kerning %u, records %u, images %u; tables loaded %u times; "
+          "words shaped %u in %u ms, kept %u",
           what, f.first, f.second, b.first, b.second, r.first, r.second, w.first, w.second, fa.byKind[0] - fb.byKind[0],
           fa.byKind[1] - fb.byKind[1], fa.byKind[2] - fb.byKind[2], fa.byKind[3] - fb.byKind[3],
-          fa.byKind[4] - fb.byKind[4], fa.layoutLoads - fb.layoutLoads);
+          fa.byKind[4] - fb.byKind[4], fa.layoutLoads - fb.layoutLoads, fa.shaped - fb.shaped,
+          (fa.shapingUs - fb.shapingUs) / 1000, fa.shapedKept - fb.shapedKept);
 }
 
 void logHeap(const char* what) {
@@ -442,6 +444,7 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
   fonts_.reset(new (std::nothrow) xo::CpFamily());
   reader_.reset(new (std::nothrow) xo::Reader());
   if (!files_ || !fonts_ || !reader_) return false;
+  fonts_->clockUs = []() -> uint32_t { return micros(); };
 
   // The work block first, while the heap's large free piece is whole
   // (XOReader CLAUDE.md pitfall 3); then the fonts. Sizes for CrossPoint,
@@ -485,6 +488,7 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
       char name[96] = {};
       f.getName(name, sizeof(name));
       const size_t n = strlen(name);
+      if (name[0] == '.') continue;  // "._name": macOS puts them next to its files
       if (n > 6 && strcmp(name + n - 6, ".words") == 0) {  // where the lines of Thai, Lao, Khmer or Myanmar end
         if (!fonts_->addWords(std::unique_ptr<xo::FontFileSource>(new SdFontFile(std::move(f), layout.fontDir + "/" + name)))) {
           LOG_ERR("XO", "[FONT] %s is not a word list", name);

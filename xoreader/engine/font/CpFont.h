@@ -117,7 +117,11 @@ class CpFamily {
     // The file reads by what they read.
     enum Kind : uint8_t { kTables, kClasses, kKerning, kRecords, kBitmaps, kKinds };
     uint32_t byKind[kKinds];
+    // Words that were shaped, taken from the store of shaped words, and the time (clockUs).
+    uint32_t shaped, shapedKept, shapingUs;
   };
+  // For the log of a device: a clock in microseconds.
+  uint32_t (*clockUs)() = nullptr;
   const Stats& stats() const { return stats_; }
 
   // Page glyph store: while a page is drawn (in several passes), glyph
@@ -171,6 +175,8 @@ class CpFamily {
   uint32_t ligature(const SizeFile& f, uint8_t style, uint32_t left, uint32_t right);
   uint8_t resolveStyle(const SizeFile& f, uint8_t style) const;
   const freeink::book::WordList* wordList(int script);
+  int shapeNew(const SizeFile& f, const Style& st, const char* text, uint32_t len, uint8_t before, uint8_t after, const uint32_t* hash,
+               freeink::book::ShapedGlyph* out, uint32_t cap);
   int shape(const SizeFile& f, uint8_t style, const char* text, uint32_t len, uint8_t before, uint8_t after, const char* language,
             freeink::book::ShapedGlyph* out, uint32_t cap);
   uint8_t kernClass(const SizeFile& f, const Style& s, bool left, uint32_t cp);
