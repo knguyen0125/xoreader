@@ -214,7 +214,7 @@ CHAPTERS["joins"] = (".j { text-align: justify; hyphens: none } .play td { paddi
 CHAPTERS["olddocs"] = ("""h1, /* a comment, with { and } in it */ .cen { /* CUSTOM; */ text-align: center; /* two */ /* comments */ font-size: 1.2em /* behind a value */; text-indent: 0 }
 .big { font-size: 3em; margin: 32px 0 1rem 0; text-indent: 0 } .big2 { font-size: 3em; margin-top: 1em; text-indent: 0 }
 .s14 { font-size: 14px } .rule { text-align: left } .line { border-bottom: 1px solid; line-height: 1; text-indent: 0; font-size: 1.4em }
-.cap { TEXT-TRANSFORM: UPPERCASE; Font-Weight: Bold !IMPORTANT; font-weight: normal } td p { text-indent: 1.5em }""", """
+.cap1::first-letter { float: left; font-size: 3em } .cap { TEXT-TRANSFORM: UPPERCASE; Font-Weight: Bold !IMPORTANT; font-weight: normal } td p { text-indent: 1.5em }""", """
 <p class="cen">Expected: centered and a little larger, although the rule starts with a comment.</p>
 <p align="center">Expected: centered by the attribute.</p>
 <p align="RIGHT">Expected: at the right by the attribute.</p>
@@ -230,6 +230,8 @@ CHAPTERS["olddocs"] = ("""h1, /* a comment, with { and } in it */ .cen { /* CUST
 <p class="x">Expected: three month names, not cut: no indent takes their space.</p>
 <table><tr><td><p>January</p></td><td><p>February</p></td><td><p>October</p></td></tr></table>
 <p>The text after it.</p>
+<p class="x">Expected: the letter Q alone on a line, then a line of text.</p>
+<p class="cap1">Q<br/>The next line of this paragraph.</p>
 <p class="x">Expected: the word Quote is on the next page. No page is empty.</p>
 <div style="page-break-before: always; margin-top: 10em">&#160;</div><p style="margin-top: 30em">Quote after much space.</p>
 """)
@@ -239,6 +241,8 @@ CHAPTERS["numbers"] = (".h { margin-left: 1em; text-indent: -5em } ol { padding-
 <ol start="8"><li>A note with a short number, and enough text for two lines.</li><li>The next one.</li></ol>
 <ol start="998">""" + "".join("<li>Note %d has a wide number, and enough text for two lines on the page.</li>" % i for i in range(998, 1003)) + """</ol>
 <ol start="10000"><li><p>This paragraph in the note is long, with a very wide number and text for two lines.</p><p>Its second paragraph.</p></li></ol>
+<p class="x">Expected: a number on a line, the text of the item below it.</p>
+<ol><li><br/>Below the number.</li></ol>
 <p class="x">Expected: the word "Hanging" is complete.</p>
 <p class="h">Hanging text that the book moves out of the page: 5 em to the left, with a margin of 1 em.</p>
 """)

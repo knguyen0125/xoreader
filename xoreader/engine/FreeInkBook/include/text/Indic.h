@@ -17,10 +17,12 @@ constexpr bool isJoiner(uint32_t cp) { return cp == 0x200C || cp == 0x200D; }
 constexpr bool isDanda(uint32_t cp) { return cp == 0x0964 || cp == 0x0965; }
 // Signs that each script uses: they belong to the text around them.
 constexpr bool isShared(uint32_t cp) { return (cp >= 0x0951 && cp <= 0x0954) || isDanda(cp) || isJoiner(cp) || cp == 0x25CC; }
-constexpr int kThai = 10, kLao = 11, kKhmer = 12, kMyanmar = 13, kScripts = 14;
-// 0 to 9, kThai to kMyanmar, or -1. The same numbers as ot::Script.
+constexpr int kThai = 10, kLao = 11, kKhmer = 12, kMyanmar = 13, kHebrew = 14, kScripts = 15;
+constexpr bool isHebrew(uint32_t cp) { return (cp >= 0x0591 && cp <= 0x05F4) || (cp >= 0xFB1D && cp <= 0xFB4F); }
+// 0 to 9, kThai to kHebrew, or -1. The same numbers as ot::Script.
 constexpr int scriptOf(uint32_t cp) {
-  return cp < kFirst || cp > 0x17FF || isShared(cp) ? -1
+  return isHebrew(cp)                                ? kHebrew
+         : cp < kFirst || cp > 0x17FF || isShared(cp) ? -1
          : cp <= kLast                              ? static_cast<int>((cp - kFirst) >> 7)
          : cp <= 0x0EFF                             ? (cp < 0x0E80 ? kThai : kLao)
          : cp >= 0x1000 && cp <= 0x109F             ? kMyanmar
@@ -29,10 +31,11 @@ constexpr int scriptOf(uint32_t cp) {
 }
 constexpr uint32_t firstOf(int script) { return script == kKhmer ? 0x1780 : script == kMyanmar ? 0x1000 : kFirst + static_cast<uint32_t>(script) * 0x80; }
 constexpr bool isLead(uint8_t b0, uint8_t b1) {
-  return (b0 == 0xE0 && b1 >= 0xA4 && b1 <= 0xBB) || (b0 == 0xE1 && (b1 == 0x9E || b1 == 0x9F || (b1 >= 0x80 && b1 <= 0x82)));
+  // Hebrew: only the points. Other text of this script needs no shaping.
+  return (b0 == 0xD6 && b1 >= 0x91 && b1 != 0xBE) || (b0 == 0xD7 && b1 <= 0x87 && b1 != 0x80 && b1 != 0x83 && b1 != 0x86) || (b0 == 0xE0 && b1 >= 0xA4 && b1 <= 0xBB) || (b0 == 0xE1 && (b1 == 0x9E || b1 == 0x9F || (b1 >= 0x80 && b1 <= 0x82)));
 }
 // No spaces between words: a word list says where a line can end.
-constexpr bool noSpaces(int script) { return script >= kThai; }
+constexpr bool noSpaces(int script) { return script >= kThai && script <= kMyanmar; }
 
 constexpr bool isVirama(uint32_t cp) {
   return cp == 0x094D || cp == 0x09CD || cp == 0x0A4D || cp == 0x0ACD || cp == 0x0B4D || cp == 0x0BCD || cp == 0x0C4D || cp == 0x0CCD ||
@@ -55,6 +58,7 @@ inline bool isSign(uint32_t cp) {
       {0x0E31, 0x0E31}, {0x0E34, 0x0E3A}, {0x0E47, 0x0E4E}, {0x0EB1, 0x0EB1}, {0x0EB4, 0x0EBC}, {0x0EC8, 0x0ECE}, {0x102B, 0x103E},
       {0x1056, 0x1059}, {0x105E, 0x1060}, {0x1062, 0x1064}, {0x1067, 0x106D}, {0x1071, 0x1074}, {0x1082, 0x108D}, {0x108F, 0x108F},
       {0x109A, 0x109D}, {0x17B4, 0x17D3}, {0x17DD, 0x17DD}};
+  if ((cp >= 0x0591 && cp <= 0x05C7 && cp != 0x05BE && cp != 0x05C0 && cp != 0x05C3 && cp != 0x05C6) || cp == 0xFB1E) return true;
   if (cp < kFirst || cp > 0x17FF) return false;
   uint32_t lo = 0, hi = sizeof(kSigns) / sizeof(kSigns[0]);
   while (lo < hi) {
@@ -81,7 +85,7 @@ constexpr bool isDigitOf(uint32_t cp) {
 // joiner. `next` is the character behind `after`, or 0.
 inline bool syllableEnds(uint32_t before, uint32_t after, uint32_t next) {
   if (isSign(after) || isVirama(before) || before == 0x0D4E || isJoiner(after)) return false;
-  if (after >= 0x0E00) {
+  if (after >= 0x0E00 && after < 0xFB00) {
     if (after <= 0x0EFF) {  // Thai and Lao: a vowel behind its letter, a letter behind its vowel
       const uint32_t a = after & ~0x80u, b = before & ~0x80u;
       if (a == 0x0E30 || a == 0x0E32 || a == 0x0E33 || after == 0x0E45 || after == 0x0EBD) return false;

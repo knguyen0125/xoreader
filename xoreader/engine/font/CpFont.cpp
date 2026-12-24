@@ -1622,7 +1622,10 @@ int CpFamily::shapeNew(const SizeFile& f, const Style& st, const char* text, uin
   for (uint32_t i = 0; i < len;) {
     const auto* u = reinterpret_cast<const uint8_t*>(text + i);
     uint32_t cp = u[0], n = 1;
-    if (u[0] >= 0xE0 && u[0] < 0xF0 && i + 2 < len) {
+    if (u[0] >= 0xC0 && u[0] < 0xE0 && i + 1 < len) {
+      cp = (u[0] & 0x1Fu) << 6 | (u[1] & 0x3Fu);
+      n = 2;
+    } else if (u[0] >= 0xE0 && u[0] < 0xF0 && i + 2 < len) {
       cp = (u[0] & 0x0Fu) << 12 | (u[1] & 0x3Fu) << 6 | (u[2] & 0x3Fu);
       n = 3;
     }
@@ -1633,7 +1636,7 @@ int CpFamily::shapeNew(const SizeFile& f, const Style& st, const char* text, uin
   if (script < 0 || s.letters.size() > 250u || static_cast<uint32_t>(before) + after >= s.letters.size()) return -1;
   uint32_t probe = 0;
   static constexpr uint16_t kKa[] = {0x0915, 0x0995, 0x0A15, 0x0A95, 0x0B15, 0x0B95, 0x0C15, 0x0C95, 0x0D15, 0x0D9A,
-                                     0x0E01, 0x0E81, 0x1780, 0x1000};
+                                     0x0E01, 0x0E81, 0x1780, 0x1000, 0x05D0};
   if (!t->face.nominalGlyph(kKa[script], &probe)) return -1;  // the font is for another script
   auto* p = t->plans[0].script == script ? &t->plans[0] : t->plans[1].script == script ? &t->plans[1] : nullptr;
   if (p == nullptr) {

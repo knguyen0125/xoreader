@@ -171,11 +171,12 @@ namespace {
 // dnom and the private Harf/HARF/Buzz/BUZZ tags do nothing for Indic text;
 // they are requested because HarfBuzz requests them, which fixes the stage
 // and mask bit of every other feature.
-void collectDefaultFeatures(FeatureBuilder& b) {
+void collectDefaultFeatures(FeatureBuilder& b, const bool rtl) {
   b.enable(tag("rvrn"));
   b.pause(GSUB, Pause::None);
-  b.enable(tag("ltra"));
-  b.enable(tag("ltrm"));
+  b.enable(rtl ? tag("rtla") : tag("ltra"));
+  if (rtl) b.add(tag("rtlm"));
+  else b.enable(tag("ltrm"));
   b.add(tag("frac"));
   b.add(tag("numr"));
   b.add(tag("dnom"));
@@ -322,10 +323,12 @@ class PlanBuilder {
       ts.requiredTag = ts.requiredIndex == NOT_FOUND ? 0 : featureTag(face_.layout(t), ts.requiredIndex);
     }
     plan_.chosenScript = systems_[GSUB].ls.chosenScript;
+    // Points without places in the font: the letters show as they are.
+    if (isRtl(script) && systems_[GPOS].ls.chosenScript != tag("hebr")) return false;
     chooseShaper();
 
     FeatureBuilder b;
-    collectDefaultFeatures(b);
+    collectDefaultFeatures(b, isRtl(plan_.script));
     if (plan_.shaper == ShaperKind::Indic) {
       b.isSimple = false;
       collectIndicFeatures(b);
@@ -382,7 +385,9 @@ class PlanBuilder {
   // hb_ot_shaper_categorize().
   void chooseShaper() {
     const uint32_t chosen = plan_.chosenScript;
-    if (plan_.script == Script::Thai || plan_.script == Script::Lao) {
+    if (isRtl(plan_.script)) {
+      plan_.shaper = ShaperKind::Default;
+    } else if (plan_.script == Script::Thai || plan_.script == Script::Lao) {
       plan_.shaper = ShaperKind::Thai;
     } else if (plan_.script == Script::Khmer) {
       plan_.shaper = ShaperKind::Khmer;

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Font families for Thai, Lao, Khmer and Myanmar: regular and bold, with the
-shaping tables, the Latin letters of Noto Serif, and the word list of the
-language. Run it through scripts/build-indic-fonts.sh.
+"""Font families for Thai, Lao, Khmer, Myanmar and Hebrew: regular and bold, with
+the shaping tables, the Latin letters of Noto Serif, and the word list of the
+language (Hebrew needs none). Run it through scripts/build-indic-fonts.sh.
 
-    build-sea-fonts.py OUT_DIR [thai lao khmer myanmar]
+    build-sea-fonts.py OUT_DIR [thai lao khmer myanmar hebrew]
 
 It uses CrossPoint's converter (lib/EpdFont/scripts), and adds these scripts to
 its list. The fonts have the SIL Open Font License, the word lists of ICU the
@@ -25,11 +25,12 @@ SIZES = [8, 10, 12, 14, 16, 18, 20, 24]
 
 
 class Script:
-    def __init__(self, first, last, ot_tags, probe):
-        self.first, self.last, self.ot_tags, self.probe = first, last, ot_tags, probe
+    def __init__(self, first, last, ot_tags, probe, more=()):
+        self.ranges, self.ot_tags, self.probe = [(first, last), *more], ot_tags, probe
+        self.first, self.last = first, last  # the converter asks for them
 
     def unicodes(self):
-        return range(self.first, self.last + 1)
+        return [cp for a, b in self.ranges for cp in range(a, b + 1)]
 
 
 SCRIPTS = {
@@ -37,6 +38,7 @@ SCRIPTS = {
     "lao": Script(0x0E80, 0x0EFF, ("lao ",), 0x0E81),
     "khmer": Script(0x1780, 0x17FF, ("khmr",), 0x1780),
     "myanmar": Script(0x1000, 0x109F, ("mym2", "mymr"), 0x1000),
+    "hebrew": Script(0x0590, 0x05FF, ("hebr",), 0x05D0, [(0xFB1D, 0xFB4F), (0x20AA, 0x20AA)]),
 }
 
 
@@ -48,7 +50,7 @@ def patch():
     shaping_blob.compiled_plans = lambda data, names: struct.pack(">HH", 1, 0) if set(names) & set(SCRIPTS) else plans(data, names)
     import fontconvert_sdcard as convert
     for name, s in SCRIPTS.items():
-        convert.INTERVAL_PRESETS[name] = [(s.first, s.last), (0x200C, 0x200D), (0x25CC, 0x25CC)]
+        convert.INTERVAL_PRESETS[name] = [*s.ranges, (0x200C, 0x200D), (0x25CC, 0x25CC)]
     return convert
 
 
@@ -87,6 +89,8 @@ def main():
         for line in pool.map(build, jobs):
             print("  ", line)
     for name in names:
+        if name == "hebrew":
+            continue
         file = out / ("NotoSerif" + name.capitalize()) / (name + ".words")
         print("  ", words.make(name, file))
 

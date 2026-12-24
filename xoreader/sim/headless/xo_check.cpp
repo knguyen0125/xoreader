@@ -48,6 +48,7 @@ using namespace freeink::book;
 
 namespace {
 
+bool printLines = false;  // --lines: "L baseline letters", from left to right (tests/bidi/order.py)
 std::unordered_map<uint32_t, LineIntent> intents;  // of the chapter, by place
 
 uint32_t decode(const char* s, uint32_t len, uint32_t& i) {
@@ -110,6 +111,15 @@ class Checker {
     }
     images_.assign(page.images, page.images + page.imageCount);
     for (const auto& [run, id] : large_) near(*run, id);
+    for (const Line& l : lines_) {
+      if (!printLines) break;
+      std::vector<std::pair<int32_t, uint32_t>> order;
+      for (const Letter& c : l.letters) order.push_back({c.from16, c.cp});
+      std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+      printf("L %d", l.baseline);
+      for (const auto& [x, cp] : order) printf(" %x", cp);
+      printf("\n");
+    }
     for (size_t k = 0; k < lines_.size(); ++k) checkLine(lines_[k], k + 1 < lines_.size() ? &lines_[k + 1] : nullptr);
   }
 
@@ -288,7 +298,7 @@ class Checker {
         if (!run.rtl) pen16 += widthOf(cp, run);
         prev = cp;
       }
-      if (!above_) line.letters.push_back({cp, from16, run.rtl ? from16 + widthOf(cp, run) : pen16, (run.styleFlags & kStyleMono) != 0});
+      if (!above_) line.letters.push_back({run.rtl ? bidi::mirror(cp) : cp, from16, run.rtl ? from16 + widthOf(cp, run) : pen16, (run.styleFlags & kStyleMono) != 0});
     }
     if (above_ && !lines_.empty()) lines_.back().reading16 = std::max(lines_.back().reading16, pen16);
     const int bottom = h_ - reader_.params().marginBottom;
@@ -428,6 +438,7 @@ int main(int argc, char** argv) {
     else if (arg == "--tracking" && a + 1 < argc) options.trackingPct = static_cast<int8_t>(atoi(argv[++a]));
     else if (arg == "--cpfont" && a + 1 < argc) options.cpfontDir = argv[++a];
     else if (arg == "--out" && a + 1 < argc) outDir = argv[++a];
+    else if (arg == "--lines") printLines = true;
     else if (arg == "--png" && a + 1 < argc) pictures = static_cast<uint32_t>(atoi(argv[++a]));
     else if (arg == "--examples" && a + 1 < argc) examples = static_cast<uint32_t>(atoi(argv[++a]));
     else if (arg[0] != '-') book = arg;

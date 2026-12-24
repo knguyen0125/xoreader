@@ -49,8 +49,10 @@ enum class Script : uint8_t {
   Thai,
   Lao,
   Khmer,
-  Myanmar
+  Myanmar,
+  Hebrew  // XOReader (OtRtl.cpp)
 };
+constexpr bool isRtl(Script s) { return s >= Script::Hebrew; }
 
 // Most lookups a plan takes per table; fonts with more are not shaped.
 constexpr size_t MAX_PLANNED_LOOKUPS = 4096;

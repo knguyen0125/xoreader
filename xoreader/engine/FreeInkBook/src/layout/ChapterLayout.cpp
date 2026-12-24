@@ -1061,6 +1061,7 @@ class LayoutEngine : public XmlHandler {
     } else if (strcmp(local, "br") == 0) {
       if (decl.displayNone != 1 && !stack_[stackTop_].displayNone) {
         place_ = sourceChars_;
+        if (pendingMarkerLen_ > 0) insertMarker();  // <li><br/>text: the number stands on the first line
         pendingSpace_ = false;
         appendRaw('\n');
       }
@@ -1482,6 +1483,9 @@ class LayoutEngine : public XmlHandler {
                           (u[0] == 0xE2 && u[1] == 0x80 && ((u[2] >= 0x8C && u[2] <= 0x8F) || (u[2] >= 0xAA && u[2] <= 0xAE))))) {
         const bool joiner = u[0] == 0xE2 && u[1] == 0x80 && (u[2] == 0x8C || u[2] == 0x8D);
         if (!joiner || pendingSpace_ || !endsIndic()) {
+          const uint8_t sign = u[0] == 0xE2 ? directionSign(static_cast<uint32_t>(u[1] & 0x3F) << 6 | (u[2] & 0x3F)) : 0;
+          if (sign != 0 && pendingSpace_) appendPendingSpace();  // the space is before the sign
+          addDirMark(sign);
           i += 2;
           continue;
         }
@@ -2697,7 +2701,7 @@ class LayoutEngine : public XmlHandler {
       }
     }
     uint32_t cp = decodeUtf8(parText_, end, i);
-    uint8_t form = static_cast<uint8_t>((levels_[pos] >> kFormShift) & 7);
+    uint8_t form = hasForms_ ? static_cast<uint8_t>((levels_[pos] >> kFormShift) & 7) : static_cast<uint8_t>(kFormNone);
     if (form == kFormSkip) {
       // An alef whose lam sits outside this walk's bounds (pathological
       // split): render it joined to that lam.
@@ -2873,7 +2877,7 @@ class LayoutEngine : public XmlHandler {
         const int s = indicText::scriptOf(cp);
         if (s != script && !(s < 0 && indicText::isShared(cp))) break;
         if (indicText::isDanda(last) && !indicText::isDanda(cp) && !indicText::isSign(cp)) break;  // the end of a sentence without a space
-        if (indicText::noSpaces(script) && breaks_[at - 1] == LINEBREAK_ALLOWBREAK) break;         // the next word
+        if ((indicText::noSpaces(script) || script == indicText::kHebrew) && breaks_[at - 1] == LINEBREAK_ALLOWBREAK) break;  // the next word
         // The text of a word must be one piece of the book: it ends before an
         // invisible character that was left out, and at generated text.
         if (cutAt(at)) break;
@@ -2886,6 +2890,11 @@ class LayoutEngine : public XmlHandler {
         at = to = next;
       }
       i = to;
+      if (script == indicText::kHebrew) {  // without points, each letter stands alone
+        bool points = false;
+        for (uint32_t at = from; at < to && !points;) points = indicText::isSign(decodeUtf8(parText_, parLen_, at));
+        if (!points) continue;
+      }
       Indic::Word word{static_cast<uint16_t>(from), static_cast<uint16_t>(to), 0, 0, 0, 0};
       // The syllables beside the word: a letter can have another form or place
       // because of the next word (in 1 of 5,000 pairs of words in Khmer).
@@ -3087,13 +3096,23 @@ class LayoutEngine : public XmlHandler {
   // --- XOReader: text from right to left (UAX #9) ----------------------------
   bool bookRtl_ = false;   // the language of the book
   bool hasBidi_ = false;   // some characters of the paragraph stand from right to left
+  bool hasForms_ = false;  // levels_ has forms of Arabic letters, and three bits for a level; else six
+  uint8_t levelMask() const { return hasForms_ ? kBidiLevelMask : 0x3F; }
   static constexpr uint8_t kMaxDirMarks = 48;
   bidi::Mark* dirMarks_ = nullptr;  // from <span dir>, <bdi> and <bdo> in the paragraph; on the heap
   uint8_t dirMarkCount_ = 0;
 
+  // The invisible signs U+200E, U+200F, U+202A to U+202E and U+2066 to U+2069;
+  // `low`: the last 12 bits. 0 (left to right, as all text): no mark.
+  static uint8_t directionSign(uint32_t low) {
+    static constexpr uint8_t kEmbeddings[] = {bidi::kLRE, bidi::kRLE, bidi::kPDF, bidi::kLRO, bidi::kRLO};
+    static constexpr uint8_t kIsolates[] = {bidi::kLRI, bidi::kRLI, bidi::kFSI, bidi::kPDI};
+    return low == 0x00F ? bidi::kR : low >= 0x02A && low <= 0x02E ? kEmbeddings[low - 0x02A] : low >= 0x066 && low <= 0x069 ? kIsolates[low - 0x066] : 0;
+  }
   void addDirMark(uint8_t kind) {
+    if (kind == 0) return;
     if (dirMarks_ == nullptr) dirMarks_ = static_cast<bidi::Mark*>(malloc(kMaxDirMarks * sizeof(bidi::Mark)));
-    if (dirMarks_ != nullptr && dirMarkCount_ < kMaxDirMarks) dirMarks_[dirMarkCount_++] = {static_cast<uint16_t>(parLen_), kind};
+    if (dirMarks_ != nullptr && dirMarkCount_ < kMaxDirMarks) dirMarks_[dirMarkCount_++] = {static_cast<uint16_t>(parLen_), kind, bidi::Mark::kNoLevel};
   }
   // <span dir="rtl"> and others: their text is a unit for the text around it.
   void openDirection(const char* local, const char** atts, const CssDecl& decl) {
@@ -3127,12 +3146,13 @@ class LayoutEngine : public XmlHandler {
     uint8_t n = 0;
     for (uint8_t k = 0; k < dirMarkCount_; ++k) {
       const bidi::Mark& m = dirMarks_[k];
-      if (m.at >= at && m.at > 0) {
-        if (n < most) out[n++] = {static_cast<uint16_t>(m.at - at), m.kind};
+      if (m.at >= at) {
+        if (n < most) out[n++] = {static_cast<uint16_t>(m.at - at), m.kind, bidi::Mark::kNoLevel};
         continue;
       }
+      if (m.kind == bidi::kR) continue;
       const bool end = m.kind == bidi::kPDI || m.kind == bidi::kPDF;
-      if (!end && n < most) out[n++] = {0, m.kind};
+      if (!end && n < most) out[n++] = {0, m.kind, bidi::Mark::kNoLevel};
       if (end && n > 0) --n;
     }
     return n;
@@ -3162,11 +3182,11 @@ class LayoutEngine : public XmlHandler {
   // Fills levels_ and paraRtl_. Nearly all paragraphs need only the first lines.
   void resolveDirection() {
     memset(levels_, 0, parLen_);
-    hasBidi_ = false;
+    hasBidi_ = hasForms_ = false;
     const bool rtlBefore = paraRtl_;
     paraRtl_ = false;
     bool marked = para_.dir == kDirRtl;
-    for (uint8_t k = 0; k < dirMarkCount_ && !marked; ++k) marked = dirMarks_[k].kind == bidi::kRLI || dirMarks_[k].kind == bidi::kRLO;
+    for (uint8_t k = 0; k < dirMarkCount_ && !marked; ++k) marked = dirMarks_[k].kind == bidi::kRLI || dirMarks_[k].kind == bidi::kRLO || dirMarks_[k].kind == bidi::kRLE || dirMarks_[k].kind == bidi::kR;
     if (!marked && !bidi::needed(parText_, parLen_)) return;
     const bidi::Base base = continued_ && para_.dir != kDirAuto ? (rtlBefore ? bidi::Base::Rtl : bidi::Base::Ltr) : baseDirection();
     void* work = malloc(bidi::workBytes(parLen_, kMaxDirMarks));
@@ -3180,20 +3200,52 @@ class LayoutEngine : public XmlHandler {
       while (to < parLen_ && parText_[to] != '\n') ++to;
       bidi::Mark marks[kMaxDirMarks];
       uint8_t count = dirMarksFrom(from, marks, kMaxDirMarks);
+      uint8_t first = 0, carried = count;  // the marks of this line; the ones before them are still open
+      while (first < dirMarkCount_ && dirMarks_[first].at < from) ++first;
+      carried = static_cast<uint8_t>(count - (dirMarkCount_ - first));
       while (count > 0 && marks[count - 1].at > to - from) --count;
       const uint8_t level = bidi::resolve(parText_ + from, to - from, base, marks, count, levels_ + from, work, kInlineBase, inlineCount_);
+      for (uint8_t k = carried; k < count; ++k) {
+        dirMarks_[first + k - carried].level = marks[k].level;
+      }
       if (from == 0) paraRtl_ = level == 1;
       if (to < parLen_) levels_[to] = level;
       from = to + 1;
     }
     free(work);
-    bool hasArabic = false;
-    for (uint32_t i = 0; i < parLen_; ++i) {
-      if (levels_[i] > kBidiLevelMask) levels_[i] = static_cast<uint8_t>((kBidiLevelMask - 1) | (levels_[i] & 1));
-      hasBidi_ = hasBidi_ || levels_[i] != 0;
-      hasArabic = hasArabic || static_cast<uint8_t>(parText_[i]) - 0xD8u < 6;  // U+0600 to U+077F
+    // There are few bits for a level. Without the ones that no character has,
+    // few are left; two of the same direction give the same order as one.
+    hasForms_ = false;
+    for (uint32_t i = 0; i < parLen_ && !hasForms_; ++i) hasForms_ = static_cast<uint8_t>(parText_[i]) - 0xD8u < 6;  // U+0600 to U+077F
+    const int most = levelMask();
+    uint64_t used[2] = {};
+    for (uint32_t i = 0; i < parLen_; ++i) used[levels_[i] >> 6 & 1] |= 1ull << (levels_[i] & 63);
+    for (uint8_t k = 0; k < dirMarkCount_; ++k) {
+      if (const uint8_t l = dirMarks_[k].level; l != bidi::Mark::kNoLevel) used[l >> 6 & 1] |= 1ull << (l & 63);
     }
-    if (hasArabic) shapeArabic(parText_, parLen_, levels_, params_.font);
+    uint8_t dense[128];
+    for (int l = 0, to = 0, last = 0; l < 128; ++l) {
+      if ((used[l >> 6] >> (l & 63) & 1) != 0) {
+        to += (l - last) & 1;
+        last = l;
+      }
+      dense[l] = static_cast<uint8_t>(to <= most ? to : (most - 1) | (to & 1));
+    }
+    for (uint8_t k = 0; k < dirMarkCount_; ++k) {
+      if (uint8_t& l = dirMarks_[k].level; l != bidi::Mark::kNoLevel) l = dense[l & 127];
+    }
+    for (uint32_t i = 0; i < parLen_; ++i) {
+      levels_[i] = dense[levels_[i] & 127];
+      hasBidi_ = hasBidi_ || levels_[i] != 0;
+    }
+    if (hasForms_) shapeArabic(parText_, parLen_, levels_, params_.font);
+    // A line can end behind the Hebrew hyphen (U+05BE), as the newer rules of
+    // Unicode (LB21a) and Hebrew books have it.
+    for (uint32_t i = 2; i + 3 < parLen_; ++i) {
+      if (static_cast<uint8_t>(parText_[i]) == 0xD6 && static_cast<uint8_t>(parText_[i + 1]) == 0xBE && bidi::isRtl(decodeAt(i + 2)) && breaks_[i + 1] == LINEBREAK_NOBREAK) {
+        breaks_[i + 1] = LINEBREAK_ALLOWBREAK;
+      }
+    }
   }
 
   void measureParagraphLines() {
@@ -3699,7 +3751,7 @@ class LayoutEngine : public XmlHandler {
       uint32_t behind = at;
       const uint32_t next = at < parLen_ ? decodeUtf8(parText_, parLen_, behind) : 0;
       const bool alone = bidi::classOf(next) != bidi::kNSM && !(cp >= 0x0900 && cp <= 0x109F) && !(cp >= 0x1780 && cp <= 0x17FF) && !indicText::isShared(cp) && !joinsBefore(next) && !indicText::isJoiner(next);
-      if (cp != '\n' && at < parLen_ && alone) {
+      if (cp != '\n' && at < parLen_ && next != '\n' && next != ' ' && alone) {  // alone on its line ("A<br/>"): no text stands beside it
         para_.dropCapCp = cp;
         // Text from ::before has no place.
         dropCapNoPlace_ = inGenerated(letterAt) ? 2 : letterAt > 0 && inGenerated(0) ? 1 : 0;
@@ -4131,7 +4183,7 @@ class LayoutEngine : public XmlHandler {
       int32_t kern16;  // to the part before it, when they stand side by side
       int32_t x16;
     };
-    constexpr uint32_t kMost = 64;
+    constexpr uint32_t kMost = 128;
     auto* parts = static_cast<Part*>(malloc(kMost * sizeof(Part)));
     if (parts == nullptr) {
       failed_ = true;
@@ -4147,21 +4199,35 @@ class LayoutEngine : public XmlHandler {
         parts[n - 1].space = false;
         return;
       }
-      parts[n++] = {{from, to, &spanAt(from), static_cast<uint8_t>(levels_[from] & kBidiLevelMask), false, false, false, false, focusExtra(from), &spanAt(from)},
+      parts[n++] = {{from, to, &spanAt(from), static_cast<uint8_t>(levels_[from] & levelMask()), false, false, false, false, focusExtra(from), &spanAt(from)},
                     space, 0, 0, 0};
     };
     uint32_t from = rec.start, before = 0;
+    uint8_t mark = 0;
     for (uint32_t i = rec.start; i < end;) {
       const uint32_t at = i;
       const Span& span = spanAt(at);
       const uint32_t cp = decodeShaped(end, i, span);
       const bool space = cp == ' ';
-      const bool edge = at > from && (&span != &spanAt(from) || ((levels_[at] ^ levels_[from]) & kBidiLevelMask) != 0 || focusExtra(at) != focusExtra(from) ||
+      uint8_t border = bidi::Mark::kNoLevel;  // of an isolate that starts or ends here
+      while (mark < dirMarkCount_ && dirMarks_[mark].at <= at) {
+        if (dirMarks_[mark].at == at && at > rec.start && dirMarks_[mark].level < border) border = dirMarks_[mark].level;
+        ++mark;
+      }
+      const bool edge = at > from && (border != bidi::Mark::kNoLevel || &span != &spanAt(from) || ((levels_[at] ^ levels_[from]) & levelMask()) != 0 || focusExtra(at) != focusExtra(from) ||
                                       cp >= kShapedBase || before >= kShapedBase || inlineFor(cp) != nullptr || inlineFor(before) != nullptr || at - from >= 240 ||
                                       (para_.preserved && before == ' ' && placeStepAt(at)) || (genCount_ > 0 && genEdge(at)) || (rubyCount_ > 0 && rubyEdge(at)));
       if (edge || space) {
         add(from, at, false);
         from = at;
+      }
+      if (border != bidi::Mark::kNoLevel && n > 0 && n < kMost) {
+        parts[n] = parts[n - 1];  // without a width
+        parts[n].seg.start = parts[n].seg.end = at;
+        parts[n].seg.level = border;
+        parts[n].space = true;
+        parts[n].width16 = 0;
+        ++n;
       }
       if (space) {
         add(at, i, true);
@@ -4172,7 +4238,7 @@ class LayoutEngine : public XmlHandler {
     add(from, end, false);
 
     uint32_t spaces = 0;
-    for (uint32_t k = 0; k < n; ++k) spaces += parts[k].space;
+    for (uint32_t k = 0; k < n; ++k) spaces += parts[k].space && parts[k].seg.end > parts[k].seg.start;
     if (all16 > 0 && spaces != gaps && spaces > 0) gaps = spaces;  // two scripts in one line: only the spaces grow
     const int32_t perGap = spaces > 0 ? all16 / static_cast<int32_t>(gaps) : 0;
     int32_t rest = spaces > 0 ? all16 % static_cast<int32_t>(gaps) : 0;
@@ -4193,8 +4259,8 @@ class LayoutEngine : public XmlHandler {
         prev = cp;
       }
       lastCp = p.space || prev >= kShapedBase ? 0 : prev;
-      if (p.seg.start == p.seg.span->start && p.seg.span->marginBeforeRootPct > 0) p.width16 += marginBeforePx(*p.seg.span) * 16;
-      if (p.space) {
+      if (p.seg.end > p.seg.start && p.seg.start == p.seg.span->start && p.seg.span->marginBeforeRootPct > 0) p.width16 += marginBeforePx(*p.seg.span) * 16;
+      if (p.space && p.seg.end > p.seg.start) {
         p.width16 += perGap + (rest > 0 ? 1 : 0);
         if (rest > 0) --rest;
       }

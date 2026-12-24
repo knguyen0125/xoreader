@@ -141,8 +141,7 @@ def one(seed):
         if broken:
             damaged(R, family, d + "/font")
             family = d + "/font"
-        # Right-to-left letters in a line are a known gap (GOALS.md): these books only must not crash.
-        rtl = R.random() < 0.05
+        rtl = R.random() < 0.15  # with letters from right to left beside the words
         bodies = [body(R, k, rtl) for _ in range(2)]
         book = os.path.join(d, "b.epub")
         with zipfile.ZipFile(book, "w") as z:
@@ -168,7 +167,7 @@ def one(seed):
         faults += [e] if e else []
         out, e = run("xo-panel", font + ["--places", "--out", d + "/p", book])
         faults += [e] if e else []
-        if not e and not rtl:
+        if not e:
             for i, part in enumerate(re.split(r"^C .*$\n?", out, flags=re.M)[1:]):
                 text = source_text(bodies[i])
                 hidden = "\u00ad\u200b\u200c\u200d"

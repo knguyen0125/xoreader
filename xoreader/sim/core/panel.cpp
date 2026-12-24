@@ -4,6 +4,7 @@
 #include "reader.h"
 
 
+#include <text/Bidi.h>
 #include <text/Indic.h>
 #include <text/Shaped.h>
 #include <algorithm>
@@ -814,6 +815,8 @@ bool isWordChar(uint32_t cp) {
   if (cp == 0x2019 || cp == 0xAD || cp == 0x2011) return true;        // apostrophe, soft and no-break hyphen
   if (cp < 0xC0) return cp == 0xAA || cp == 0xB5 || cp == 0xBA;
   if (cp == 0xD7 || cp == 0xF7 || cp == 0x964 || cp == 0x965) return false;  // the full stops of the Indic scripts too
+  if (cp == 0x05BE || cp == 0x05C0 || cp == 0x05C3 || cp == 0x05C6) return false;  // Hebrew hyphen and stops
+  if (cp == 0x060C || cp == 0x061B || cp == 0x061F || (cp >= 0x066A && cp <= 0x066D) || cp == 0x06D4) return false;  // Arabic
   if (cp >= 0x2000 && cp < 0x2C00) return false;                      // punctuation, arrows, symbols
   if (cp >= 0x3000 && cp < 0x3005) return false;                      // CJK punctuation
   if (cp >= 0x3008 && cp < 0x3021) return false;
@@ -844,6 +847,25 @@ void Reader::plainText(uint32_t cp, std::string* out) {
   } else if (cp != 0xAD) {
     encode(cp, out);
   }
+}
+
+// Whether the text of a run goes to the left; a shaped Hebrew word has its glyphs
+// from left to right, so it has no flag.
+static bool goesLeft(const PageTextRun& run) {
+  if (run.letterSpacingQ != freeink::book::kShapedRun) return run.rtl;
+  const auto source = freeink::book::shapedSource(run.text, run.len);
+  uint32_t i = 0;
+  return source.bytes > 0 && freeink::book::indicText::isHebrew(decode(source.text, source.bytes, i));
+}
+
+// Letters of Hebrew or Arabic: words beside them can stand in another sequence
+// than in the text, also when <bdo> turns the letters around.
+static bool hasRtl(const PageTextRun& run) {
+  if (run.rtl || goesLeft(run)) return true;
+  for (uint32_t i = 0; run.letterSpacingQ != freeink::book::kShapedRun && i < run.len;) {
+    if (freeink::book::bidi::isRtl(decode(run.text, run.len, i))) return true;
+  }
+  return false;
 }
 
 // The width of a run in 1/16 px: the way of the pen in PageRenderer::renderText.
@@ -900,7 +922,7 @@ static bool noSpaces(uint32_t cp) { return freeink::book::indicText::noSpaces(fr
 static bool isDandaAt(const freeink::book::ShapedSource& source, uint32_t nth) {
   uint32_t cp = 0;
   for (uint32_t i = 0; i < source.bytes && nth > 0; --nth) cp = decode(source.text, source.bytes, i);
-  return freeink::book::indicText::isDanda(cp) || freeink::book::indicText::endsWord(cp);
+  return freeink::book::indicText::isDanda(cp) || freeink::book::indicText::endsWord(cp) || cp == 0x05BE || cp == 0x05C0 || cp == 0x05C3 || cp == 0x05C6;
 }
 
 void Reader::openPageWords(std::vector<PageWord>* out) {
@@ -928,7 +950,9 @@ void Reader::openPageWords(std::vector<PageWord>* out) {
         out->back().lastRun = r;
         out->back().end = run.len;
         out->back().to = to;
-        out->back().width = static_cast<int16_t>(run.x + width16 / 16 + 1 - out->back().x);
+        const int right = std::max(out->back().x + out->back().width, run.x + static_cast<int>(width16 / 16) + 1);
+        out->back().x = std::min(out->back().x, run.x);  // Hebrew goes on at the left
+        out->back().width = static_cast<int16_t>(right - out->back().x);
         continue;
       }
       PageWord word{};
@@ -969,7 +993,7 @@ void Reader::openPageWords(std::vector<PageWord>* out) {
       };
       if (word.start == 0 && r > 0 && !out->empty() && !stopBefore()) {
         PageWord& w = out->back();
-        const bool toLeft = run.rtl && openPage_.runs[r - 1].rtl;
+        const bool toLeft = goesLeft(run) && goesLeft(openPage_.runs[r - 1]);
         const int gap = toLeft ? w.x - (word.x + word.width) : word.x - (w.x + w.width);
         const auto join = [&] {
           const int right = std::max(w.x + w.width, word.x + word.width);
@@ -990,8 +1014,11 @@ void Reader::openPageWords(std::vector<PageWord>* out) {
           w.sizePx = word.sizePx;
           return;
         }
+        // In a line with two directions, words can touch that have a space between
+        // them in the text: there the places decide.
+        const bool apart = (hasRtl(run) || hasRtl(openPage_.runs[r - 1])) && w.from < w.to && word.from < word.to && word.from != w.to;
         if (w.lastRun == r - 1 && w.end == openPage_.runs[r - 1].len && w.baselineY == word.baselineY && gap >= -2 &&
-            gap <= 1) {
+            gap <= 1 && !apart) {
           uint32_t at = 0, last = 0;
           const uint32_t first = decode(run.text, run.len, at);
           const PageTextRun& before = openPage_.runs[r - 1];
@@ -1021,7 +1048,11 @@ void Reader::openPageWords(std::vector<PageWord>* out) {
       } else if (skip != UINT32_MAX) {
         --skip;
       }
-      const bool inWord = isWordChar(cp);
+      bool inWord = isWordChar(cp);
+      if (cp == 0x05F3 || cp == 0x05F4) {  // a sign of an abbreviation inside a word, a quotation mark beside it
+        uint32_t next = i;
+        inWord = open && (cp == 0x05F3 || (i < run.len && freeink::book::bidi::isRtl(decode(run.text, run.len, next))));
+      }
       if (!inWord || (open && isIdeograph(cp)) || (open && isIdeograph(prev))) close(at);
       if (prev != 0) {
         if (run.kerns == nullptr) kern = params_.fine->kerning16(prev, cp, run.sizePx, run.styleFlags);
@@ -1138,7 +1169,7 @@ bool Reader::openPageText(uint32_t from, uint32_t to, std::string* out, bool lin
       *out += '\n';
     } else if (before != nullptr && !cut) {
       const int size = std::max(before->sizePx, run.sizePx);
-      const bool toLeft = before->rtl || run.rtl;  // the text can go on at the left
+      const bool toLeft = goesLeft(*before) || goesLeft(run);  // the text can go on at the left
       const bool dropCap = before->len <= 7 && before->sizePx > run.sizePx * 3 / 2 && (toLeft ? run.x < before->x : run.x > before->x);
       const bool raised = ((before->styleFlags | run.styleFlags) & StyleSuperscript) != 0;
       const bool newLine = !dropCap && ((run.x < before->x && !toLeft) || std::abs(run.baselineY - before->baselineY) > size * 4 / 5);

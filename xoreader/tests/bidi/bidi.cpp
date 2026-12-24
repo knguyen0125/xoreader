@@ -33,6 +33,7 @@ static void check(const std::vector<uint32_t>& cps, bidi::Base base, int para, c
     const auto c = bidi::classOf(cps[k]);
     if (marked && c >= bidi::kLRE) {
       marks.push_back({uint16_t(text.size()), c});
+      at[k] = -int(marks.size()) - 1;
     } else {
       at[k] = int(text.size());
       put(text, cps[k]);
@@ -43,14 +44,14 @@ static void check(const std::vector<uint32_t>& cps, bidi::Base base, int para, c
   const int got = bidi::resolve(text.data(), uint32_t(text.size()), base, marks.data(), uint32_t(marks.size()), levels.data(), work.data());
   ++cases;
   bool ok = levels[text.size()] == 0xEE && (para < 0 || got == para);
-  for (size_t k = 0; k < cps.size(); ++k) ok = ok && (at[k] < 0 || want[k] < 0 || levels[at[k]] == want[k]);
+  for (size_t k = 0; k < cps.size(); ++k) ok = ok && (at[k] == -1 || want[k] < 0 || (at[k] < 0 ? marks[-at[k] - 2].level : levels[at[k]]) == want[k]);
   // Without the test of `needed`, a book would never get here.
   bool plain = base != bidi::Base::Rtl && marks.empty() && !bidi::needed(text.data(), uint32_t(text.size()));
   for (size_t k = 0; plain && k < cps.size(); ++k) ok = ok && want[k] <= 0;
   if (ok) return;
   if (++wrong > 8) return;
   printf("   wrong%s, base %d: %s\n     levels:", marked ? " (marks)" : "", int(base), line.substr(0, 200).c_str());
-  for (size_t k = 0; k < cps.size(); ++k) at[k] < 0 ? printf(" x") : printf(" %d", levels[at[k]]);
+  for (size_t k = 0; k < cps.size(); ++k) at[k] < 0 ? printf(" (%d)", at[k] < -1 ? marks[-at[k] - 2].level : -1) : printf(" %d", levels[at[k]]);
   printf(" paragraph %d\n", got);
 }
 

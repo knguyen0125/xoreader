@@ -1015,14 +1015,19 @@ void XoReaderBook::drawHighlights(GfxRenderer& renderer, const size_t index) {
     }
     const int16_t y = static_cast<int16_t>(w.baselineY - w.sizePx * 7 / 8);
     const int16_t height = static_cast<int16_t>(w.sizePx * 7 / 8 + w.sizePx / 3);
-    if (found != range || box.width == 0 || y != box.y || w.x < box.x) flush();
+    // In Hebrew text the next word is at the left.
+    const bool toLeft = w.x < box.x && box.x - (w.x + w.width) < w.sizePx * 3;
+    if (found != range || box.width == 0 || y != box.y || (w.x < box.x && !toLeft)) flush();
     range = found;
     if (found == SIZE_MAX) continue;
     if (box.width == 0) {
       const int16_t x = std::max<int16_t>(static_cast<int16_t>(w.x - 2), 0);
       box = {x, y, static_cast<int16_t>(w.x + w.width + 2 - x), height};
     } else {
-      box.width = static_cast<int16_t>(w.x + w.width + 2 - box.x);
+      const int16_t x = std::max<int16_t>(std::min<int16_t>(box.x, static_cast<int16_t>(w.x - 2)), 0);
+      const int right = std::max(box.x + box.width, w.x + w.width + 2);
+      box.x = x;
+      box.width = static_cast<int16_t>(right - x);
     }
   }
   flush();

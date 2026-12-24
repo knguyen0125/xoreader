@@ -315,6 +315,14 @@ if [ -d out/indic-fonts/NotoSerifSinhala ]; then
   tail -8 "$OUT/indic-strange.txt"
 fi
 
+python3 -I tests/bidi/strange.py --count 120 --keep "$OUT/bidi-strange" >"$OUT/bidi-strange.txt" 2>&1 || fail=1
+tail -8 "$OUT/bidi-strange.txt"
+if [ -d out/indic-fonts/NotoSerifHebrew ] && out/font-venv/bin/python -c "import bidi" 2>/dev/null; then
+  out/font-venv/bin/python tests/bidi/order.py --count 3000 || fail=1
+else
+  echo "   NOT TESTED: the sequence of the letters. Once: scripts/build-indic-fonts.sh hebrew"
+fi
+
 # The memory set-up of the CrossPoint firmware must give the same pages.
 echo "== CrossPoint set-up"
 rm -rf "$OUT/crosspoint.txt"

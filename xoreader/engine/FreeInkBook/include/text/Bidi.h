@@ -18,6 +18,10 @@ enum class Base : uint8_t { Ltr = 0, Rtl = 1, Auto = 2 };  // Auto: the first st
 struct Mark {
   uint16_t at;
   uint8_t kind;  // a class: kLRI, kRLI, kFSI, kPDI, kLRO, kRLO, kPDF
+  // From resolve(). The border of an isolate keeps the text at its two sides
+  // apart when a line is put in order. kNoLevel: this mark has no place there.
+  uint8_t level = kNoLevel;
+  static constexpr uint8_t kNoLevel = 0xFF;
 };
 
 // The classes of UAX #9, table 4.
@@ -41,7 +45,7 @@ constexpr size_t workBytes(uint32_t len, uint32_t marks) { return (static_cast<s
 // Spaces at the end have the level of the paragraph (rule L1); for the end of
 // a line in the middle, the caller does it. Code points from `objects` on, as
 // many as `objectCount`, are images in the text: they have no direction.
-uint8_t resolve(const char* text, uint32_t len, Base base, const Mark* marks, uint32_t markCount, uint8_t* levels, void* work,
+uint8_t resolve(const char* text, uint32_t len, Base base, Mark* marks, uint32_t markCount, uint8_t* levels, void* work,
                 uint32_t objects = 0, uint32_t objectCount = 0);
 
 }  // namespace bidi

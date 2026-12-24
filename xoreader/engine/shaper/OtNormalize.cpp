@@ -143,6 +143,7 @@ class Normalizer {
     if (plan_.shaper == ShaperKind::Indic && (ab == 0x0931 || ab == 0x09DC || ab == 0x09DD || ab == 0x0B94)) {
       return false;
     }
+    if (isRtl(plan_.script)) return rtlDecompose(ab, a, b);
     if (plan_.script >= Script::Thai) return seaDecompose(plan_.script, ab, a, b);
     for (const auto& d : ucd::DECOMPOSITIONS) {
       if (d.ab == ab) {
@@ -158,6 +159,7 @@ class Normalizer {
     // Split matras stay split: nothing composes onto a mark.
     const bool split = plan_.shaper == ShaperKind::Indic || plan_.shaper == ShaperKind::Use || plan_.shaper == ShaperKind::Khmer;
     if (split && gc::isMark(charData(a).genCat)) return false;
+    if (isRtl(plan_.script)) return false;  // Unicode has these letters, but no text composes to them
     if (plan_.script >= Script::Thai) return seaCompose(a, b, ab);
     // Bengali YYA is a composition exclusion the Indic shaper composes anyway.
     if (plan_.shaper == ShaperKind::Indic && a == 0x09AF && b == 0x09BC) {
@@ -263,6 +265,7 @@ class Normalizer {
       if (end - i <= MAX_COMBINING_MARKS) {
         stableSort(info.data() + i, info.data() + end,
                    [](const GlyphInfo& a, const GlyphInfo& b) { return a.combiningClass() < b.combiningClass(); });
+        if (plan_.script == Script::Hebrew) reorderHebrewMarks(info.data() + i, end - i);
       }
       i = end;
     }
@@ -304,7 +307,7 @@ CharData charData(const uint32_t cp) {
   uint32_t packed;
   if (cp >= ucd::FIRST && cp <= ucd::LAST) {
     packed = ucd::PROPS[ucd::PROPS_INDEX[cp - ucd::FIRST]];
-  } else if (seaCharData(cp, &packed)) {
+  } else if (seaCharData(cp, &packed) || rtlCharData(cp, &packed)) {
   } else if (cp == 0x200C) {
     packed = ucd::ZWNJ_PROPS;
   } else if (cp == 0x200D) {

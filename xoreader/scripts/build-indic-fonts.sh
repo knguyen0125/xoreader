@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds fonts for scripts that need shaping: Noto Serif for ten Indic scripts,
-# and for Thai, Lao, Khmer and Myanmar with their word lists.
+# for Thai, Lao, Khmer and Myanmar with their word lists, and for Hebrew.
 #
 #   scripts/build-indic-fonts.sh              all (45 MB)
 #   scripts/build-indic-fonts.sh khmer thai   only these
@@ -16,11 +16,11 @@ set -e
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 PY="$ROOT/out/font-venv/bin/python"
 [ -x "$PY" ] || uv venv -q "$ROOT/out/font-venv"
-uv pip install -q --python "$PY" "fonttools>=4.62.1" "freetype-py>=2.5.1" "pyyaml>=6.0.3" "zopfli>=0.2.0" uharfbuzz
+uv pip install -q --python "$PY" "fonttools>=4.62.1" "freetype-py>=2.5.1" "pyyaml>=6.0.3" "zopfli>=0.2.0" uharfbuzz python-bidi
 indic="" sea=""
-for s in ${*:-devanagari bengali gurmukhi gujarati oriya tamil telugu kannada malayalam sinhala thai lao khmer myanmar}; do
+for s in ${*:-devanagari bengali gurmukhi gujarati oriya tamil telugu kannada malayalam sinhala thai lao khmer myanmar hebrew}; do
   case "$s" in
-    thai | lao | khmer | myanmar) sea="$sea $s" ;;
+    thai | lao | khmer | myanmar | hebrew) sea="$sea $s" ;;
     *) indic="$indic,NotoSerif$(echo "$s" | cut -c1 | tr a-z A-Z)$(echo "$s" | cut -c2-)" ;;
   esac
 done

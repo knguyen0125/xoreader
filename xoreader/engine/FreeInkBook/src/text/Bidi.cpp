@@ -252,7 +252,7 @@ bool needed(const char* text, uint32_t len) {
   return false;
 }
 
-uint8_t resolve(const char* text, uint32_t len, Base base, const Mark* marks, uint32_t markCount, uint8_t* levels, void* work,
+uint8_t resolve(const char* text, uint32_t len, Base base, Mark* marks, uint32_t markCount, uint8_t* levels, void* work,
                 uint32_t objects, uint32_t objectCount) {
   Text t;
   const uint32_t most = len + markCount;
@@ -393,27 +393,35 @@ uint8_t resolve(const char* text, uint32_t len, Base base, const Mark* marks, ui
   uint32_t u = 0;
   uint8_t last = para;
   m = 0;
-  uint32_t spaces = 0;  // where spaces start that can be the end of the line
+  uint32_t spaces = 0, spaceMarks = 0;  // where spaces start that can be the end of the line
+  const auto resetMarks = [&] {
+    for (uint32_t k = spaceMarks; k < m; ++k) {
+      if (marks[k].level != Mark::kNoLevel) marks[k].level = para;
+    }
+  };
+  const auto levelOf = [&t](uint32_t v) {
+    if (t.gone(v)) return Mark::kNoLevel;
+    const uint8_t c = t.at(v), l = t.level[v];
+    return static_cast<uint8_t>((l & 1) == 0 ? l + (c == kR ? 1 : c == kAN || c == kEN ? 2 : 0) : l + (c == kR ? 0 : 1));
+  };
   for (uint32_t i = 0; i < len;) {
-    while (m < markCount && marks[m].at <= i) ++m, ++u;
+    for (; m < markCount && marks[m].at <= i; ++m, ++u) marks[m].level = levelOf(u);
     const uint32_t from = i;
     const Class was = classOf(decode(text, len, i));
     uint8_t level = last;
-    if (!t.gone(u)) {
-      const uint8_t c = t.at(u);
-      level = t.level[u];
-      if ((level & 1) == 0) level = static_cast<uint8_t>(level + (c == kR ? 1 : c == kAN || c == kEN ? 2 : 0));
-      else level = static_cast<uint8_t>(level + (c == kR ? 0 : 1));
-    }
+    if (!t.gone(u)) level = levelOf(u);
     ++u;
     if (was == kB || was == kS) {
       for (uint32_t b = spaces; b < from; ++b) levels[b] = para;
+      resetMarks();
       level = para;
     }
     for (uint32_t b = from; b < i; ++b) levels[b] = level;
     last = level;
-    if (was != kWS && was != kB && was != kS && !isolateStart(was) && was != kPDI && !removed(was)) spaces = i;
+    if (was != kWS && was != kB && was != kS && !isolateStart(was) && was != kPDI && !removed(was)) spaces = i, spaceMarks = m;
   }
+  for (; m < markCount; ++m, ++u) marks[m].level = levelOf(u);
+  resetMarks();
   for (uint32_t b = spaces; b < len; ++b) levels[b] = para;
   return para;
 }
