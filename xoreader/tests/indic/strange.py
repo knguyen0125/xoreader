@@ -128,7 +128,7 @@ def one(seed):
             for i in range(2):
                 z.writestr("c%d.xhtml" % i, '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>t</title><style>%s</style></head><body>%s</body></html>' % (CSS, bodies[i]))
         size = str(R.choice([8, 10, 14, 14, 20, 38]))
-        font = ["--cpfont", family]
+        font = ["--cpfont", family, "--tracking", str(seed % 11 - 5)]  # all steps of the setting
         n1, e = run("xo-render", font + ["--size", size, "--no-png", "--out", d + "/r", "--cache", d + "/c", book])
         faults += [e] if e else [] if "0 failed" in n1 else ["does not open"]
         n2, e = run("xo-render", font + ["--crosspoint", "--interrupt", str(seed), "--no-png", "--size", size, "--out", d + "/i", "--cache", d + "/ic", book], {"XO_LENT": "48000"})

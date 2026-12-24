@@ -62,7 +62,7 @@ struct Options {
   uint8_t images = 0;  // 1: the description of an image in its place, 2: no images
   uint8_t wordSpacingPct = 100;
   bool evenLines = true;         // justified text: the breaks of a paragraph chosen together (false: line by line)
-  int8_t letterSpacingQ = 0;     // 1/4 px
+  int8_t trackingPct = 0;        // -5 to 5: space between letters, in % of the text size
   int16_t indentPct = -1;        // first-line indent, % of the font size; -1: the book's
   uint8_t paragraphGapPct = 0;   // smallest gap after a paragraph, % of the line height
   // Page margins in px; -1 keeps the engine default (24 left/right, 20 top/bottom).

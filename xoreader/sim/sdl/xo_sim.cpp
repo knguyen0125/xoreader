@@ -82,6 +82,7 @@ int main(int argc, char** argv) {
   for (int a = 1; a < argc; ++a) {
     const std::string arg = argv[a];
     if (arg == "--scale" && a + 1 < argc) scale = atoi(argv[++a]);
+    else if (arg == "--tracking" && a + 1 < argc) options.trackingPct = static_cast<int8_t>(atoi(argv[++a]));
     else if (arg == "--size" && a + 1 < argc) options.sizePt = static_cast<uint16_t>(strtoul(argv[++a], nullptr, 10));
     else if (arg == "--smoke") smoke = true;
     else if (arg == "--no-hyphenate") options.hyphenate = false;

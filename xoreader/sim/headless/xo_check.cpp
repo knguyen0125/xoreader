@@ -74,6 +74,7 @@ struct Line {
   int32_t x = 0, baseline = 0, size = 0;
   std::vector<Letter> letters;
   std::string text;
+  int32_t reading16 = 0;  // the end of the last ruby reading above it
   int32_t end16() const { return letters.empty() ? x * 16 : letters.back().to16; }
 };
 
@@ -249,6 +250,7 @@ class Checker {
       }
       if (!above_) line.letters.push_back({cp, from16, pen16});
     }
+    if (above_ && !lines_.empty()) lines_.back().reading16 = std::max(lines_.back().reading16, pen16);
     const int bottom = h_ - reader_.params().marginBottom;
     if (any && run.baselineY > bottom) add("low", run.x, run.baselineY - run.sizePx, 40, run.sizePx, line.text);
     return any;
@@ -312,7 +314,8 @@ class Checker {
       if (n <= 14 && !image) add("cut", line.x, top, end - line.x, line.size + 6, line.text + " | " + next->text);
     }
     if (want.justified && want.gaps > 0) {
-      if (want.leftover > 0 && end < edge - 4) add("edge", end, top, edge - end, line.size + 6, line.text);
+      // A wide reading of a ruby can be the end: its base stands in the middle under it.
+      if (want.leftover > 0 && std::max(end, line.reading16 / 16) < edge - 4) add("edge", end, top, edge - end, line.size + 6, line.text);
       if (want.leftover * 16 / static_cast<int32_t>(want.gaps) > space16 * 4) ++wide;
       return;
     }
@@ -359,6 +362,7 @@ int main(int argc, char** argv) {
   for (int a = 1; a < argc; ++a) {
     const std::string arg = argv[a];
     if (arg == "--size" && a + 1 < argc) options.sizePt = static_cast<uint16_t>(atoi(argv[++a]));
+    else if (arg == "--tracking" && a + 1 < argc) options.trackingPct = static_cast<int8_t>(atoi(argv[++a]));
     else if (arg == "--cpfont" && a + 1 < argc) options.cpfontDir = argv[++a];
     else if (arg == "--out" && a + 1 < argc) outDir = argv[++a];
     else if (arg == "--png" && a + 1 < argc) pictures = static_cast<uint32_t>(atoi(argv[++a]));

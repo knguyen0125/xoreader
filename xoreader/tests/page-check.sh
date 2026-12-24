@@ -36,6 +36,9 @@ for book in css21 dropcaps feature; do
       echo "E xo-check failed" >>"$D/$book-$size.txt"; } &
   done
 done
+for tracking in -5 5; do
+  "$BIN/xo-check" --cpfont "$FONT" --tracking "$tracking" --out "$D/css21-tracking$tracking-14" "$D/css21.epub" >"$D/css21-tracking$tracking-14.txt" 2>&1 &
+done
 "$BIN/xo-panel" --cpfont "$FONT" --places --out "$D/places" "$D/css21.epub" >"$D/places.txt" 2>/dev/null &
 "$BIN/xo-check" --cpfont "$FONT" --size 20 --out "$D/onefile-20" "$D/onefile.epub" >"$D/onefile-20.txt" 2>&1 &
 wait

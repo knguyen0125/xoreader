@@ -84,6 +84,7 @@ int main(int argc, char** argv) {
     else if (arg == "--show" && a + 2 < argc) { chapter = atoi(argv[++a]); page = atoi(argv[++a]); }
     else if (arg == "--text" && a + 1 < argc) textFile = argv[++a];
     else if (arg == "--out" && a + 1 < argc) outDir = argv[++a];
+    else if (arg == "--tracking" && a + 1 < argc) options.trackingPct = static_cast<int8_t>(atoi(argv[++a]));
     else if (arg == "--limit" && a + 1 < argc) limit = atoi(argv[++a]);
     else if (arg == "--note" && a + 1 < argc) which = atoi(argv[++a]);
     else if (arg == "--cpfont" && a + 1 < argc) options.cpfontDir = argv[++a];

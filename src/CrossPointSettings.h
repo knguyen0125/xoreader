@@ -317,6 +317,11 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // (xo::PreparePlan). The one before the current is always prepared too.
   enum PREPARE_AHEAD { PREPARE_1 = 0, PREPARE_2 = 1, PREPARE_4 = 2, PREPARE_BOOK = 3 };
   uint8_t prepareAhead = PREPARE_2;
+  // Space between the letters: 95..105 is -5..+5 % of the text size.
+  static constexpr uint8_t TRACKING_NONE = 100;
+  static constexpr uint8_t TRACKING_LIMIT = 5;
+  uint8_t tracking = TRACKING_NONE;
+  int8_t getTrackingPct() const { return static_cast<int8_t>(tracking - TRACKING_NONE); }
 #endif
   static constexpr uint8_t WORD_SPACING_MIN = 50;
   static constexpr uint8_t WORD_SPACING_MAX = 200;

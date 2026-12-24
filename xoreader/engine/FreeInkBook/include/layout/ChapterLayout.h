@@ -81,7 +81,7 @@ struct LayoutParams {
   enum class Images : uint8_t { Show, AltText, None };
   Images images = Images::Show;  // AltText: the image's description in its place
   uint8_t wordSpacingPct = 100;  // width of a space
-  int8_t letterSpacingQ = 0;     // added after each character, in 1/4 px, on top of the CSS
+  int8_t trackingPct = 0;        // added after each character except a space, in % of the size, on top of the CSS
   // First-line indent of a <p> in % of its font size; -1: the book's. A
   // paragraph for which the book itself sets 0 (after a heading, in verse)
   // keeps it, and so do centered and right-aligned ones.

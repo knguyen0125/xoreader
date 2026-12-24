@@ -31,8 +31,10 @@ constexpr StrId kWordSpacing[] = {StrId::STR_SPACING_50_PERCENT,  StrId::STR_SPA
                                   StrId::STR_SPACING_100_PERCENT, StrId::STR_SPACING_125_PERCENT,
                                   StrId::STR_SPACING_150_PERCENT, StrId::STR_SPACING_175_PERCENT,
                                   StrId::STR_SPACING_200_PERCENT};
-constexpr StrId kLetterSpacing[] = {StrId::STR_SPACING_MINUS_2, StrId::STR_SPACING_MINUS_1, StrId::STR_SPACING_ZERO,
-                                    StrId::STR_SPACING_PLUS_1, StrId::STR_SPACING_PLUS_2};
+// "-2%", "0%", "+2%": the space between letters, in % of the text size.
+std::string trackingName(const int pct) {
+  return (pct > 0 ? "+" : "") + std::to_string(pct) + "%";
+}
 // The engine aligns body text in these ways.
 constexpr StrId kAlignment[] = {StrId::STR_JUSTIFY, StrId::STR_ALIGN_LEFT, StrId::STR_BOOK_S_STYLE};
 constexpr uint8_t kAlignmentValue[] = {CrossPointSettings::JUSTIFIED, CrossPointSettings::LEFT_ALIGN,
@@ -235,7 +237,7 @@ std::string XoTextSettingsActivity::valueOf(const Row row) const {
     case Row::WordSpacing:
       return std::to_string(SETTINGS.wordSpacing) + "%";
     case Row::LetterSpacing:
-      return I18N.get(kLetterSpacing[std::min<size_t>(SETTINGS.characterSpacing, std::size(kLetterSpacing) - 1)]);
+      return trackingName(SETTINGS.getTrackingPct());
     case Row::ScreenMargin:
       return std::to_string(SETTINGS.screenMargin);
     default:
@@ -403,13 +405,15 @@ void XoTextSettingsActivity::showValues(const Row row) {
           });
       break;
     }
-    case Row::LetterSpacing:
-      popup_.show(nameOf(row), kLetterSpacing, static_cast<int>(std::size(kLetterSpacing)), SETTINGS.characterSpacing,
-                  [this](const int i) {
-                    SETTINGS.characterSpacing = static_cast<uint8_t>(i);
-                    changed();
-                  });
+    case Row::LetterSpacing: {
+      constexpr int kLimit = CrossPointSettings::TRACKING_LIMIT;
+      for (int pct = -kLimit; pct <= kLimit; ++pct) options.push_back(trackingName(pct));
+      popup_.show(nameOf(row), std::move(options), SETTINGS.getTrackingPct() + kLimit, [this](const int i) {
+        SETTINGS.tracking = static_cast<uint8_t>(CrossPointSettings::TRACKING_NONE - kLimit + i);
+        changed();
+      });
       break;
+    }
     case Row::ScreenMargin: {
       constexpr int kMin = CrossPointSettings::SCREEN_MARGIN_MIN, kStep = CrossPointSettings::SCREEN_MARGIN_STEP;
       for (int m = kMin; m <= CrossPointSettings::SCREEN_MARGIN_MAX; m += kStep) options.push_back(std::to_string(m));

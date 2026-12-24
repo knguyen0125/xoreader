@@ -43,7 +43,7 @@ class XoReaderBook {
     uint8_t images = 0;
     bool dotImages = false;  // black and white dots, no second refresh for the grays
     uint8_t wordSpacingPct = 100;
-    int8_t letterSpacingQ = 0;
+    int8_t trackingPct = 0;
     int16_t indentPct = -1;
     uint8_t paragraphGapPct = 0;
     bool operator==(const Layout&) const = default;

@@ -86,11 +86,19 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
                            CrossPointSettings::WORD_SPACING_STEP},
                           "wordSpacing", StrId::STR_CAT_READER)
            .withTextSettings());
+#if XO_ENGINE
+  emit(SettingInfo::Value(StrId::STR_CHARACTER_SPACING, &CrossPointSettings::tracking,
+                          {CrossPointSettings::TRACKING_NONE - CrossPointSettings::TRACKING_LIMIT,
+                           CrossPointSettings::TRACKING_NONE + CrossPointSettings::TRACKING_LIMIT, 1},
+                          "tracking", StrId::STR_CAT_READER)
+           .withTextSettings());
+#else
   emit(SettingInfo::Enum(StrId::STR_CHARACTER_SPACING, &CrossPointSettings::characterSpacing,
                          {StrId::STR_SPACING_MINUS_2, StrId::STR_SPACING_MINUS_1, StrId::STR_SPACING_ZERO,
                           StrId::STR_SPACING_PLUS_1, StrId::STR_SPACING_PLUS_2},
                          "characterSpacing", StrId::STR_CAT_READER)
            .withTextSettings());
+#endif
   emit(SettingInfo::Value(StrId::STR_SCREEN_MARGIN, &CrossPointSettings::screenMargin,
                           {CrossPointSettings::SCREEN_MARGIN_MIN, CrossPointSettings::SCREEN_MARGIN_MAX,
                            CrossPointSettings::SCREEN_MARGIN_STEP},

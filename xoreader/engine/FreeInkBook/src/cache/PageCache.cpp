@@ -100,7 +100,7 @@ uint32_t layoutGenerationHash(const LayoutParams& params, uint32_t fontFingerpri
   hash = hashMix(hash, params.repeatTableHeader ? 1u : 0u);
   hash = hashMix(hash, (params.dropCaps ? 1u : 0u) | (params.smallCaps ? 2u : 0u) | (params.oldstyleFigures ? 4u : 0u) |
                            (params.ligatures ? 8u : 0u) | static_cast<uint32_t>(params.wordSpacingPct) << 8 |
-                           static_cast<uint32_t>(static_cast<uint8_t>(params.letterSpacingQ)) << 16 |
+                           static_cast<uint32_t>(static_cast<uint8_t>(params.trackingPct)) << 16 |
                            static_cast<uint32_t>(params.paragraphGapPct) << 24);
   hash = hashMix(hash, static_cast<uint16_t>(params.indentPct) | static_cast<uint32_t>(params.images) << 16);
   hash = hashMix(hash, params.hyphenator != nullptr && params.hyphenator->ready() ? 1u : 0u);

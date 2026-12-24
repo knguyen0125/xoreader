@@ -200,9 +200,9 @@ renders="$renders $!"
 render feature-plain "$FEATURE" --no-drop-caps --no-small-caps --no-oldstyle --no-ligatures \
   --line-height 1.2 --indent-pct 50 --gap-pct 50 &
 renders="$renders $!"
-render feature-spaced "$FEATURE" --word-space 150 --letter-space 4 --align left &
+render feature-spaced "$FEATURE" --word-space 150 --tracking 4 --align left &
 renders="$renders $!"
-render feature-nocss "$FEATURE" --no-book-style --focus --letter-space -4 --indent-pct 100 &
+render feature-nocss "$FEATURE" --no-book-style --focus --tracking -4 --indent-pct 100 &
 renders="$renders $!"
 number=0
 panelbooks=""

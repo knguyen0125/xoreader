@@ -3955,7 +3955,7 @@ XoReaderBook::Layout EpubReaderActivity::layoutXo(const int marginTop, const int
   }
   layout.paragraphGapPct = SETTINGS.extraParagraphSpacing != 0 ? 50 : 0;
   layout.wordSpacingPct = SETTINGS.wordSpacing;
-  layout.letterSpacingQ = static_cast<int8_t>(SETTINGS.getCharacterSpacing() * 4);
+  layout.trackingPct = SETTINGS.getTrackingPct();
   layout.bookStyle = SETTINGS.embeddedStyle != 0;
   layout.focusReading = SETTINGS.focusReadingEnabled != 0;
   layout.dropCaps = SETTINGS.dropCaps != 0;

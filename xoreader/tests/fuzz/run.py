@@ -55,13 +55,14 @@ def one(seed):
         book = os.path.join(d, "b.epub")
         subprocess.run([sys.executable, "-I", os.path.join(ROOT, "tests/fuzz/make.py"), str(seed), book] + (["--damage"] if damage else []), check=True)
         size = str(random.Random(seed).choice([8, 10, 12, 14, 14, 16, 20, 28, 38]))
-        check, e = run("xo-check", ["--size", size, "--out", d + "/k", book])
+        tracking = ["--tracking", str(seed % 11 - 5)]  # all steps of the setting
+        check, e = run("xo-check", tracking + ["--size", size, "--out", d + "/k", book])
         if e:
             faults.append(e)
-        prepared, e = run("xo-render", ["--crosspoint", "--interrupt", str(seed), "--no-png", "--size", size, "--out", d + "/r", "--cache", d + "/rc", book], {"XO_LENT": "48000"})
+        prepared, e = run("xo-render", tracking + ["--crosspoint", "--interrupt", str(seed), "--no-png", "--size", size, "--out", d + "/r", "--cache", d + "/rc", book], {"XO_LENT": "48000"})
         if e:
             faults.append(e)
-        places, e = run("xo-panel", ["--places", "--out", d + "/p", book])
+        places, e = run("xo-panel", tracking + ["--places", "--out", d + "/p", book])
         if e:
             faults.append(e)
         if not damage and check is not None:

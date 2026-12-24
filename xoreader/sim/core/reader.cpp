@@ -71,7 +71,7 @@ void setTextOptions(const Options& o, LayoutParams* p) {
   p->ligatures = o.ligatures;
   p->images = static_cast<LayoutParams::Images>(o.images < 3 ? o.images : 0);
   p->wordSpacingPct = o.wordSpacingPct;
-  p->letterSpacingQ = o.letterSpacingQ;
+  p->trackingPct = o.trackingPct;
   p->indentPct = o.indentPct;
   p->paragraphGapPct = o.paragraphGapPct;
 }

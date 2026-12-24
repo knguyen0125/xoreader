@@ -11,7 +11,7 @@
 //     --no-repeat-thead  XOReader: do not repeat table header rows on continued pages
 //     --align A        XOReader: book | justify | left; add "!" to force
 //     --no-book-style --focus --no-drop-caps --no-small-caps --no-oldstyle
-//     --no-ligatures --word-space PCT --letter-space QUARTER_PX
+//     --no-ligatures --word-space PCT --tracking PCT
 //     --indent-pct PCT --gap-pct PCT    the settings of core/reader.h, Options
 //     --indent E       XOReader: book | size in em; add "!" to force
 //     --para-space E   XOReader: book | size in em; add "!" to force
@@ -147,7 +147,7 @@ int main(int argc, char** argv) {
     else if (arg == "--no-ligatures") options.ligatures = false;
     else if (arg == "--images" && a + 1 < argc) options.images = static_cast<uint8_t>(atoi(argv[++a]));  // 0 show, 1 text, 2 none
     else if (arg == "--word-space" && a + 1 < argc) options.wordSpacingPct = static_cast<uint8_t>(atoi(argv[++a]));
-    else if (arg == "--letter-space" && a + 1 < argc) options.letterSpacingQ = static_cast<int8_t>(atoi(argv[++a]));
+    else if (arg == "--tracking" && a + 1 < argc) options.trackingPct = static_cast<int8_t>(atoi(argv[++a]));
     else if (arg == "--indent-pct" && a + 1 < argc) options.indentPct = static_cast<int16_t>(atoi(argv[++a]));
     else if (arg == "--gap-pct" && a + 1 < argc) options.paragraphGapPct = static_cast<uint8_t>(atoi(argv[++a]));
     else if (arg == "--line-height" && a + 1 < argc) options.lineHeight = argv[++a];

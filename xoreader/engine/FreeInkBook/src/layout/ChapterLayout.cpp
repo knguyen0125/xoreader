@@ -1915,8 +1915,13 @@ class LayoutEngine : public XmlHandler {
   // the page cache stores it (PageTextRun::letterSpacingQ), so layout and
   // drawing agree.
   int32_t letterSpacingQ(const Span& span) const {
-    const int32_t q = static_cast<int32_t>(spanSizePx(span)) * 4 * span.letterSpacingPct / 100 + params_.letterSpacingQ;
+    const int32_t q = static_cast<int32_t>(spanSizePx(span)) * 4 * span.letterSpacingPct / 100 + trackingQ(span);
     return q > 127 ? 127 : q < -127 ? -127 : q;
+  }
+  // The reader's setting, to the nearest 1/4 px.
+  int32_t trackingQ(const Span& span) const {
+    const int32_t v = static_cast<int32_t>(spanSizePx(span)) * 4 * params_.trackingPct;
+    return (v + (v < 0 ? -50 : 50)) / 100;
   }
   int32_t letterSpacing16(const Span& span) const { return letterSpacingQ(span) * 4; }
 
@@ -2919,6 +2924,9 @@ class LayoutEngine : public XmlHandler {
     }
     if (cp == ' ' && params_.wordSpacingPct != 100) adv = adv * params_.wordSpacingPct / 100;
     adv += letterSpacing16(span);  // XOReader: letter-spacing, as the renderer adds it
+    // The setting does not change the space between words: tight letters
+    // need it, or the words run together. placeLine ends a run at a space.
+    if (cp == ' ' && params_.trackingPct != 0) adv -= trackingQ(span) * 4;
     if (prevCp != 0) {
       adv += fine != nullptr ? fine->kerning16(prevCp, cp, sizePx, flags)
                              : params_.font->kerning(prevCp, cp, sizePx, flags) * 16;
@@ -3765,7 +3773,7 @@ class LayoutEngine : public XmlHandler {
         uint32_t next = charStart;
         const uint32_t cp = decodeShaped(rec.end, next, *span);
 
-        if ((justify || params_.wordSpacingPct != 100 || hasIndic_) && cp == ' ') {
+        if ((justify || params_.wordSpacingPct != 100 || params_.trackingPct != 0 || hasIndic_) && cp == ' ') {
           close(charStart, true, true, false, false);
           spaceSpan = span;
           segStart = next;

@@ -390,7 +390,7 @@ void setTextOptions(const XoReaderBook::Layout& layout, xo::Options* options) {
   options->ligatures = layout.ligatures;
   options->images = layout.images;
   options->wordSpacingPct = layout.wordSpacingPct;
-  options->letterSpacingQ = layout.letterSpacingQ;
+  options->trackingPct = layout.trackingPct;
   options->indentPct = layout.indentPct;
   options->paragraphGapPct = layout.paragraphGapPct;
 }
