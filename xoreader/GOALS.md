@@ -55,9 +55,8 @@ Each goal below has its meaning, the work that makes it possible (the enablers),
 
 - The comparison with KOReader has only started (`tests/koreader/run.py`).
 - The drop caps of the built-in font (Noto Sans) are small, because its largest letters are 18 pt. The XO fonts on the card have large ones. Its small caps have no Cyrillic letters.
-- Fonts inside the book are not used. Code has no monospace font.
+- Fonts inside the book are not used. Code has monospace letters only with an XO family on the card, not with the built-in Noto Sans.
 - Narrow table columns cut words. In novels, this concerns plays that are set as a table.
-- An underline has gaps between the words of justified text.
 - Scripts: Latin, Greek, Cyrillic, Chinese, Japanese and Korean are complete, also when a file stores the marks apart from the letters.
   - Hebrew: the letters stand in the correct sequence. In a mixed line, brackets, numbers and English words can be in a wrong place, and short lines start at the left. `dir` and `direction` are ignored. `XO-Bitter-CJK` has the letters, Noto Sans does not.
   - Arabic: the engine joins the letters, but no XO font has them, so boxes show.

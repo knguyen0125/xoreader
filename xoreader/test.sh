@@ -142,6 +142,7 @@ build/xo/bin/hyph-words || fail=1
 echo "== letters with separate marks"
 tests/marks/run.sh out/fonts/XO-Bitter out/fonts/XO-NotoSans || fail=1
 python3 -I tests/fractions.py || fail=1
+python3 -I tests/clippings.py || fail=1
 
 # The card library of the firmware, on FAT32 images with reserved bits in the table.
 if [ -d "$ROOT/../.pio/libdeps/xoreader/SdFat" ]; then

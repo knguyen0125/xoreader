@@ -134,6 +134,26 @@ uint32_t splitParts(const char* value, uint32_t valueLen, const char* parts[4], 
   return count;
 }
 
+bool containsWord(const char* value, uint32_t len, const char* word);
+
+// XOReader: the reader has one font and one for code. A family with one of
+// these names is for code ("Courier New", "DejaVu Sans Mono", "SourceCodePro").
+bool namesMonospace(const char* value, uint32_t len) {
+  static const char* const kNames[] = {"mono", "courier", "consolas", "menlo", "code", "typewriter"};
+  for (uint32_t i = 0; i < len; ++i) {
+    for (const char* name : kNames) {
+      const uint32_t n = static_cast<uint32_t>(strlen(name));
+      if (i + n > len) continue;
+      uint32_t k = 0;
+      while (k < n && (value[i + k] | 0x20) == name[k]) ++k;
+      if (k < n) continue;
+      if (name[0] == 'm' && name[1] == 'o' && i + 5 <= len && (value[i + 4] | 0x20) == 't') continue;  // "Monotype Corsiva"
+      return true;
+    }
+  }
+  return false;
+}
+
 bool containsWord(const char* value, uint32_t len, const char* word) {
   const uint32_t wl = static_cast<uint32_t>(strlen(word));
   for (uint32_t i = 0; i + wl <= len; ++i) {
@@ -258,6 +278,69 @@ void parseContent(const char* v, uint32_t len, CssDecl* decl) {
   decl->contentSet = 1;
 }
 
+// XOReader: `initial` for the properties of CssDecl. `reset`: the property
+// inherits, and this takes an earlier value away.
+struct InitialValue {
+  const char* prop;
+  const char* value;
+  uint32_t reset;
+};
+constexpr InitialValue kInitialValues[] = {
+    {"text-align", "start", CssDecl::kResetAlign},
+    {"text-indent", "0", CssDecl::kResetIndent},
+    {"font-size", "1rem", CssDecl::kResetSize},
+    {"font-weight", "normal", CssDecl::kResetWeight},
+    {"font-style", "normal", CssDecl::kResetStyle},
+    {"font-variant", "normal", CssDecl::kResetCaps},
+    {"font-variant-caps", "normal", CssDecl::kResetCaps},
+    {"font-variant-numeric", "normal", CssDecl::kResetFigures},
+    {"line-height", "normal", CssDecl::kResetLineHeight},
+    {"letter-spacing", "normal", CssDecl::kResetSpacing},
+    {"text-transform", "none", CssDecl::kResetTransform},
+    {"white-space", "normal", CssDecl::kResetWhiteSpace},
+    {"list-style-type", "disc", CssDecl::kResetListStyle},
+    {"list-style-position", "outside", CssDecl::kResetListInside},
+    {"list-style", "disc", CssDecl::kResetListStyle | CssDecl::kResetListInside},
+    {"visibility", "visible", CssDecl::kResetVisibility},
+    {"hyphens", "manual", CssDecl::kResetHyphens},
+    {"quotes", "auto", CssDecl::kResetQuotes},
+    {"font-family", "serif", CssDecl::kResetFamily},
+    {"orphans", "2", CssDecl::kResetOrphans},
+    {"widows", "2", CssDecl::kResetWidows},
+    {"margin", "0", 0},
+    {"margin-top", "0", 0},
+    {"margin-right", "0", 0},
+    {"margin-bottom", "0", 0},
+    {"margin-left", "0", 0},
+    {"padding", "0", 0},
+    {"padding-top", "0", 0},
+    {"padding-right", "0", 0},
+    {"padding-bottom", "0", 0},
+    {"padding-left", "0", 0},
+    {"border", "none", 0},
+    {"border-top", "none", 0},
+    {"border-right", "none", 0},
+    {"border-bottom", "none", 0},
+    {"border-left", "none", 0},
+    {"border-style", "none", 0},
+    {"display", "inline", 0},
+    {"float", "none", 0},
+    {"clear", "none", 0},
+    {"position", "static", 0},
+    {"width", "auto", 0},
+    {"max-width", "none", 0},
+    {"text-decoration", "none", 0},
+    {"text-decoration-line", "none", 0},
+    {"vertical-align", "baseline", 0},
+    {"content", "none", 0},
+    {"page-break-before", "auto", 0},
+    {"page-break-after", "auto", 0},
+    {"page-break-inside", "auto", 0},
+    {"break-before", "auto", 0},
+    {"break-after", "auto", 0},
+    {"break-inside", "auto", 0},
+};
+
 void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const char* value,
                       uint32_t valueLen) {
   while (valueLen > 0 && isSpace(value[0])) {
@@ -273,6 +356,20 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
   auto valueIs = [&](const char* name) {
     return valueLen == strlen(name) && strncmp(value, name, valueLen) == 0;
   };
+
+  const bool initial = valueIs("initial"), inherit = valueIs("inherit"), unset = valueIs("unset");
+  if (initial || inherit || unset) {
+    for (const InitialValue& v : kInitialValues) {
+      if (!propIs(v.prop)) continue;
+      if (initial || (unset && v.reset == 0)) {
+        applyDeclaration(decl, prop, propLen, v.value, static_cast<uint32_t>(strlen(v.value)));
+      } else if (v.reset != 0) {
+        decl->reset(v.reset);
+      }
+      return;  // `inherit` for a property that does not inherit: no change
+    }
+    return;
+  }
 
   int32_t pct = 0;
   if (propIs("font-size")) {
@@ -482,6 +579,7 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
         const uint32_t size = slash != nullptr ? static_cast<uint32_t>(slash - parts[k]) : lens[k];
         applyDeclaration(decl, "font-size", 9, parts[k], size);
         if (slash != nullptr) applyDeclaration(decl, "line-height", 11, slash + 1, lens[k] - size - 1);
+        decl->mono = namesMonospace(value, valueLen) ? 1 : 0;
         break;  // the family names follow
       }
     }
@@ -566,8 +664,10 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
   } else if (propIs("text-decoration") || propIs("text-decoration-line")) {
     const bool under = containsWord(value, valueLen, "underline"), through = containsWord(value, valueLen, "line-through");
     if (under || through || valueIs("none") || valueIs("overline")) {
-      decl->underline = under ? 1 : 0;
-      decl->lineThrough = through ? 1 : 0;
+      // The lines of the elements around it stay: crossed-out words in
+      // underlined text have both.
+      decl->underline = under ? 1 : through ? -1 : 0;
+      decl->lineThrough = through ? 1 : under ? -1 : 0;
     }
   } else if (propIs("vertical-align")) {
     if (valueIs("super")) decl->vertAlign = 1;
@@ -591,8 +691,7 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
       decl->widthPct = static_cast<int8_t>(pct > 100 ? 100 : pct);
       decl->widthEm = -1;
     } else if (valueIs("auto")) {
-      decl->widthPct = -1;
-      decl->widthEm = -1;
+      decl->reset(CssDecl::kResetWidth);
     } else if (lengthToPct(value, valueLen, &pct) && pct > 0) {
       decl->widthEm = clampPct(pct, 1, 10000);
     }
@@ -601,6 +700,8 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
     // XOReader: "auto" does not turn hyphens on: that is the reader's setting.
     if (valueIs("none") || valueIs("manual") || valueIs("explicit")) decl->hyphens = 0;
     else if (valueIs("auto")) decl->hyphens = 1;
+  } else if (propIs("font-family")) {
+    decl->mono = namesMonospace(value, valueLen) ? 1 : 0;
   } else if (propIs("quotes")) {
     decl->quotes = valueIs("none") ? 0 : 1;
   } else if (propIs("flex-direction")) {
@@ -1036,7 +1137,33 @@ uint32_t cssHash(const char* s, uint32_t len) {
   return hash == 0 ? 1 : hash;
 }
 
+void CssDecl::reset(uint32_t which) {
+  static const CssDecl none;
+  resets |= which;
+  if (which & kResetSize) sizePct = none.sizePct, sizeRootRelative = none.sizeRootRelative;
+  if (which & kResetWeight) weightBold = none.weightBold;
+  if (which & kResetStyle) styleItalic = none.styleItalic;
+  if (which & kResetAlign) align = none.align;
+  if (which & kResetIndent) textIndentSet = none.textIndentSet, textIndentPct = none.textIndentPct, textIndentWidth = none.textIndentWidth;
+  if (which & kResetLineHeight) lineHeightPct = none.lineHeightPct;
+  if (which & kResetTransform) textTransform = none.textTransform;
+  if (which & kResetCaps) smallCaps = none.smallCaps;
+  if (which & kResetFigures) oldstyleNums = none.oldstyleNums;
+  if (which & kResetSpacing) letterSpacingPct = none.letterSpacingPct;
+  if (which & kResetWhiteSpace) whiteSpace = none.whiteSpace;
+  if (which & kResetListStyle) listStyle = none.listStyle;
+  if (which & kResetListInside) listInside = none.listInside;
+  if (which & kResetVisibility) visibility = none.visibility;
+  if (which & kResetHyphens) hyphens = none.hyphens;
+  if (which & kResetQuotes) quotes = none.quotes;
+  if (which & kResetOrphans) orphans = none.orphans;
+  if (which & kResetWidows) widows = none.widows;
+  if (which & kResetFamily) mono = none.mono;
+  if (which & kResetWidth) widthPct = none.widthPct, widthEm = none.widthEm;
+}
+
 void CssDecl::applyOver(const CssDecl& over) {
+  if (over.resets != 0) reset(over.resets);
   if (over.sizePct != 0) {
     sizePct = over.sizePct;
     sizeRootRelative = over.sizeRootRelative;
@@ -1048,6 +1175,7 @@ void CssDecl::applyOver(const CssDecl& over) {
   if (over.heightEm >= 0) heightEm = over.heightEm;
   if (over.hyphens >= 0) hyphens = over.hyphens;
   if (over.quotes >= 0) quotes = over.quotes;
+  if (over.mono >= 0) mono = over.mono;
   if (over.flex >= 0) flex = over.flex;
   if (over.flexColumn >= 0) flexColumn = over.flexColumn;
   if (over.justifyCenter >= 0) justifyCenter = over.justifyCenter;
@@ -1550,17 +1678,16 @@ uint8_t cssGeneratedText(const CssStylesheet* const* sheets, uint8_t sheetCount)
 
 const char* builtInStylesheet() {
   // The user-agent defaults. FreeInkBook's earlier C++ defaults, as CSS, with
-  // two changes: blockquote is not italic (browsers do not do that), and
-  // block indents for blockquote and li are margins, so they cascade.
-  return "h1{font-size:2em;font-weight:bold;margin-top:1em;margin-bottom:.5em}"
-         "h2{font-size:1.6em;font-weight:bold;margin-top:.9em;margin-bottom:.45em}"
-         "h3{font-size:1.3em;font-weight:bold;margin-top:.8em;margin-bottom:.4em}"
-         "h4,h5,h6{font-size:1.15em;font-weight:bold;margin-top:.7em;margin-bottom:.35em}"
-         "blockquote{margin-top:.4em;margin-bottom:.4em;margin-left:2em}"
-         "li{margin-top:.1em;margin-bottom:.1em}"
+  // these changes: blockquote is not italic (browsers do not do that), block
+  // indents for blockquote and li are margins, so they cascade, and headings,
+  // paragraphs, quotes and definitions are as in KOReader (data/epub.css).
+  return "h1{font-size:1.5em}h2{font-size:1.4em}h3{font-size:1.3em}h4{font-size:1.2em}h5{font-size:1.1em}"
+         "h1,h2,h3,h4,h5,h6{font-weight:bold;margin-top:.7em;margin-bottom:.5em}"
+         "blockquote{margin-top:.5em;margin-bottom:.5em;margin-left:2em;margin-right:1em}"
+         "dl{margin-top:1em;margin-bottom:1em}dt{font-weight:bold;margin-top:.3em}dd{margin-left:1.3em}"
          "ul{list-style-type:disc;padding-left:1.5em}ol{list-style-type:decimal;padding-left:1.5em}"
          "ul ul{list-style-type:circle}ul ul ul{list-style-type:square}"
-         "p,div{margin-bottom:.4em}"
+         "p{text-indent:1.2em}"
          "b,strong{font-weight:bold}"
          "i,em,cite,var,dfn{font-style:italic}"
          "small{font-size:.8em}"
@@ -1570,6 +1697,7 @@ const char* builtInStylesheet() {
          "u,ins{text-decoration:underline}"
          "s,strike,del{text-decoration:line-through}"
          "q::before{content:open-quote}q::after{content:close-quote}"
+         "pre,code,tt,kbd,samp{font-family:monospace}"
          "hr{margin-top:.5em;margin-bottom:.5em}"
          "h1,h2,h3,h4,h5,h6{page-break-after:avoid;page-break-inside:avoid}"
          "th{font-weight:bold;text-align:center}td,th{padding-left:.2em;padding-right:.2em}"

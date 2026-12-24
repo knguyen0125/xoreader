@@ -411,7 +411,7 @@ static enum LineBreakClass get_char_lb_class_default(utf32_t ch)
 {
     if (ch < 65536)
     {
-        return lb_prop_bmp[ch];
+        return lb_prop_bmp_parts[lb_prop_bmp_index[ch / 64] * 64 + ch % 64];
     }
 
     const struct LineBreakProperties *result_ptr =

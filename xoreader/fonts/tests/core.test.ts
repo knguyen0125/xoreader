@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { before, test } from 'node:test'
-import { LETTERS, SMALL_CAPS, SMALL_CAPS_FLAG, SUPPORT_SIZE_FLAG, FIGURES, FIGURES_FLAG } from '../src/core/blocks.ts'
+import { LETTERS, MONO, SMALL_CAPS, SMALL_CAPS_FLAG, SUPPORT_SIZE_FLAG, FIGURES, FIGURES_FLAG } from '../src/core/blocks.ts'
 import { type StyleData, writeCpfont } from '../src/core/cpfont.ts'
 import { FAMILIES, SOURCES } from '../src/core/families.ts'
 import { loadFontCore } from '../src/core/ft.ts'
@@ -45,6 +45,7 @@ test('the private characters agree with the engine', () => {
   const value = (name: string) => Number(new RegExp(`${name}\\s*=\\s*(\\w+)`).exec(figures)![1])
   assert.deepEqual(FIGURES.map(([base]) => base), ['OLDSTYLE', 'NUMERATOR', 'DENOMINATOR'].map(value))
   assert.equal(FIGURES_FLAG, value('HEADER_FLAG'))
+  assert.equal(MONO, Number(/BASE\s*=\s*(\w+)/.exec(header('MonoBlock.h'))![1]))
 })
 
 test('characters: names, ranges, and wrong text', () => {
@@ -143,6 +144,20 @@ test('a font that supplies only some characters', () => {
     styles: { regular: { font: 'bitter.ttf', only: '0x41-0x43' } }, fallback: {}, common: [], characters: '0x41-0x5A',
   }, { smallCaps: 'none', figures: false })
   assert.deepEqual(styles[0].ranges, [[0x41, 0x43]])
+})
+
+test('letters for code: one width, upright, bold with bold text, and no kerning', () => {
+  const { styles } = build({ characters: 'monospace' }, {})
+  const mono = (c: string) => MONO + cp(c) - 0x20
+  for (const style of styles) {
+    const width = style.glyph(mono('i'))!.advance
+    for (let c = 0x20; c < 0x7f; c++) assert.equal(style.glyph(MONO + c - 0x20)!.advance, width, String.fromCharCode(c))
+    assert.equal(style.kerning(mono('A'), mono('V')), 0)
+    assert.equal(style.glyph(MONO + 0x5f), null)
+  }
+  assert.deepEqual(styles[2].glyph(mono('a')), styles[0].glyph(mono('a')))
+  assert.deepEqual(styles[3].glyph(mono('a')), styles[1].glyph(mono('a')))
+  assert.notDeepEqual(styles[0].glyph(mono('a')), styles[1].glyph(mono('a')))
 })
 
 test('figures never come from a fallback font', () => {

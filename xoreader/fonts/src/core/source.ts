@@ -1,7 +1,7 @@
 // One font file as a source of glyphs: which glyph, and which size of it, it
 // has for a character, the private characters of small caps and figures included.
 import {
-  F_LIGATURES, FIGURES, FIGURES_END, FIGURES_START, LETTERS, SMALL_CAPS, isFigure, isSmallCap,
+  F_LIGATURES, FIGURES, FIGURES_END, FIGURES_START, LETTERS, MONO, MONO_END, SMALL_CAPS, isFigure, isMono, isSmallCap,
 } from './blocks.ts'
 import { Face } from './ft.ts'
 import { int8, roundEven } from './numbers.ts'
@@ -43,9 +43,13 @@ export class FontSource {
     this.face = new Face(bytes, label)
     const all = this.tables.charmap()
     const { only } = options
-    const own = new Map([...all].filter(([cp]) => !isSmallCap(cp) && !isFigure(cp) &&
+    const own = new Map([...all].filter(([cp]) => !isSmallCap(cp) && !isFigure(cp) && !isMono(cp) &&
       (!only || only.some(([s, e]) => cp >= s && cp <= e))))
     this.glyphs = new Map(own)
+    // A font for code supplies only the private characters.
+    if (only?.some(([s]) => s === MONO)) {
+      for (let cp = MONO; cp <= MONO_END; cp++) this.glyphs.set(cp, all.get(cp - MONO + 0x20) ?? 0)
+    }
 
     const real = new Map<number, number>()
     const capitals = new Map<number, number>()
@@ -164,7 +168,7 @@ export class FontSource {
 
 /** Characters that get kerning. Others would need more than the 255 classes of the format. */
 export function hasKerning(cp: number): boolean {
-  if (cp >= FIGURES_START && cp <= FIGURES_END) return false
+  if ((cp >= FIGURES_START && cp <= FIGURES_END) || isMono(cp)) return false
   if (F_LIGATURES.some(([l]) => l === cp)) return false
   return cp < 0x0530 || (cp >= 0x1e00 && cp <= 0x1fff) || (cp >= 0x2000 && cp <= 0x206f) ||
     (cp >= 0xfb00 && cp <= 0xfb06) || (cp >= 0xe000 && cp <= 0xf8ff)

@@ -677,6 +677,7 @@ class TableCollector : public XmlHandler {
       : tables_(tables), cap_(cap), font_(font), sizePx_(sizePx), textWidth_(textWidth > 0 ? textWidth : 1) {}
   void onStartElement(const char* name, const char** atts) override {
     const char* local = localName(name);
+    if (isCode(local)) ++code_;
     if (strcmp(local, "table") == 0) {
       if (depth_ < 4) {
         stack_[depth_] = count_ < cap_ ? count_ : UINT16_MAX;
@@ -712,6 +713,7 @@ class TableCollector : public XmlHandler {
   }
   void onEndElement(const char* name) override {
     const char* local = localName(name);
+    if (isCode(local) && code_ > 0) --code_;
     if (strcmp(local, "table") == 0) {
       if (depth_ > 0) --depth_;
       cell_ = -1;
@@ -765,6 +767,10 @@ class TableCollector : public XmlHandler {
       } else {
         // The wider of the letter and its small cap: the cell may be in small caps.
         int32_t a = font_->advance(cp, sizePx_, 0);
+        if (code_ > 0 && cp < 0x7F && font_->covers(monoBlock::BASE + 1)) {
+          const int32_t m = font_->advance(monoBlock::glyphFor(cp, kStyleMono), sizePx_, 0);
+          if (m > a) a = m;
+        }
         const uint32_t sc = smallCapsBlock::glyphFor(caseMap::toLower(cp));
         if (sc != 0 && font_->covers(sc)) {
           const int32_t s = font_->advance(sc, sizePx_, 0);
@@ -798,6 +804,10 @@ class TableCollector : public XmlHandler {
   uint16_t cells_[4] = {};
   uint8_t down_[4][8] = {};  // rows that a cell from above still covers
   uint8_t spanned_ = 1;      // the columns of the open cell
+  uint16_t code_ = 0;        // open elements with monospace letters
+  static bool isCode(const char* e) {
+    return strcmp(e, "code") == 0 || strcmp(e, "pre") == 0 || strcmp(e, "tt") == 0 || strcmp(e, "kbd") == 0 || strcmp(e, "samp") == 0;
+  }
   int16_t cell_ = -1;
   uint16_t cellTable_ = 0;
   BookFont* font_;
@@ -912,7 +922,7 @@ class LayoutEngine : public XmlHandler {
       uaSheet_ = *compiled;
     } else {
       CssStylesheetBuilder uaBuilder;
-      if (uaBuilder.begin(scratch_, CssOrigin::BuiltIn, 48, 96)) {
+      if (uaBuilder.begin(scratch_, CssOrigin::BuiltIn, 80, 120)) {
         const char* ua = builtInStylesheet();
         uaBuilder.addText(ua, static_cast<uint32_t>(strlen(ua)));
         uaSheet_ = uaBuilder.finish();
@@ -935,7 +945,8 @@ class LayoutEngine : public XmlHandler {
     root.insetPx = 0;
     root.letterSpacingPct = 0;
     root.vertShift = 0;
-    root.noHyphens = root.noQuotes = false;
+    root.noHyphens = root.noQuotes = root.mono = false;
+    hasMono_ = params_.font->covers(monoBlock::BASE + 1);
     root.whiteSpace = 0;
     root.orphans = root.widows = 0;
     root.spaceAfterRootPct = 0;
@@ -1325,7 +1336,7 @@ class LayoutEngine : public XmlHandler {
     if (base != kNoRuby && base < parLen_ && rubyCount_ < kMaxRuby && rubyPoolUsed_ + n <= kRubyPool && rubyPoolShown_ + shown <= kRubyPoolShown && inlineCount_ < kMaxInline &&
         genCount_ < kMaxGen && !para_.preserved && parLen_ + 8 < kParTextCap && placeStepCount_ < kMaxPlaceSteps) {
       Ruby r{base, static_cast<uint16_t>(parLen_), rubyPoolUsed_, n, 0, 0, rubyPlace_, false, static_cast<uint8_t>(shown)};
-      const PageTextRun run{rubyText_, shown, 0, 0, rubySizePx(base), spanAt(base).flags};
+      const PageTextRun run{rubyText_, shown, 0, 0, rubySizePx(base), static_cast<uint8_t>(spanAt(base).flags & ~kStyleMono)};
       r.w = static_cast<int16_t>(runWidth(run));
       const int32_t lack = r.w - measureRange(base, parLen_);
       if (r.w <= params_.baseSizePx * 6) {
@@ -1590,9 +1601,9 @@ class LayoutEngine : public XmlHandler {
       if (c >= '0' && c <= '9') {
         const uint32_t d = static_cast<uint32_t>(c - '0');
         uint32_t cp = c;
-        if (fracDenominator_ && params_.font->covers(figureBlock::DENOMINATOR + d)) {
+        if (fracDenominator_ && !stack_[stackTop_].mono && params_.font->covers(figureBlock::DENOMINATOR + d)) {
           cp = figureBlock::DENOMINATOR + d;
-        } else if (stack_[stackTop_].oldstyle && params_.font->covers(figureBlock::OLDSTYLE + d)) {
+        } else if (stack_[stackTop_].oldstyle && !stack_[stackTop_].mono && params_.font->covers(figureBlock::OLDSTYLE + d)) {
           cp = figureBlock::OLDSTYLE + d;
         }
         appendPendingSpace();
@@ -1637,7 +1648,7 @@ class LayoutEngine : public XmlHandler {
       // SmallCapsBlock.h); without that block it falls back to the capital.
       // Small caps with text-transform: lowercase are all small caps.
       const uint8_t transform = stack_[stackTop_].transform;
-      const bool smallCaps = (currentFlags() & kStyleSmallCaps) != 0;
+      const bool smallCaps = (currentFlags() & kStyleSmallCaps) != 0 && !stack_[stackTop_].mono;
       if ((smallCaps || transform != 0) && (u[0] & 0x80 || (c >= 'A' && c <= 'z'))) {
         int n = 1;
         uint32_t cp = u[0];
@@ -1727,6 +1738,7 @@ class LayoutEngine : public XmlHandler {
     int8_t vertShift;          // XOReader: as in Span
     bool noHyphens;            // XOReader: hyphens: none (inherited)
     bool noQuotes;             // XOReader: quotes: none (inherited)
+    bool mono;                 // XOReader: font-family: monospace, when the font has such letters (inherited)
     uint16_t lineHeightPct;    // XOReader: CSS line-height in % of the font size; 0 = normal (inherited)
     uint8_t whiteSpace;        // XOReader: CssDecl::whiteSpace (inherited)
     bool lineThrough;
@@ -1794,6 +1806,7 @@ class LayoutEngine : public XmlHandler {
     }
     if (decl.hyphens >= 0) next.noHyphens = decl.hyphens == 0;
     if (decl.quotes >= 0) next.noQuotes = decl.quotes == 0;
+    if (decl.mono >= 0) next.mono = decl.mono == 1 && hasMono_;
     if (decl.align != TextAlign::Inherit) next.align = decl.align;
     if (decl.textIndentSet) next.textIndentPct = decl.textIndentPct;
     if (decl.letterSpacingPct != CssDecl::kUnset) next.letterSpacingPct = static_cast<int8_t>(decl.letterSpacingPct);
@@ -1926,6 +1939,13 @@ class LayoutEngine : public XmlHandler {
   int32_t letterSpacing16(const Span& span) const { return letterSpacingQ(span) * 4; }
 
   uint8_t currentFlags() const { return stack_[stackTop_].flags; }
+  // Of a span: small capitals are letters of their own there, so their bits
+  // are free (kStyleMono is one of them).
+  uint8_t spanFlags() const {
+    const ElemState& s = stack_[stackTop_];
+    return static_cast<uint8_t>((s.flags & ~(kStyleSmallCaps | kStyleAllSmallCaps)) | (s.mono ? kStyleMono : 0));
+  }
+  bool hasMono_ = false;  // the font has monospace letters
   uint16_t currentSizePct() const { return stack_[stackTop_].sizePct; }
 
   uint16_t currentPendingMarginRootPct() const {
@@ -1936,13 +1956,13 @@ class LayoutEngine : public XmlHandler {
 
   void noteStyleChange() {
     if (spanCount_ == 0) return;  // paragraph text not started yet
-    const uint8_t flags = currentFlags();
+    const uint8_t flags = spanFlags();
     const uint16_t sizePct = currentSizePct();
     const uint16_t marginBeforeRootPct = currentPendingMarginRootPct();
     Span& last = spans_[spanCount_ - 1];
     const int8_t spacing = stack_[stackTop_].letterSpacingPct;
     const int8_t vertShift = stack_[stackTop_].vertShift;
-    const bool noHyphens = stack_[stackTop_].noHyphens;
+    const bool noHyphens = stack_[stackTop_].noHyphens || stack_[stackTop_].mono;
     const bool noWrap = stack_[stackTop_].whiteSpace == kNoWrap;
     const bool lineThrough = stack_[stackTop_].lineThrough;
     if (last.flags == flags && last.sizePct == sizePct && last.link == currentLink_ &&
@@ -2012,7 +2032,7 @@ class LayoutEngine : public XmlHandler {
     const uint32_t cased = transform == 1 || (transform == 3 && wordStartsAt(end)) ? caseMap::toUpper(cp)
                            : transform == 2 ? caseMap::toLower(cp)
                                             : cp;
-    return (currentFlags() & kStyleSmallCaps) != 0 ? smallCapFor(cased, (currentFlags() & kStyleAllSmallCaps) != 0) : cased;
+    return (currentFlags() & kStyleSmallCaps) != 0 && !stack_[stackTop_].mono ? smallCapFor(cased, (currentFlags() & kStyleAllSmallCaps) != 0) : cased;
   }
   bool wordStartsAt(uint32_t end) const {
     if (end == 0) return true;
@@ -2135,10 +2155,10 @@ class LayoutEngine : public XmlHandler {
     }
     if (rubyDepth_ > 0 && rubyBase_ == kNoRuby && c != ' ' && !keepPlaces_) rubyBase_ = static_cast<uint16_t>(parLen_);
     if (spanCount_ == 0) {
-      spans_[spanCount_++] = {0, currentFlags(), currentSizePct(),
+      spans_[spanCount_++] = {0, spanFlags(), currentSizePct(),
                               currentPendingMarginRootPct(), currentLink_, stack_[stackTop_].letterSpacingPct,
                               stack_[stackTop_].whiteSpace == kNoWrap, stack_[stackTop_].lineThrough,
-                              stack_[stackTop_].vertShift, stack_[stackTop_].noHyphens};
+                              stack_[stackTop_].vertShift, stack_[stackTop_].noHyphens || stack_[stackTop_].mono};
       pendingMarginRootPct_ = 0;
     }
     if (lead) notePlace();
@@ -2428,6 +2448,28 @@ class LayoutEngine : public XmlHandler {
     pendingSpace_ = false;
   }
 
+  static constexpr uint16_t kLeastLineHeight = 106;  // % of the size, for more than one line
+  // For the lines of the paragraph, in % of its size. In a heading the letters
+  // are measured: "gjpq" above "ÂÉ" needs more.
+  uint16_t leastLineHeight() const {
+    if (params_.fine == nullptr || (gridPx_ <= params_.baseSizePx && (para_.baseFlags & StyleBold) == 0) || para_.lineHeightPct >= 125 || lineCount_ > 12) return kLeastLineHeight;
+    int32_t least = gridPx_ * kLeastLineHeight / 100, belowBefore = 0;
+    for (uint32_t k = 0; k < lineCount_; ++k) {
+      int32_t lineAbove = 0, lineBelow = 0;
+      for (uint32_t i = lines_[k].start; i < lines_[k].end;) {
+        const Span& span = spanAt(i);
+        const uint32_t cp = decodeUtf8(parText_, lines_[k].end, i);
+        int16_t above = 0, below = 0;
+        if (cp <= ' ' || inlineFor(cp) != nullptr || !params_.fine->glyphExtent(cp, spanSizePx(span), span.flags, &above, &below)) continue;
+        if (above > lineAbove) lineAbove = above;
+        if (below > lineBelow) lineBelow = below;
+      }
+      if (k > 0 && belowBefore + lineAbove + 1 > least) least = belowBefore + lineAbove + 1;
+      belowBefore = lineBelow;
+    }
+    const int32_t pct = (least * 100 + gridPx_ - 1) / gridPx_;
+    return static_cast<uint16_t>(pct > 125 ? 125 : pct);
+  }
   int16_t lineHeightFor(uint16_t sizePx) const {
     // XOReader: a CSS line-height (book or reader stylesheet) wins over the
     // reader's default spacing; at least half the font size.
@@ -2767,7 +2809,7 @@ class LayoutEngine : public XmlHandler {
       const uint32_t shaped = arabPresentation(cp, form);
       if (shaped != 0 && params_.font->covers(shaped)) cp = shaped;
     }
-    while (i < end && params_.ligatures) {
+    while (i < end && params_.ligatures && (span.flags & kStyleMono) == 0) {
       if (params_.fine != nullptr && !params_.fine->startsLigature(cp)) break;  // most letters
       if (&spanAt(i) != &span) break;
       if (params_.focusReading && ((levels_[pos] ^ levels_[i]) & kFocusBold)) break;
@@ -3661,6 +3703,15 @@ class LayoutEngine : public XmlHandler {
       lineHeight = lineHeightFor(gridPx_);
       measureParagraphLines();
     }
+    // A book can set a line height that is smaller than its letters, often for
+    // a heading of one line. With more lines, the letters would lie over each
+    // other.
+    const uint16_t least = para_.lineHeightPct > 0 && (lineCount_ > 1 || restFrom_ > 0 || continued_) ? leastLineHeight() : 0;
+    if (para_.lineHeightPct < least) {
+      para_.lineHeightPct = least;
+      lineHeight = lineHeightFor(gridPx_);
+      if (float_[0].w > 0 || float_[1].w > 0) measureParagraphLines();  // their lines are at other heights
+    }
     if (lineCount_ > 0 && lines_[0].above < capAbove) lines_[0].above = capAbove;
     dropCapBottomY_ = -1;
     uint32_t keepFrom = parLen_;
@@ -3792,6 +3843,9 @@ class LayoutEngine : public XmlHandler {
       return;
     }
     startPage(para_.dropCapCp != 0 && placeIdx_ == 0 ? dropCapPlace_ : placeOf(rec.start));
+    uint32_t behind = rec.start;
+    while (behind > 0 && parText_[behind - 1] == ' ') --behind;
+    startsLine_ = behind == 0 ? firstLine && !continued_ : parText_[behind - 1] == '\n';
     pageY_ = static_cast<int16_t>(pageY_ + rec.above);
 
     const int32_t baseMaxWidth = params_.pageWidth - params_.marginLeft - params_.marginRight - para_.indentPx -
@@ -3997,6 +4051,15 @@ class LayoutEngine : public XmlHandler {
         rubyX16_ = x16;
       }
       if (sg.start > rec.start && spread_ + spreadRest_ > 0) segs[order[v]].touches = wordsTouch(sg.start);
+      // A line under the words goes on under the space between them, when the
+      // space has it too: two links side by side stay two.
+      lineGoesOn_ = false;
+      if (v + 1 < segCount) {
+        const Seg& next = segs[order[v + 1]];
+        const auto linesOf = [](const Span& s) { return static_cast<uint8_t>((s.flags & StyleUnderline) | (s.lineThrough ? kStyleLineThrough : 0)); };
+        const uint8_t both = linesOf(*sg.span) & linesOf(*next.span);
+        lineGoesOn_ = both != 0 && (next.spaceBefore ? (linesOf(*next.spaceSpan) & both) != 0 : next.start == sg.end);
+      }
       if (!emitSeg(sg, addHyphen, baselineY, x16)) return;
       for (uint8_t k = 0; k < rubyCount_; ++k) {
         if (ruby_[k].to == sg.end && ruby_[k].from >= rec.start && !placeRuby(ruby_[k], rubyX16_, x16, baselineY)) return;
@@ -4017,6 +4080,8 @@ class LayoutEngine : public XmlHandler {
     return static_cast<uint16_t>(delta < PageTextRun::kNoPlace ? delta : PageTextRun::kNoPlace);
   }
 
+  bool lineGoesOn_ = false;  // of the segment that is placed now
+  bool startsLine_ = false;  // the next run is the first of a paragraph, or behind a <br>
   // The space for the next place between two syllables of a justified line.
   int32_t spread_ = 0, spreadRest_ = 0;
   int32_t nextSpread() {
@@ -4226,6 +4291,9 @@ class LayoutEngine : public XmlHandler {
                           runFlags,
                           shapedCount > 0 ? kShapedRun : static_cast<int8_t>(letterSpacingQ(*sg.span)),
                           placeInPage(sg.start, sg.end)};
+    runs_[runCount_ - 1].lineGoesOn = lineGoesOn_;
+    runs_[runCount_ - 1].startsLine = startsLine_;
+    startsLine_ = false;
     if (sg.span->link != 0) {
       const char* target = linkPool_ + linkPath_[sg.span->link - 1];
       const char* fragment = linkPool_ + linkFrag_[sg.span->link - 1];
@@ -5590,6 +5658,8 @@ class LayoutEngine : public XmlHandler {
                           static_cast<uint16_t>(dropCapNoPlace_ != 2 && dropCapPlace_ - pageFirstChar_ < PageTextRun::kNoPlace
                                                     ? dropCapPlace_ - pageFirstChar_
                                                     : PageTextRun::kNoPlace)};
+    runs_[runCount_ - 1].startsLine = startsLine_;
+    startsLine_ = false;
     dropCapBottomY_ = pageY_ + para_.dropCapBeside * lineHeight;
     dropCapPage_ = pageCount_;
   }

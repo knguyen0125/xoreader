@@ -20,9 +20,9 @@ This table shows what XOReader does with the CSS of a book. It supports goal 1 i
 | `font-style` | ✅ | 571 | `oblique` is italic |
 | `font-variant`, `font-variant-caps` | 🟡 | 298 | `small-caps`, `all-small-caps`, with real small capitals of the font |
 | `font-variant-numeric` | 🟡 | 226 | `oldstyle-nums`, `lining-nums`. Not: `tabular-nums` and fractions. |
-| `font` | 🟡 | 27 | Style, weight, small caps, size and line height. The family is ignored. |
-| `font-family` | ❌ | 275 | The reader selects the family |
-| `line-height` | ✅ | 499 | At least half the text size, at most half a page. The reader's line spacing wins over it. |
+| `font` | 🟡 | 27 | Style, weight, small caps, size, line height, and monospace |
+| `font-family` | 🟡 | 275 | `monospace` and names of fonts for code (`Courier`, `Consolas`, `... Mono`) give monospace letters, when the font on the card has them (the XO families). Other names: the reader selects the family. |
+| `line-height` | ✅ | 499 | At least half the text size, at most half a page. With more than one line, at least 1.06, and in a heading as much as its letters need, so that they do not touch. The reader's line spacing wins over it. |
 | `letter-spacing` | ✅ | 50 | -0.2 to 1 em |
 | `word-spacing` | ❌ | < 9 | The reader has a setting |
 | `text-align` | ✅ | 594 | `left`, `right`, `center`, `justify`, `start`, `end`. Justified headings are set left. |
@@ -114,7 +114,7 @@ A rule with a selector that is not supported is ignored completely, as CSS deman
 | `px`, `pt` | ✅ | 16 px and 12 pt are the reader's text size, so they grow with it |
 | `vh` | 🟡 | A rough value, for spaces only |
 | `cm`, `mm`, `in`, `ex`, `ch`, `vw`, `calc()`, variables | ❌ | The declaration is ignored |
-| `inherit`, `initial` | ❌ | The declaration is ignored, so inherited properties keep their value |
+| `inherit`, `initial`, `unset` | ✅ | `inherit` for a property that CSS does not inherit (`margin`) is ignored |
 
 ## Elements beyond text
 
@@ -136,7 +136,7 @@ The rules without a good reason were fixed on 2026-12-23: `vertical-align` with 
 
 | Rule | Novels | Reason |
 |---|---|---|
-| `@font-face`, `font-family` | 32 and 121 | The X4 cannot turn an outline into pixels while it reads: one new letter needs 10-23 KB of memory. It would need a conversion on a computer. Most of the 121 only ask for `serif` or `sans-serif`, or are pages that Calibre added. |
+| `@font-face`, `font-family` | 32 and 121 | The X4 cannot turn an outline into pixels while it reads: one new letter needs 10-23 KB of memory. It would need a conversion on a computer. Monospace works. Most of the 121 only ask for `serif` or `sans-serif`, or are pages that Calibre added. |
 | `color`, `background` | 194 and 284 | The screen has black, white and two grays. Colors become black on white, so no text can disappear. 212 of the backgrounds are an SE rule that puts white behind an image, for night mode. |
 | `font-weight` in steps | 3 | A font file has two weights |
 | `position: fixed`, `overflow`, `:hover` | 0-1 | A page has no window and no pointer |

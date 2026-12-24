@@ -52,6 +52,10 @@ export const SOURCES: Record<string, Source> = {
   'noto-sans-italic.ttf': {
     title: 'Noto Sans Italic', url: google + 'notosans/NotoSans-Italic%5Bwdth,wght%5D.ttf', sha256: '58e6e0ebd1931b29a365aa2d3e2ee9a9e831a3af7cf3ad1462d4e72154f0b291',
   },
+  'noto-sans-mono.ttf': {
+    title: 'Noto Sans Mono', url: google + 'notosansmono/NotoSansMono%5Bwdth,wght%5D.ttf',
+    sha256: '2cb2adb378a8f574213e23df697050b83c54c27df465a2015552740b2769a081',
+  },
   'noto-serif.ttf': {
     title: 'Noto Serif', url: google + 'notoserif/NotoSerif%5Bwdth,wght%5D.ttf',
     sha256: '4d8e6761424656867019081a1a01336f3cb086982682698714054fc33f782713',
@@ -88,17 +92,26 @@ export const SOURCES: Record<string, Source> = {
 }
 
 /** `letterlike` is U+2100-U+214F. `greek` has the polytonic letters. */
-export const LATIN = 'reading, vietnamese, greek, letterlike, phonetic, signs'
+export const LATIN = 'reading, vietnamese, greek, letterlike, phonetic, signs, monospace'
 /** Also scripts whose letters need no rules: one character, one image. */
 export const CJK = 'cjk-sc, cjk-tc, cjk-jp, cjk-signs, hangul, hebrew, emoji, armenian, georgian, ethiopic, cherokee'
 
+/**
+ * The letters for code. A narrow width, because a page has few letters in a
+ * line. Italic code is upright: Noto Sans Mono has no italic.
+ */
+const mono = (wght: number): FontRef => ({ font: 'noto-sans-mono.ttf', axes: { wdth: 70, wght }, only: 'monospace' })
+const MONO: Recipe['fallback'] = { regular: [mono(450)], bold: [mono(700)], bolditalic: [mono(700)] }
+const withMono = (fallback: Recipe['fallback']): Recipe['fallback'] =>
+  ({ ...fallback, ...Object.fromEntries((['regular', 'bold', 'bolditalic'] as const).map((s) => [s, [...(fallback[s] ?? []), ...MONO[s]!]])) })
+
 /** Noto Serif in the same style: Greek, combining marks and rare Latin letters. */
-export const SERIF_FALLBACK: Recipe['fallback'] = {
+export const SERIF_FALLBACK: Recipe['fallback'] = withMono({
   regular: [{ font: 'noto-serif.ttf', axes: { wght: 500 } }],
   bold: [{ font: 'noto-serif.ttf', axes: { wght: 700 } }],
   italic: [{ font: 'noto-serif-italic.ttf', axes: { wght: 500 } }],
   bolditalic: [{ font: 'noto-serif-italic.ttf', axes: { wght: 700 } }],
-}
+})
 
 /**
  * The fonts for Chinese, Japanese and Korean, in the style of the family. They
@@ -156,7 +169,7 @@ const noto = (name: string, font: string, regular: number): Recipe => ({
     italic: { font: `${font}-italic.ttf`, axes: { wght: regular } },
     bolditalic: { font: `${font}-italic.ttf`, axes: { wght: 700 } },
   },
-  fallback: {},
+  fallback: MONO,
   common: COMMON_MATH,
 })
 

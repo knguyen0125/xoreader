@@ -29,7 +29,8 @@ PROPS = {
     "line-height": lambda: R.choice(["0", "0.1", "0.8", "1", "3", "20", "normal", "10px", "200%", "-1", "9999px", "1e6"]),
     "float": lambda: R.choice(["left", "right", "none"]), "clear": lambda: R.choice(["both", "left"]),
     "display": lambda: R.choice(["block", "inline", "inline-block", "table", "table-cell", "table-row", "list-item", "flex", "grid", "run-in"]),
-    "text-align": lambda: R.choice(["left", "right", "center", "justify", "start", "end"]),
+    "text-align": lambda: R.choice(["left", "right", "center", "justify", "start", "end", "initial", "inherit", "unset"]),
+    "font-family": lambda: R.choice(["monospace", "serif", "Courier New, monospace", "inherit", "initial"]),
     "white-space": lambda: R.choice(["pre", "nowrap", "pre-wrap", "pre-line", "normal"]), "letter-spacing": lambda: R.choice(["1em", "-1em", "0.1em", "5px", "99em"]),
     "word-spacing": lambda: R.choice(["1em", "-1em"]), "text-transform": lambda: R.choice(["uppercase", "capitalize", "lowercase"]),
     "font-variant": lambda: R.choice(["small-caps", "normal"]), "font-style": lambda: "italic", "font-weight": lambda: R.choice(["bold", "100", "900", "bolder"]),
@@ -42,7 +43,7 @@ PROPS = {
     "border-collapse": lambda: "collapse", "border-spacing": lambda: R.choice(LENGTHS), "column-count": lambda: "3", "background": lambda: "url(x.png) red",
     "hyphens": lambda: R.choice(["none", "auto", "manual"]), "quotes": lambda: R.choice(["none", "auto"]), "min-height": lambda: R.choice(["98vh", "calc(98vh - 3em)", "0"]),
     "flex-direction": lambda: "column", "justify-content": lambda: "center", "align-items": lambda: "center", "margin-bottom": lambda: R.choice(LENGTHS),
-    "font": lambda: R.choice(["bold 3em/0.2 serif", "italic", "0/0 a", "12px"]), "transform": lambda: "rotate(90deg)",
+    "font": lambda: R.choice(["bold 3em/0.2 serif", "1em/1 monospace", "italic", "0/0 a", "12px"]), "transform": lambda: "rotate(90deg)",
 }
 
 

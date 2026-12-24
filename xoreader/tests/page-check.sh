@@ -27,7 +27,7 @@ out = zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED)
 out.writestr("META-INF/container.xml", z.read("META-INF/container.xml"))
 out.writestr("c.opf", opf)
 out.writestr("big.xhtml", '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Big</title></head><body>%s</body></html>'
-             % ("<p>%s</p>\n" % ("The rain moved slowly over the roof. " * 12) * 3100))
+             % ("<p>%s</p>\n" % ("The rain moved slowly over the roof. " * 12) * 3600))
 out.close()
 P
 for book in css21 dropcaps feature; do

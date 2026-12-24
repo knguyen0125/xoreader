@@ -172,7 +172,10 @@ class Reader {
   // Several passes over one page (the X4's 4-level page): open the page
   // once, draw it into each target, then close it. On a page without images
   // the glyph bitmaps are read once into the free part of the work block.
-  bool beginPage(size_t chapterIndex, uint32_t pageIndex);
+  // `decode` = false: images that were never shown stay away. Then
+  // missingImages() lists them, and a second beginPage() decodes them.
+  bool beginPage(size_t chapterIndex, uint32_t pageIndex, bool decode = true);
+  const std::vector<const freeink::book::PageImage*>& missingImages() const { return missingImages_; }
   // XOReader: which parts of the open page to draw. With AA off, images
   // still show in 4 gray levels: the page's gray passes draw images only,
   // and its B/W passes (FrameFormat::X4Sharp) draw them as the AA base.
@@ -238,7 +241,9 @@ class Reader {
   std::string openPageWordText(const PageWord& word) const;
   // Appends the open page's text between two places, as in the source, with
   // one space for white space. True: its last word goes on on the next page.
-  bool openPageText(uint32_t from, uint32_t to, std::string* out) const;
+  // `lines`: a new line where a paragraph starts (or a line behind a <br>),
+  // also at the start of the page.
+  bool openPageText(uint32_t from, uint32_t to, std::string* out, bool lines = false) const;
   static void plainText(uint32_t codepoint, std::string* out);
   // Moves both places outwards over the punctuation that touches the text
   // between them, but not over dashes: they join two words.
@@ -500,6 +505,7 @@ class Reader {
   MemBlock sheetBuf_, indexBuf_;
   uint8_t indexSmall_[64];  // leanMemory: the lazy index reader keeps only a file name
   Page openPage_{};
+  std::vector<const freeink::book::PageImage*> missingImages_;
   size_t openMark_ = 0;
   bool (*allocCheck_)(size_t) = nullptr;
   size_t (*memoryLeft_)() = nullptr;

@@ -308,7 +308,7 @@ CHAPTERS["details"] = (""".pct { vertical-align: 35% } .em { vertical-align: 0.4
 <p style="border: 5px double">Double</p><p style="border: 3px dotted">Dotted</p><p style="border: 2px dashed">Dashed</p>
 <p class="x">Expected: the lines 1 and 2, and the lines 3 and 4, are close together. No letters touch.</p>
 <p>Line 1</p><p style="margin-top: -0.5em">Line 2</p><p style="margin-bottom: -9em">Line 3</p><p>Line 4</p>
-<p>The first dash has no gaps: <span style="letter-spacing: -.15em">———</span>, the second one has: ———.</p>
+<p>Here the dash has no gaps: <span style="letter-spacing: -.15em">———</span>, the second one has: ———.</p>
 """)
 
 CENTER = """@supports(display: flex) and (min-height: calc(98vh - 3em)) { section { display: flex; flex-direction: column;
@@ -326,6 +326,54 @@ CHAPTERS["ruby"] = ("", """
 <p>""" + RUBY * 2 + """</p>
 <p>Two readings in one word: <ruby>漢<rt>かん</rt>字<rt>じ</rt></ruby>. A wide one has space: <ruby>承<rt>うけたまわ</rt></ruby>る.</p>
 <p>Latin letters: <ruby>Tokyo<rt>capital</rt></ruby>. In brackets: <ruby>a<rt>a very long note, much wider than its base</rt></ruby>, and <ruby><rt>one without a base</rt></ruby>.</p>
+""")
+
+
+CHAPTERS["code"] = (""".serif { font-family: Georgia, serif } .letter { font-family: "Courier New" } .sc { font-variant: small-caps }
+.corsiva { font-family: "Monotype Corsiva" } .old { font-variant-numeric: oldstyle-nums } .again { font: 1em Georgia } .back { font-family: inherit }""", """
+<p class="x">Expected: a function and two keys in monospace letters, also in bold and italic text.</p>
+<p>The function <code>find_first(a, b)</code> gives the first item. <kbd>Ctrl-C</kbd> stops it, <b>and <tt>Ctrl-D</tt> too</b>, <i>says the <samp>office</samp></i>.</p>
+<p class="x">Expected: the lines and the indents of a small program. The digits have one width.</p>
+<pre>def fib(n):
+    if n &lt; 2:
+		return n
+    # 0123456789 ilI1| ffi
+    return fib(n-1)</pre>
+<p class="x">Expected: a letter in monospace, then a sentence in the font of the book.</p>
+<p class="letter">Dear Sir, this is a letter from a typewriter, é and — too.</p>
+<p class="corsiva">Dear Sir, this is a letter from a pen.</p>
+<p class="x">Expected: "code" in the font of the book three times. Monospace has no small capitals.</p>
+<p><code class="serif">code</code>, <code class="again">code</code>, <code class="back">code</code>. <span class="sc">Small <code>Capitals</code> Here</span>. <span class="old">1234 <code>1234</code></span>, <code>1⁄2</code> and 1⁄2.</p>
+<p class="x">Expected: no option is cut.</p>
+<table><tr><td><code>--very-long-option</code></td><td>What it does</td></tr></table>
+<pre class="serif">    A poem in the font of the book
+        keeps its spaces.</pre>
+""")
+
+CHAPTERS["lines"] = (""".st { text-decoration: line-through } .w { letter-spacing: .1em } .left { text-align: left }""", """
+<p class="x">Expected: the lines have no gaps between the words. They end at the last letter.</p>
+<p><u>A long underlined text with <i>italic</i> and <b>bold words</b>, that goes over more than one line of the page.</u> Then <s>removed words are here</s>, and more.</p>
+<p>Two links side by side have a gap: <a href="long.xhtml#n1"><u>first link</u></a> <a href="long.xhtml#n2"><u>second link</u></a>. <u>A line with <s>removed words</s> in it</u>.</p>
+<p class="left"><u>The same with an uneven right edge, long enough for a second line.</u></p>
+<p class="w"><u>Wide letters have a line too, here and on the next line.</u></p>
+<p><u>Before a break<br/>
+and behind it</u>, <u><code>some code</code> in it</u>.</p>
+""")
+
+CHAPTERS["defaults"] = ("""div.c { text-align: center; font-style: italic; text-indent: 0 } .i { text-align: initial; font-style: initial } .u { text-align: unset }
+h3.plain { font-size: initial; font-weight: initial; margin: initial } .h { text-align: inherit } p.nopad { margin: 0 } .own p { text-indent: inherit }""", """
+<p class="x">Expected: the first line in the middle, the second one at the left edge and upright, the third and the fourth in the middle.</p>
+<div class="c"><p>In the middle, italic.</p><p class="i">At the left edge, upright.</p><p class="u">In the middle.</p><p class="h">In the middle.</p></div>
+<p class="x">Expected: a heading as small as the text, not bold.</p>
+<h3 class="plain">A plain heading</h3>
+<p class="x">Expected: the lines of a heading with a small line-height do not touch.</p>
+<h2 style="line-height: 0.6">A Heading with Letters gjpqy that Goes Over Two Lines ÂÉ</h2>
+<p class="x">Expected: a quote with a space at both sides, and a list of words.</p>
+<blockquote><p>""" + LONG + """</p></blockquote>
+<dl><dt>Word</dt>
+<dd>What it means.</dd>
+<dt>Term</dt>
+<dd>What this one means, over more than one line of the page.</dd></dl>
 """)
 
 

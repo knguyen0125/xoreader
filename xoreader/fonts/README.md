@@ -61,6 +61,7 @@ The file format is the same (`.cpfont` version 4), so XOReader also reads the fo
 |---|---|---|
 | Small caps | the font's own small caps, or scaled capitals, at U+E800 | none: XOReader then shows capitals |
 | Old-style and fraction figures | at U+EB00 | none: the normal figures show |
+| Monospace letters for code | ASCII from Noto Sans Mono, narrow, at U+EC00 (characters `monospace`) | none: code shows in the text font |
 | ff, ffi, ffl | also when the font has no code point for them | only with a code point |
 | Sizes | the reading size, and files for its notes, headings and drop caps | 4 to 6: headings use the nearest size |
 | Phonetic letters (IPA), technical signs, numbers in circles | in all families | phonetic letters only, as an option of its builder |
@@ -93,7 +94,7 @@ The old-style and fraction figures cost only 18 KB, so they stay. If flash gets 
 | `src/core/opentype.ts` | reads the tables: characters, kerning, ligatures, small caps, figures |
 | `src/core/sizes.ts` | the files that a reading size needs |
 | `src/core/kerning.ts`, `cpfont.ts` | kerning classes, and the file format |
-| `src/core/blocks.ts` | the private characters; they must agree with `SmallCapsBlock.h` and `FigureBlock.h` of the engine |
+| `src/core/blocks.ts` | the private characters; they must agree with `SmallCapsBlock.h`, `FigureBlock.h` and `MonoBlock.h` of the engine |
 | `wasm/` | FreeType and HarfBuzz as WebAssembly: draws the letters, and fixes the weight of a variable font. `wasm/build.sh` needs Docker; its result is in git |
 | `src/core/sample.ts`, `zip.ts` | the sample book of the preview, ZIP files |
 | `src/cli.ts`, `src/node/` | the command line |

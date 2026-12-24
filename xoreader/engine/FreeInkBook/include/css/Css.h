@@ -112,6 +112,7 @@ struct CssDecl {
   int16_t heightEm = -1;
   int16_t vertShift = 0;          // XOReader: vertical-align as a length: % of em upwards
   int8_t hyphens = -1;            // XOReader: -1 unset, 0 no hyphens (none, manual), 1 as the reader's setting (inherited)
+  int8_t mono = -1;               // XOReader: font-family: -1 unset, 1 monospace, 0 another one (inherited)
   int8_t quotes = -1;             // XOReader: -1 unset, 0 none, 1 quotation marks (inherited)
   // XOReader: a block in the middle of its page: display: flex,
   // flex-direction: column, justify-content and align-items: center, and a
@@ -124,6 +125,16 @@ struct CssDecl {
   int16_t marginTopNegPct = -1;     // XOReader: as marginLeftNegPct
   int16_t marginBottomNegPct = -1;
   int16_t maxWidthEm = -1;          // XOReader: -1 unset or a %; max-width in % of em
+  // XOReader: properties that go back to "unset" before the others here apply:
+  // inherit, unset and width: auto, over a rule of less weight.
+  enum Reset : uint32_t {
+    kResetSize = 1, kResetWeight = 2, kResetStyle = 4, kResetAlign = 8, kResetIndent = 16, kResetLineHeight = 32, kResetTransform = 64,
+    kResetCaps = 128, kResetFigures = 256, kResetSpacing = 512, kResetWhiteSpace = 1024, kResetListStyle = 2048, kResetListInside = 4096,
+    kResetVisibility = 8192, kResetHyphens = 16384, kResetQuotes = 32768, kResetOrphans = 65536, kResetWidows = 131072, kResetWidth = 262144,
+    kResetFamily = 524288,
+  };
+  uint32_t resets = 0;
+  void reset(uint32_t which);
   // Stylesheets store declarations packed by byte position (packCssDecl),
   // the built-in sheet too: after a change to this struct, run
   // scripts/gen-builtin-sheet.sh (test.sh checks it).

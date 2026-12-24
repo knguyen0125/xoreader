@@ -35,6 +35,8 @@ XOReader's engine writes its own files. It does not use CrossPoint's `section.bi
 
 `/.crosspoint/xo/swap.bin` is one file for all books: the memory of a paused layout.
 
+`/.crosspoint/xo/piece.bin` and `piece0.new` to `piece3.new` belong to the copy of font files that lie in many pieces on the card (`src/activities/reader/XoOnePiece.h`). `piece.bin` has 4 records of 512 bytes: magic `XOP1`, phase (1 copying, 2 comparing, 3 waits for the next start, 4 deleting, 5 not possible), bytes done, size, time, first block of the file and of the copy, path, check sum. Do not change `piece0.new` by hand while its phase is 3 or 4.
+
 `<chapter>` has at least 4 digits and counts from 0. The digit of `x0` to `x7` is the last hexadecimal digit of the name, modulo 8. The digit of `i0` to `i7` is the hash modulo 8. The names are short on purpose: a search in a folder reads it from its start, and a name of more than 8.3 characters takes more entries. `sim/core/cache_names.h` has the rules.
 
 A text file (`.txt`, `.md`) becomes a small EPUB in the folder of CrossPoint's cache for this file: `text-<size>-<version>.epub`.
@@ -69,8 +71,8 @@ A *place* counts the characters of the XHTML body with all white space, without 
 | Field | Type | Notes |
 |---|---|---|
 | x, baselineY | `i16` × 2 | Pixels |
-| sizePx | `u16` | Text size in pixels |
-| style | `u8` | 1 bold, 2 italic, 4 underline, 8 superscript, 16 subscript, 64 line-through, 128 invisible (only its space) |
+| sizePx | `u16` | Text size in pixels, in the lower 14 bits. 0x8000: a paragraph starts here, or a line after a `<br>` (a clipping has a new line). 0x4000: the underline or line-through goes on to the next run. |
+| style | `u8` | 1 bold, 2 italic, 4 underline, 8 superscript, 16 subscript, 32 monospace (ASCII letters come from U+EC00), 64 line-through, 128 invisible (only its space) |
 | letterSpacing | `i8` | 1/4 pixel |
 | textBytes | `u16` | |
 | place | `u16` | From `firstChar`. 65535: the text is not in the book (a list number, a repeated table header). |
@@ -210,6 +212,7 @@ Version 4, the format of CrossPoint. One file has one size and up to 4 styles. T
 | U+EB00-U+EB09 | Old-style figures 0 to 9 |
 | U+F0000 and following | Glyph 0, 1, 2... of the shaping section |
 | U+EB10-U+EB19, U+EB20-U+EB29 | Figures above and below a fraction line |
+| U+EC00-U+EC5E | Monospace letters for ASCII 0x20-0x7E (`MonoBlock.h`). A page file has the ASCII letter and the style 32. |
 
 They occur in page files and fonts, never in a clipping or a search: `Reader::plainText` changes them back.
 

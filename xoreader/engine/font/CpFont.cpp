@@ -1132,6 +1132,7 @@ void CpFamily::prewarmPage(const freeink::book::Page& page) {
         k = 2;
       }
       i += k;
+      cp = freeink::book::monoBlock::glyphFor(cp, run.styleFlags);
       const uint32_t key = glyphKey(*f, style, cp);
       if (PageSlot* slot = findPageSlot(key)) {  // kept from an earlier page
         if (slot->stamp != pageStamp_) {
@@ -1316,9 +1317,10 @@ class CpFamily::Fine : public freeink::book::FineMetrics {
   int32_t advance16(uint32_t codepoint, uint16_t sizePx, uint8_t styleFlags) override {
     const SizeFile* f = family_->pick(sizePx);
     int16_t a = 0;
-    return f != nullptr && family_->advance16(*f, styleFlags & 3, codepoint, &a) ? a : 0;  // 1/16 px
+    return f != nullptr && family_->advance16(*f, styleFlags & 3, freeink::book::monoBlock::glyphFor(codepoint, styleFlags), &a) ? a : 0;  // 1/16 px
   }
   int32_t kerning16(uint32_t left, uint32_t right, uint16_t sizePx, uint8_t styleFlags) override {
+    if ((styleFlags & freeink::book::kStyleMono) != 0) return 0;
     const SizeFile* f = family_->pick(sizePx);
     return f != nullptr ? family_->kern(*f, styleFlags & 3, left, right) : 0;  // 4.4 fixed point = 1/16 px
   }
@@ -1328,7 +1330,7 @@ class CpFamily::Fine : public freeink::book::FineMetrics {
   }
   bool glyphExtent(uint32_t cp, uint16_t sizePx, uint8_t styleFlags, int16_t* above, int16_t* below) override {
     const SizeFile* f = family_->pick(sizePx);
-    const uint8_t* record = f != nullptr ? family_->glyphRecord(*f, styleFlags & 3, cp) : nullptr;
+    const uint8_t* record = f != nullptr ? family_->glyphRecord(*f, styleFlags & 3, freeink::book::monoBlock::glyphFor(cp, styleFlags)) : nullptr;
     if (record == nullptr) return false;
     *above = rds16(record + 6);
     *below = static_cast<int16_t>(record[1] - *above);

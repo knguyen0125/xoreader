@@ -67,6 +67,7 @@ struct Ink {
 struct Letter {
   uint32_t cp;
   int32_t from16, to16;
+  bool code = false;  // monospace
 };
 
 struct Line {
@@ -178,6 +179,7 @@ class Checker {
   }
 
   const Ink& inkOf(uint32_t cp, uint16_t sizePx, uint8_t style) {
+    cp = monoBlock::glyphFor(cp, style);
     Ink*& ink = inks_[uint64_t(cp) << 24 | uint64_t(sizePx) << 4 | (style & 3)];
     if (ink != nullptr) return *ink;
     ink = new Ink;
@@ -248,7 +250,7 @@ class Checker {
         pen16 += family_->fine()->advance16(cp, run.sizePx, run.styleFlags) + run.letterSpacingQ * 4;
         prev = cp;
       }
-      if (!above_) line.letters.push_back({cp, from16, pen16});
+      if (!above_) line.letters.push_back({cp, from16, pen16, (run.styleFlags & kStyleMono) != 0});
     }
     if (above_ && !lines_.empty()) lines_.back().reading16 = std::max(lines_.back().reading16, pen16);
     const int bottom = h_ - reader_.params().marginBottom;
@@ -335,6 +337,8 @@ class Checker {
     }
     const uint32_t lastCp = line.letters.back().cp;
     const bool joined = lastCp == '-' || lastCp == 0x2010 || lastCp >= 0x2012;  // a hyphen, a dash, CJK: other rules
+    // Code keeps all its spaces: their number is not known here.
+    if (next->letters.front().code) return;
     if (joined || word16 == 0 || end16 + space16 + word16 > (edge - 4) * 16) return;
     // The word that goes up must not leave another one alone.
     if (want.justified && words < 3 && !next->intent->last) return;

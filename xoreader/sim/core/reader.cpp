@@ -1486,7 +1486,8 @@ void Reader::drawImageLevels(const PageImage& image, const FrameTarget& target) 
   }
 }
 
-bool Reader::beginPage(size_t chapterIndex, uint32_t pageIndex) {
+bool Reader::beginPage(size_t chapterIndex, uint32_t pageIndex, bool decode) {
+  missingImages_.clear();
   if (pageOpen_) endPage();
   // With a kept glyph store, a page with images needs the whole block for
   // the decode: then the kept glyphs are dropped.
@@ -1528,6 +1529,10 @@ bool Reader::beginPage(size_t chapterIndex, uint32_t pageIndex) {
   for (uint16_t i = 0; i < openPage_.imageCount; ++i) {
     const PageImage& image = openPage_.images[i];
     if (image.href == nullptr || strncmp(image.href, "#xo:", 4) == 0 || imageLevelsReady(image)) continue;
+    if (!decode) {
+      missingImages_.push_back(&image);
+      continue;
+    }
     dropPaused();  // one file is written at a time, and the decoder needs its memory
     std::string loadError;
     if (!loadBook(&loadError, false)) continue;
@@ -1649,6 +1654,16 @@ bool Reader::renderPage(size_t chapterIndex, uint32_t pageIndex, Image* out) {
   }
   // As the X4 with AA off: text black and white (FrameFormat::X4Sharp, ink
   // at >= 50 % coverage), images still in 4 gray levels.
+  // As the X4 shows a page with a large new image: the text first.
+  if (options_.leanMemory && beginPage(chapterIndex, pageIndex, false)) {
+    if (!missingImages_.empty()) {
+      std::vector<uint8_t> early(fb);
+      FrameTarget first = target;
+      first.framebuffer = early.data();
+      drawOpenPage(first, Parts::TextOnly);
+    }
+    endPage();
+  }
   if (!beginPage(chapterIndex, pageIndex)) return false;
   BookStatus status = drawOpenPage(target, Parts::TextOnly);
   for (size_t i = 0; i < fb.size(); ++i) out->gray[i] = (255 - fb[i]) >> 4 >= 8 ? kLevelGray[3] : kLevelGray[0];

@@ -15,6 +15,7 @@
 // kerning, images, and CSS arrive in Phase 4 per the design doc.
 
 #include "text/FineMetrics.h"
+#include "text/MonoBlock.h"
 #include <stdint.h>
 
 #include "BookArena.h"
@@ -135,6 +136,10 @@ struct PageTextRun {
   // before the next one as int8 in 1/16 px). nullptr: ask the font.
   const uint8_t* kerns = nullptr;
   uint16_t kernCount = 0;
+  // XOReader: a paragraph starts here, or a line behind a <br>: a clipping has a new line.
+  bool startsLine = false;
+  // The underline or line-through goes on over the gap to the next run.
+  bool lineGoesOn = false;
 };
 
 // One placed image. `href` is the container path of the image entry,

@@ -1084,7 +1084,7 @@ uint32_t Reader::openPageEnd() const {
 
 // The runs hold no spaces where the layout stretched them. The places tell
 // where the source has more: white space, when the page shows a gap there.
-bool Reader::openPageText(uint32_t from, uint32_t to, std::string* out) const {
+bool Reader::openPageText(uint32_t from, uint32_t to, std::string* out, bool lines) const {
   if (!pageOpen_) return false;
   std::vector<std::pair<uint32_t, uint32_t>> places;
   const PageTextRun* before = nullptr;
@@ -1120,7 +1120,10 @@ bool Reader::openPageText(uint32_t from, uint32_t to, std::string* out) const {
       runEnd = std::max(runEnd, b);
     }
     if (text.empty()) continue;
-    if (before != nullptr && !cut) {
+    if (lines && run.startsLine && (before != nullptr ? out->size() > 0 : from < first)) {
+      while (out->size() > 0 && out->back() == ' ') out->pop_back();
+      *out += '\n';
+    } else if (before != nullptr && !cut) {
       const int size = std::max(before->sizePx, run.sizePx);
       const bool dropCap = before->len <= 7 && before->sizePx > run.sizePx * 3 / 2 && run.x > before->x;
       const bool raised = ((before->styleFlags | run.styleFlags) & StyleSuperscript) != 0;
@@ -1153,6 +1156,7 @@ bool Reader::openPageText(uint32_t from, uint32_t to, std::string* out) const {
       }
       if (space && out->size() > 0 && out->back() != ' ' && text[0] != ' ') *out += ' ';
     }
+    if (out->size() > 0 && out->back() == '\n') text.erase(0, text.find_first_not_of(' '));
     *out += text;
     before = &run;
     end = runEnd;

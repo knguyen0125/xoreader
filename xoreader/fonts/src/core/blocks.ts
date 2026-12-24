@@ -14,6 +14,9 @@ export const FIGURES: [number, string][] = [
 export const FIGURES_START = 0xeb00
 export const FIGURES_END = 0xeb29
 export const FIGURES_FLAG = 0x0004
+/** The monospace letters for code: the character MONO + i is ASCII 0x20 + i (MonoBlock.h). */
+export const MONO = 0xec00
+export const MONO_END = MONO + 0x5e
 /** The file is for notes, headings or drop caps: the X4 does not offer it as a reading size. */
 export const SUPPORT_SIZE_FLAG = 0x0008
 /** ff, ffi and ffl: a font can have these without a character for them. */
@@ -63,6 +66,7 @@ export const LETTERS = [
 export const SMALL_CAPS_END = SMALL_CAPS + LETTERS.length - 1
 
 export const isSmallCap = (cp: number) => cp >= SMALL_CAPS && cp <= SMALL_CAPS_END
+export const isMono = (cp: number) => cp >= MONO && cp <= MONO_END
 export const isFigure = (cp: number) => cp >= FIGURES_START && cp <= FIGURES_END
 
 /** The normal digit of an old-style or fraction figure; undefined for other characters. */

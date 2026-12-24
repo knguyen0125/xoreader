@@ -74,13 +74,14 @@ bool drawPanel(xo::Reader& r, uint32_t n, Frame& f, Place place, Under under) {
 int main(int argc, char** argv) {
   xo::Options options;
   std::string outDir = "out/panel", book, textFile;
-  bool notes = false, anchors = false, placesOf = false;
+  bool notes = false, anchors = false, placesOf = false, clip = false;
   int chapter = -1, page = 0, limit = -1, which = -1;
   for (int a = 1; a < argc; ++a) {
     const std::string arg = argv[a];
     if (arg == "--notes") notes = true;
     else if (arg == "--anchors") anchors = true;
     else if (arg == "--places") placesOf = true;
+    else if (arg == "--clip") clip = true;
     else if (arg == "--show" && a + 2 < argc) { chapter = atoi(argv[++a]); page = atoi(argv[++a]); }
     else if (arg == "--text" && a + 1 < argc) textFile = argv[++a];
     else if (arg == "--out" && a + 1 < argc) outDir = argv[++a];
@@ -224,6 +225,27 @@ int main(int argc, char** argv) {
         }
         reader.endPage();
       }
+    }
+    return 0;
+  }
+
+  if (clip) {  // each chapter as one clipping, as XoReaderBook::clipText makes it
+    for (size_t c = 0; c < reader.chapterCount(); ++c) {
+      const xo::ChapterInfo info = reader.layoutChapter(c);
+      std::string all;
+      bool goesOn = true;
+      for (uint32_t p = 0; p < info.pages; ++p) {
+        if (!reader.beginPage(c, p)) continue;
+        std::string text;
+        const bool cut = reader.openPageText(0, UINT32_MAX, &text, true);
+        reader.endPage();
+        if (text.empty()) continue;
+        if (all.empty()) text.erase(0, text.find_first_not_of('\n'));
+        if (!goesOn && text[0] != '\n') all += ' ';
+        all += text;
+        goesOn = cut;
+      }
+      printf("%s\n----\n", all.c_str());
     }
     return 0;
   }

@@ -8,8 +8,8 @@
 static int cases = 0, wrong = 0;
 
 static void check(const char* what, const std::vector<uint32_t>& pages, size_t current, unsigned ahead, unsigned behind,
-                  const std::string& want) {
-  xo::PreparePlan plan(pages.size(), current, ahead, behind);
+                  const std::string& want, bool atStart = false) {
+  xo::PreparePlan plan(pages.size(), current, ahead, behind, atStart);
   std::string got;
   size_t steps = 0;
   for (size_t i; (i = plan.next()) != xo::PreparePlan::kNone && steps < 2000; ++steps) {
@@ -27,6 +27,10 @@ int main() {
   const std::vector<uint32_t> novel = {1, 1, 2, 1, 30, 25, 40, 22, 18, 2};  // title pages, chapters, a colophon
   check("from the title page to the first two chapters", novel, 0, 2, 1, "0 1 2 3 4 5");
   check("in the middle: next, before, second next", novel, 6, 2, 1, "6 7 5 8");
+  check("at the first page: before, next, second next", novel, 6, 2, 1, "6 5 7 8", true);
+  check("at the first page of a short file: next first", novel, 3, 1, 1, "3 4 2 1 0", true);
+  check("at the first page of the book", novel, 0, 1, 1, "0 1 2 3 4", true);
+  check("the whole book from a first page", novel, 6, all, 1, "6 5 7 8 9 4 3 2 1 0", true);
   check("one ahead", novel, 6, 1, 1, "6 7 5");
   check("none before", novel, 6, 2, 0, "6 7 8");
   check("before the first chapter: the title pages do not count", novel, 4, 1, 1, "4 5 3 2 1 0");

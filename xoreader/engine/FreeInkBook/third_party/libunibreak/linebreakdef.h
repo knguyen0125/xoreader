@@ -187,7 +187,8 @@ struct LineBreakContext
 /* Declarations */
 extern const struct LineBreakProperties lb_prop_supplementary[];
 extern const unsigned int lb_prop_supplementary_len;
-extern const char lb_prop_bmp[];
+extern const unsigned char lb_prop_bmp_index[];
+extern const char lb_prop_bmp_parts[];
 extern const struct LineBreakPropertiesLang lb_prop_lang_map[];
 
 /* Function Prototype */

@@ -374,8 +374,9 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
       }
       const int32_t penX = pen16 >= 0 ? (pen16 + 8) >> 4 : -((-pen16 + 8) >> 4);
       uint8_t faceFlags = 0;
-      RenderFont* font = fonts.fontFor(cp, run.styleFlags, &faceFlags);
-      const GlyphBitmap* glyph = font != nullptr ? font->rasterize(cp, run.sizePx) : nullptr;
+      const uint32_t drawn = monoBlock::glyphFor(cp, run.styleFlags);
+      RenderFont* font = fonts.fontFor(drawn, run.styleFlags, &faceFlags);
+      const GlyphBitmap* glyph = font != nullptr ? font->rasterize(drawn, run.sizePx) : nullptr;
       if (glyph == nullptr && cp != ' ' && cp != 0xA0) {
         if (missing++ == 0 && firstMissingOut != nullptr) *firstMissingOut = cp;
       }
@@ -434,10 +435,17 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
       pen16 += run.letterSpacingQ * 4;  // XOReader: letter-spacing
       prev = cp;
     }
+    // XOReader: over the gap to the next word, when the layout says so.
+    const auto lineEnd = [&](uint8_t line) {
+      const int32_t end = (pen16 + 8) >> 4;
+      if (!run.lineGoesOn || r + 1 >= page.runCount) return end;
+      const PageTextRun& next = page.runs[r + 1];
+      return next.baselineY == run.baselineY && (next.styleFlags & line) != 0 && next.x > end ? static_cast<int32_t>(next.x) : end;
+    };
     if (run.styleFlags & kStyleLineThrough) {  // XOReader: at about half the height of small letters
       const int32_t y = run.baselineY - run.sizePx / 4;
       const int32_t thickness = run.sizePx >= 28 ? 2 : 1;
-      const int32_t endX = (pen16 + 8) >> 4;
+      const int32_t endX = lineEnd(kStyleLineThrough);
       add(nullptr, run.x, y, endX - run.x, thickness, 1);
       for (int32_t t = 0; t < thickness; ++t) {
         for (int32_t x = run.x; x < endX; ++x) inkPixel(target, x, y + t, 255);
@@ -446,7 +454,7 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
     if (run.styleFlags & StyleUnderline) {
       const int32_t y = run.baselineY + (run.sizePx >= 24 ? 3 : 2);
       const int32_t thickness = run.sizePx >= 28 ? 2 : 1;
-      const int32_t endX = (pen16 + 8) >> 4;
+      const int32_t endX = lineEnd(StyleUnderline);
       add(nullptr, run.x, y, endX - run.x, thickness, 1);
       for (int32_t t = 0; t < thickness; ++t) {
         for (int32_t x = run.x; x < endX; ++x) inkPixel(target, x, y + t, 255);
