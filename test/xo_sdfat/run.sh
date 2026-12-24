@@ -1,5 +1,6 @@
 #!/bin/sh
-# Tests SdFat with our patches on FAT32 images with reserved bits.
+# Tests SdFat with our patches on FAT32 images: reserved bits in the table, and
+# the search for free space.
 #   test/xo_sdfat/run.sh [SDFAT_FOLDER] [SEEDS]
 # SDFAT_FOLDER: the library of the last firmware build, by default.
 set -e
@@ -34,9 +35,17 @@ inline uint32_t millis() { return 0; }
 inline uint32_t micros() { return 0; }
 inline void yield() {}
 H
-c++ -std=c++17 -include "$OUT/SPI.h" -I"$OUT" -O1 -g -w -fsanitize=address -DENABLE_ARDUINO_FEATURES=0 -DENABLE_ARDUINO_SERIAL=0 -DENABLE_ARDUINO_STRING=0 \
-  -DUSE_BLOCK_DEVICE_INTERFACE=1 -DUSE_UTF8_LONG_NAMES=1 -DUSE_SEPARATE_FAT_CACHE=1 -I"$SDFAT/src" \
-  "$ROOT/test/xo_sdfat/reserved_bits.cpp" "$SDFAT"/src/FatLib/*.cpp "$SDFAT"/src/common/*.cpp -o "$OUT/test"
 bad=0
-for seed in ${2:-1 2 3 4 5 6 7 8}; do "$OUT/test" "$OUT/card.img" "$seed" || bad=1; done
-exit $bad
+for test in reserved_bits free_space; do
+  c++ -std=c++17 -include "$OUT/SPI.h" -I"$OUT" -O1 -g -w -fsanitize=address -DENABLE_ARDUINO_FEATURES=0 -DENABLE_ARDUINO_SERIAL=0 \
+    -DENABLE_ARDUINO_STRING=0 -DUSE_BLOCK_DEVICE_INTERFACE=1 -DUSE_UTF8_LONG_NAMES=1 -DUSE_SEPARATE_FAT_CACHE=1 -I"$SDFAT/src" \
+    "$ROOT/test/xo_sdfat/$test.cpp" "$SDFAT"/src/FatLib/*.cpp "$SDFAT"/src/common/*.cpp -o "$OUT/$test" &
+done
+wait
+for test in reserved_bits free_space; do
+  for seed in ${2:-1 2 3 4 5 6 7 8}; do
+    { "$OUT/$test" "$OUT/$test-$seed.img" "$seed" || touch "$OUT/bad"; rm -f "$OUT/$test-$seed.img"; } &
+  done
+  wait
+done
+[ ! -f "$OUT/bad" ]

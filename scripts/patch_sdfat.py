@@ -3,8 +3,8 @@ PlatformIO post: script: apply CrossPoint's SdFat patches via `git apply`.
 
 The patches in `scripts/sdfat_patches/` make USE_SEPARATE_FAT_CACHE
 overridable, invalidate the sector cache after a failed read, write the
-FAT cache before the data cache on sync, and ignore the reserved bits of a
-FAT32 entry (see the file headers). They target
+FAT cache before the data cache on sync, ignore the reserved bits of a FAT32
+entry, and find free clusters fast (see the file headers). They target
 SdFat 2.3.1 only.
 
 Unlike JPEGDEC, SdFat is a registry dependency of the SDK, so the script
@@ -15,17 +15,20 @@ patches only the copy that the current environment actually builds:
 Any mismatch fails the build instead of compiling an unreviewed cache.
 Upgrading SdFat therefore requires re-reviewing the patches and hashes.
 
-All patches are checked before any file is changed, and already-patched
-files are left untouched so incremental builds do not recompile SdFat.
+The patches are applied to a copy first. Files change only when all results
+have the reviewed bytes, and already-patched files are left untouched so
+incremental builds do not recompile SdFat.
 """
 
 import hashlib
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 
 
-# Reviewed upstream and patched bytes. A dependency upgrade requires re-review.
+# Each patch, its file, and the reviewed bytes before and after it. Patches of
+# the same file follow each other. A dependency upgrade requires re-review.
 PATCHES = (
     ("0001-invalidate-failed-cache-fill.patch", "src/common/FsCache.cpp",
      "ba4f99dd660c7c6a747b20abcf11354379aa689115d1ee1ad1cf9577706a67bb",
@@ -39,6 +42,12 @@ PATCHES = (
     ("0004-ignore-reserved-fat32-bits.patch", "src/FatLib/FatPartition.cpp",
      "36163b3dc4ee985da9a6c6fb99b635fb5b63255d35fa5b3ccc1778db1534c0fe",
      "9ef99560b04347f06f19c00d78bffad133470ddb4c62afe48f447333ec74b155"),
+    ("0005-fast-search-for-free-clusters.patch", "src/FatLib/FatPartition.cpp",
+     "9ef99560b04347f06f19c00d78bffad133470ddb4c62afe48f447333ec74b155",
+     "7bf3f2acf031f95a2df16e3d01a45f3715344e35a5589d9371a505265fcdaa63"),
+    ("0005-fast-search-for-free-clusters.patch", "src/FatLib/FatPartition.h",
+     "10d66a5d2424ed9c6919a9dc65305ebd5854170bdeea29f4b7c70f57bee929af",
+     "3eb1cfcaf1103fe887087056a2fb8a0cb3f416706d775be4f51558d7e01230e6"),
 )
 
 
@@ -73,28 +82,38 @@ def apply_patches(project_dir, dependency_dir):
     process_env = {key: os.environ[key] for key in ("HOME", "PATH", "TMPDIR", "LANG") if key in os.environ}
     process_env.update(GIT_CEILING_DIRECTORIES=str(dependency.parent),
                        GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
-    pending = []
-    for name, relative, upstream, patched in PATCHES:
-        target = dependency / relative
-        current = digest(target)
-        if current not in (upstream, patched):
-            raise RuntimeError("Unrecognized SdFat source: " + relative)
-        patch = project / "scripts" / "sdfat_patches" / name
-        # Validate the entire set before changing any dependency files.
-        command = ["git", "apply", "--check"]
-        if current == patched:
-            command.append("--reverse")
-        result = subprocess.run(command + [str(patch)], cwd=dependency,
-                                env=process_env, capture_output=True, text=True)
-        if result.returncode:
-            raise RuntimeError("SdFat patch does not apply: " + name + "\n" + result.stderr)
-        if current == upstream:
-            pending.append((patch, target, patched))
-    for patch, target, expected in pending:
-        subprocess.run(["git", "apply", str(patch)], cwd=dependency, env=process_env, check=True)
-        if digest(target) != expected:
-            raise RuntimeError("Unexpected patched SdFat source: " + target.name)
-        print("Applied SdFat patch: " + patch.name)
+    files = list(dict.fromkeys(relative for _, relative, _, _ in PATCHES))
+    with tempfile.TemporaryDirectory(dir=str(dependency.parent)) as scratch:
+        copy = Path(scratch) / "SdFat"
+        for relative in files:
+            (copy / relative).parent.mkdir(parents=True, exist_ok=True)
+            (copy / relative).write_bytes((dependency / relative).read_bytes())
+        applied = []
+        for name in dict.fromkeys(patch[0] for patch in PATCHES):
+            steps = [patch[1:] for patch in PATCHES if patch[0] == name]
+            now = [digest(copy / relative) for relative, _, _ in steps]
+            if now == [before for _, before, _ in steps]:
+                patch = project / "scripts" / "sdfat_patches" / name
+                result = subprocess.run(["git", "apply", str(patch)], cwd=copy, env=process_env,
+                                        capture_output=True, text=True)
+                if result.returncode:
+                    raise RuntimeError("SdFat patch does not apply: " + name + "\n" + result.stderr)
+                applied.append(name)
+                if [digest(copy / relative) for relative, _, _ in steps] != [after for _, _, after in steps]:
+                    raise RuntimeError("Unexpected patched SdFat source: " + name)
+            elif not all(is_at_or_after(value, relative, after) for value, (relative, _, after) in zip(now, steps)):
+                raise RuntimeError("Unrecognized SdFat source: " + ", ".join(relative for relative, _, _ in steps))
+        for relative in files:
+            if digest(copy / relative) != digest(dependency / relative):
+                (dependency / relative).write_bytes((copy / relative).read_bytes())
+        for name in applied:
+            print("Applied SdFat patch: " + name)
+
+
+def is_at_or_after(value, relative, wanted):
+    """Whether these bytes are the result of the patch, or of a later one."""
+    results = [after for _, path, _, after in PATCHES if path == relative]
+    return value in results[results.index(wanted):]
 
 
 def patch_selected_dependency(env):

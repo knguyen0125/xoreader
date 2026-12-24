@@ -1439,7 +1439,9 @@ struct CpFamily::Words {
   uint32_t mapped = 0;  // parts that are a copy in flash
   bool tried = false;
   void release() {
-    for (uint32_t k = 0; k < mapped; ++k) file->unmap(list.part[k]);
+    for (const uint8_t* part : list.part) {
+      if (mapped > 0 && part != nullptr) file->unmap(part);
+    }
     mapped = 0;
     owned.reset();
     list = {};
@@ -1489,7 +1491,10 @@ const freeink::book::WordList* CpFamily::wordList(int script) {
     const uint32_t parts = (w->bytes + kWordsPart - 1) / kWordsPart;
     const auto bytesOf = [&](uint32_t k) { return k + 1 < parts ? kWordsPart : w->bytes - k * kWordsPart; };
     bool ok = true;
-    for (uint32_t k = 0; ok && k < parts; ++k) {
+    // From the last part to the first: the flash gives up its oldest copies,
+    // and those are the first parts. The other way, each new copy of a missing
+    // part pushed out the next one.
+    for (uint32_t k = parts; ok && k-- > 0;) {
       w->list.part[k] = w->file->map(kWordsHead + k * kWordsPart, bytesOf(k), w->keys[k]);
       ok = w->list.part[k] != nullptr;
       if (ok) ++w->mapped;

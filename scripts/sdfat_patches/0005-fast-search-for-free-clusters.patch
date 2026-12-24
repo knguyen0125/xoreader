@@ -1,0 +1,287 @@
+Subject: [PATCH 5/5] FatPartition: find free clusters without a walk over the card
+
+After begin(), allocateCluster() looked for the first free cluster from the
+start of the FAT, one sector at a time: 3 s on a card with 3 GB in use, on
+each start of the device. A remove() near the start of the card caused the
+same walk again.
+
+Now begin() takes the start of the search from the FSInfo sector, which is
+there for this, and the search writes it back after each 2048 clusters. The
+value is only a hint: a search that reaches the end of the card goes on from
+its start, so any value is safe. remove() does not move the search back. After
+two sectors the search reads 4 KB at a time. A file that grows gets the
+cluster behind its last one, if that is free.
+
+Test: test/xo_sdfat/run.sh.
+
+---
+--- a/src/FatLib/FatPartition.cpp
++++ b/src/FatLib/FatPartition.cpp
+@@ -25,47 +25,133 @@
+ #include <string.h>
+ #define DBG_FILE "FatPartition.cpp"
+ #include "../common/DebugMacros.h"
++#include <stdlib.h>
++
+ #include "FatLib.h"
+ //------------------------------------------------------------------------------
+-bool FatPartition::allocateCluster(Cluster_t current, Cluster_t* next) {
+-  Cluster_t find;
+-  bool setStart;
+-  if (m_allocSearchStart < current) {
+-    // Try to keep file contiguous. Start just after current cluster.
+-    find = current;
+-    setStart = false;
+-  } else {
+-    find = m_allocSearchStart;
+-    setStart = true;
++// Finds the first free cluster in [bgn, end). Returns -1 error, 0 none, 1 found.
++// A card can have thousands of FAT sectors in use, so after two sectors it
++// reads 4 KB at a time.
++int8_t FatPartition::findFree(Cluster_t bgn, Cluster_t end, Cluster_t* found) {
++  const size_t MANY = 8;
++  const uint32_t PER_SECTOR = 128;
++  uint8_t* many = nullptr;
++  uint8_t singles = 0;
++  int8_t rtn = 0;
++  if (bgn < 2) {
++    bgn = 2;
+   }
+-  while (1) {
+-    find++;
+-    if (find > m_lastCluster) {
+-      if (setStart) {
+-        // Can't find space, checked all clusters.
+-        DBG_FAIL_MACRO;
+-        goto fail;
++  if (fatType() != 32) {
++    for (; bgn < end; bgn++) {
++      uint32_t f;
++      int8_t fg = fatGet(bgn, &f);
++      if (fg < 0) {
++        return -1;
+       }
+-      find = m_allocSearchStart;
+-      setStart = true;
+-      continue;
++      if (fg && f == 0) {
++        *found = bgn;
++        return 1;
++      }
+     }
+-    if (find == current) {
+-      // Can't find space, already searched clusters after current.
+-      DBG_FAIL_MACRO;
+-      goto fail;
++    return 0;
++  }
++  while (bgn < end && rtn == 0) {
++    Sector_t sector = m_fatStartSector + bgn / PER_SECTOR;
++    size_t n = (end - 1) / PER_SECTOR - bgn / PER_SECTOR + 1;
++    const uint8_t* pc;
++    if (n > 1 && singles == 2) {
++      singles++;
++      many = reinterpret_cast<uint8_t*>(malloc(MANY * m_bytesPerSector));
++      // The reads below go past the cache.
++#if USE_SEPARATE_FAT_CACHE
++      if (many && !m_fatCache.sync()) {
++#else   // USE_SEPARATE_FAT_CACHE
++      if (many && !m_cache.sync()) {
++#endif  // USE_SEPARATE_FAT_CACHE
++        rtn = -1;
++        break;
++      }
+     }
++    if (many) {
++      if (n > MANY) {
++        n = MANY;
++      }
++      pc = m_blockDev->readSectors(sector, many, n) ? many : nullptr;
++    } else {
++      n = 1;
++      pc = fatCachePrepare(sector, FsCache::CACHE_FOR_READ);
++      if (singles < 2) {
++        singles++;
++      }
++    }
++    if (!pc) {
++      rtn = -1;
++      break;
++    }
++    Cluster_t stop = (bgn / PER_SECTOR + n) * PER_SECTOR;
++    if (stop > end) {
++      stop = end;
++    }
++    for (pc += 4 * (bgn % PER_SECTOR); bgn < stop; bgn++, pc += 4) {
++      if ((getLe32(pc) & 0X0FFFFFFF) == 0) {
++        *found = bgn;
++        rtn = 1;
++        break;
++      }
++    }
++  }
++  free(many);
++  return rtn;
++}
++//------------------------------------------------------------------------------
++// Keeps the place of the search in the FSInfo sector, for the next start.
++void FatPartition::saveSearchStart() {
++  const Cluster_t STEP = 2048;
++  Cluster_t moved = m_allocSearchStart > m_savedSearchStart
++                        ? m_allocSearchStart - m_savedSearchStart
++                        : m_savedSearchStart - m_allocSearchStart;
++  if (!m_fsInfoSector || moved < STEP) {
++    return;
++  }
++  FsInfo_t* info = reinterpret_cast<FsInfo_t*>(
++      dataCachePrepare(m_fsInfoSector, FsCache::CACHE_FOR_WRITE));
++  if (!info) {
++    m_fsInfoSector = 0;  // only a hint: go on without it
++    return;
++  }
++  setLe32(info->nextFree,
++          m_allocSearchStart < m_lastCluster ? m_allocSearchStart + 1 : 2);
++  m_savedSearchStart = m_allocSearchStart;
++}
++//------------------------------------------------------------------------------
++bool FatPartition::allocateCluster(Cluster_t current, Cluster_t* next) {
++  Cluster_t find = 0;
++  int8_t fg;
++  if (current >= 2 && current < m_lastCluster) {
++    // Try to keep file contiguous.
+     uint32_t f;
+-    int8_t fg = fatGet(find, &f);
++    fg = fatGet(current + 1, &f);
+     if (fg < 0) {
+       DBG_FAIL_MACRO;
+       goto fail;
+     }
+     if (fg && f == 0) {
+-      break;
++      find = current + 1;
++      if (find > m_allocSearchStart) {
++        m_allocSearchStart = find;
++      }
+     }
+   }
+-  if (setStart) {
++  if (!find) {
++    fg = findFree(m_allocSearchStart + 1, m_lastCluster + 1, &find);
++    if (fg == 0) {
++      // Clusters before the start can be free again.
++      fg = findFree(2, m_allocSearchStart + 1, &find);
++    }
++    if (fg <= 0) {
++      DBG_FAIL_MACRO;
++      goto fail;
++    }
+     m_allocSearchStart = find;
+   }
+   // Mark end of chain.
+@@ -81,6 +167,7 @@
+     }
+   }
+   updateFreeClusterCount(-1);
++  saveSearchStart();
+   *next = find;
+   return true;
+ 
+@@ -92,6 +179,7 @@
+ bool FatPartition::allocContiguous(uint32_t count, Cluster_t* firstCluster) {
+   // flag to save place to start next search
+   bool setStart = true;
++  bool wrapped = false;
+   // start of group
+   Cluster_t bgnCluster;
+   // end of group
+@@ -102,6 +190,13 @@
+   // search the FAT for free clusters
+   while (1) {
+     if (endCluster > m_lastCluster) {
++      if (!wrapped && m_allocSearchStart > 1) {
++        // Clusters before the start can be free again.
++        wrapped = true;
++        setStart = false;
++        endCluster = bgnCluster = 2;
++        continue;
++      }
+       // Can't find space.
+       DBG_FAIL_MACRO;
+       goto fail;
+@@ -314,9 +409,6 @@
+     }
+     // Add one to count of free clusters.
+     updateFreeClusterCount(1);
+-    if (cluster < m_allocSearchStart) {
+-      m_allocSearchStart = cluster - 1;
+-    }
+     cluster = next;
+   } while (fg);
+ 
+@@ -394,6 +486,7 @@
+                         Sector_t startSector) {
+   Cluster_t countOfClusters;
+   Sector_t totalSectors;
++  uint16_t fsInfo = 0;
+   m_blockDev = dev;
+   pbs_t* pbs;
+   const BpbFat32_t* bpb;
+@@ -401,6 +494,8 @@
+   uint8_t tmp;
+   m_fatType = 0;
+   m_allocSearchStart = 1;
++  m_savedSearchStart = 1;
++  m_fsInfoSector = 0;
+   m_cache.init(dev);
+ #if USE_SEPARATE_FAT_CACHE
+   m_fatCache.init(dev);
+@@ -495,11 +590,29 @@
+   } else {
+     m_rootDirStart = getLe32(bpb->fat32RootCluster);
+     m_fatType = 32;
++    fsInfo = getLe16(bpb->fat32FSInfoSector);
++    if (fsInfo >= getLe16(bpb->reservedSectorCount)) {
++      fsInfo = 0;
++    }
+   }
+   m_cache.setMirrorOffset(m_sectorsPerFat);
+ #if USE_SEPARATE_FAT_CACHE
+   m_fatCache.setMirrorOffset(m_sectorsPerFat);
+ #endif  // USE_SEPARATE_FAT_CACHE
++  if (fsInfo) {
++    // Where to look for free clusters: only a hint, so any value is safe.
++    const FsInfo_t* info = reinterpret_cast<FsInfo_t*>(
++        dataCachePrepare(startSector + fsInfo, FsCache::CACHE_FOR_READ));
++    if (info && getLe32(info->leadSignature) == 0X41615252 &&
++        getLe32(info->structSignature) == 0X61417272 &&
++        getLe32(info->trailSignature) == 0XAA550000) {
++      m_fsInfoSector = startSector + fsInfo;
++      uint32_t hint = getLe32(info->nextFree);
++      if (hint >= 2 && hint <= m_lastCluster) {
++        m_allocSearchStart = m_savedSearchStart = hint - 1;
++      }
++    }
++  }
+   return true;
+ 
+ fail:
+--- a/src/FatLib/FatPartition.h
++++ b/src/FatLib/FatPartition.h
+@@ -159,6 +159,8 @@
+   uint8_t m_fatCount;                // FAT count (1 or 2).
+   uint16_t m_rootDirEntryCount;      // Number of entries in FAT16 root dir.
+   Cluster_t m_allocSearchStart;      // Start cluster for alloc search.
++  Cluster_t m_savedSearchStart;      // The start in the FSInfo sector.
++  Sector_t m_fsInfoSector;           // Zero if there is none.
+   uint32_t m_sectorsPerFat;          // FAT size in sectors
+   Sector_t m_dataStartSector;        // First data sector number.
+   Sector_t m_fatStartSector;         // Start sector for first FAT.
+@@ -224,6 +226,8 @@
+   Sector_t cacheSectorNumber() { return m_cache.sector(); }
+   void cacheDirty() { m_cache.dirty(); }
+   //----------------------------------------------------------------------------
++  int8_t findFree(Cluster_t bgn, Cluster_t end, Cluster_t* found);
++  void saveSearchStart();
+   bool allocateCluster(Cluster_t current, Cluster_t* next);
+   bool allocContiguous(uint32_t count, Cluster_t* firstCluster);
+   uint8_t sectorOfCluster(uint32_t position) const {

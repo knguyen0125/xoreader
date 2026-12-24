@@ -2,7 +2,7 @@
 // many entries, as real cards have. Files in many pieces are read, moved in,
 // made longer, cut and deleted. Every byte must be right, and no block lost.
 //   reserved_bits IMAGE SEED     (the image is made new)
-#include <SdFat.h>
+#include "ImageDevice.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -10,30 +10,6 @@
 #include <random>
 #include <string>
 #include <vector>
-
-class ImageDevice : public FsBlockDeviceInterface {
- public:
-  ImageDevice(const char* path, uint32_t sectors) : file_(fopen(path, "w+b")), sectors_(sectors) {
-    fseeko(file_, static_cast<off_t>(sectors) * 512 - 1, SEEK_SET);
-    fputc(0, file_);
-  }
-  void end() override {}
-  bool isBusy() override { return false; }
-  bool readSector(uint32_t s, uint8_t* d) override { return readSectors(s, d, 1); }
-  bool readSectors(uint32_t s, uint8_t* d, size_t n) override {
-    return s + n <= sectors_ && fseeko(file_, static_cast<off_t>(s) * 512, SEEK_SET) == 0 && fread(d, 512, n, file_) == n;
-  }
-  uint32_t sectorCount() override { return sectors_; }
-  bool syncDevice() override { return true; }
-  bool writeSector(uint32_t s, const uint8_t* d) override { return writeSectors(s, d, 1); }
-  bool writeSectors(uint32_t s, const uint8_t* d, size_t n) override {
-    return s + n <= sectors_ && fseeko(file_, static_cast<off_t>(s) * 512, SEEK_SET) == 0 && fwrite(d, 512, n, file_) == n;
-  }
-
- private:
-  FILE* file_;
-  uint32_t sectors_;
-};
 
 static int faults = 0;
 static void fault(const char* what, const std::string& name) {
@@ -104,7 +80,7 @@ int main(int argc, char** argv) {
     return n;
   };
 
-  for (int k = 0; k < 24; ++k) files["file" + std::to_string(k) + ".bin"];
+  for (int k = 0; k < 24; ++k) add("file" + std::to_string(k) + ".bin", 1 + below(block));
   const auto anyFile = [&] { return std::next(files.begin(), below(static_cast<uint32_t>(files.size())))->first; };
   for (int k = 0; k < 160; ++k) add(anyFile(), 1 + below(block * 6));  // in turn: the files get many pieces
   check();
