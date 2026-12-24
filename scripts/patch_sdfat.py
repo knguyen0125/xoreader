@@ -4,7 +4,7 @@ PlatformIO post: script: apply CrossPoint's SdFat patches via `git apply`.
 The patches in `scripts/sdfat_patches/` make USE_SEPARATE_FAT_CACHE
 overridable, invalidate the sector cache after a failed read, write the
 FAT cache before the data cache on sync, ignore the reserved bits of a FAT32
-entry, and find free clusters fast (see the file headers). They target
+entry, find free clusters fast, and give a file other clusters (see the file headers). They target
 SdFat 2.3.1 only.
 
 Unlike JPEGDEC, SdFat is a registry dependency of the SDK, so the script
@@ -48,6 +48,12 @@ PATCHES = (
     ("0005-fast-search-for-free-clusters.patch", "src/FatLib/FatPartition.h",
      "10d66a5d2424ed9c6919a9dc65305ebd5854170bdeea29f4b7c70f57bee929af",
      "3eb1cfcaf1103fe887087056a2fb8a0cb3f416706d775be4f51558d7e01230e6"),
+    ("0006-give-a-file-other-clusters.patch", "src/FatLib/FatFile.h",
+     "42355cd5bf5dc6e37b13931922e029a7c2a64bc409e7b3e56b632021ee925644",
+     "88dc8e4ca9f5aebd6cde750a4a43f0b6c897c3068f94e097bd47f54ab9d9a320"),
+    ("0006-give-a-file-other-clusters.patch", "src/FsLib/FsFile.h",
+     "4c77e48772c707876f56c48ab71dbfb0b66f4de12375ead237c8d929d7755126",
+     "4aaaec84a10cbde8e7c71735e7af185c828d0d80d88e154ca99de47bed013a86"),
 )
 
 

@@ -1,0 +1,58 @@
+Subject: [PATCH 6/6] FatFile: give a file other clusters
+
+setFirstCluster() changes which clusters a file has, with one write of its
+directory entry. XoOnePiece.h uses it to exchange a file in many pieces with
+its copy in one piece. After a loss of power the file is the old one or the
+new one, never a part. A remove() and a rename() need several writes.
+
+Test: test/xo_sdfat/run.sh.
+
+---
+diff --git a/src/FatLib/FatFile.h b/src/FatLib/FatFile.h
+index df9df53..95d2d8e 100644
+--- a/src/FatLib/FatFile.h
++++ b/src/FatLib/FatFile.h
+@@ -332,6 +332,24 @@ class FatFile {
+   int fgets(char* str, int num, const char* delim = nullptr);
+   /** \return The first cluster number for a file or directory. */
+   Cluster_t firstCluster() const { return m_firstCluster; }
++  /** XOReader: gives the file other clusters, in one write of its directory
++   * entry. The old ones are not freed. Their number must fit the file size.
++   * \param[in] cluster the first one, or zero for no clusters.
++   * \return true for success or false for failure.
++   */
++  bool setFirstCluster(Cluster_t cluster) {
++    if (!isFile() || !isWritable()) {
++      return false;
++    }
++    m_firstCluster = cluster;
++    m_curCluster = 0;
++    m_curPosition = 0;
++#if USE_FAT_FILE_FLAG_CONTIGUOUS
++    m_flags &= ~FILE_FLAG_CONTIGUOUS;
++#endif  // USE_FAT_FILE_FLAG_CONTIGUOUS
++    m_flags |= FILE_FLAG_DIR_DIRTY;
++    return sync();
++  }
+   /** \return The total number of bytes in a file. */
+   uint32_t fileSize() const { return m_fileSize; }
+   /** \return first sector of file or zero for empty file. */
+diff --git a/src/FsLib/FsFile.h b/src/FsLib/FsFile.h
+index 2f80bc1..e619188 100644
+--- a/src/FsLib/FsFile.h
++++ b/src/FsLib/FsFile.h
+@@ -593,6 +593,14 @@ class FsBaseFile {
+            : m_xFile ? m_xFile->preAllocate(length)
+                      : false;
+   }
++  /** XOReader: FatFile::firstCluster(), or zero on an exFAT volume. */
++  uint32_t fatFirstCluster() const {
++    return m_fFile ? m_fFile->firstCluster() : 0;
++  }
++  /** XOReader: FatFile::setFirstCluster(), for FAT volumes only. */
++  bool setFatFirstCluster(uint32_t cluster) {
++    return m_fFile && m_fFile->setFirstCluster(cluster);
++  }
+   /** Print a file's access date and time
+    *
+    * \param[in] pr Print stream for output.

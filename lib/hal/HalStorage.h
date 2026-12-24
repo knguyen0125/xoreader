@@ -113,6 +113,10 @@ class HalFile : public Print {
 #if XO_ENGINE
   // Moves this open file: no search for its old name.
   bool rename(const char* newPath);
+  // For XoOnePiece.h. FAT32 only: the first block is 0 on another card.
+  bool preAllocate(uint64_t length);
+  uint32_t firstCluster();
+  bool setFirstCluster(uint32_t cluster);
 #endif
   int available() const;
   size_t position() const;

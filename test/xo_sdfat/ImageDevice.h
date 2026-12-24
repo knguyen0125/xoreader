@@ -25,10 +25,13 @@ class ImageDevice : public FsBlockDeviceInterface {
   bool writeSector(uint32_t s, const uint8_t* d) override { return writeSectors(s, d, 1); }
   bool writeSectors(uint32_t s, const uint8_t* d, size_t n) override {
     if (failsNow()) return false;
+    if (dieAfter == 0) return false;
+    if (dieAfter > 0 && --dieAfter == 0) n = random_() % (n + 1);  // the last write is cut at a sector
     return s + n <= sectors_ && fseeko(file_, static_cast<off_t>(s) * 512, SEEK_SET) == 0 && fwrite(d, 512, n, file_) == n;
   }
 
   uint32_t reads = 0;     // accesses, not sectors
+  int32_t dieAfter = -1;  // a loss of power after so many writes; 0: no power
   uint32_t failEvery = 0;  // about one access in so many fails
 
  private:

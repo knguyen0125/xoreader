@@ -258,6 +258,9 @@ bool HalFile::seekSet(size_t offset) { HAL_FILE_WRAPPED_CALL(seekSet, offset); }
 bool HalFile::markContiguous() { HAL_FILE_WRAPPED_CALL(contiguousRange, nullptr, nullptr); }
 #if XO_ENGINE
 bool HalFile::rename(const char* newPath) { HAL_FILE_WRAPPED_CALL(rename, newPath); }
+bool HalFile::preAllocate(const uint64_t length) { HAL_FILE_WRAPPED_CALL(preAllocate, length); }
+uint32_t HalFile::firstCluster() { HAL_FILE_WRAPPED_CALL(fatFirstCluster, ); }
+bool HalFile::setFirstCluster(const uint32_t cluster) { HAL_FILE_WRAPPED_CALL(setFatFirstCluster, cluster); }
 #endif
 bool HalFile::truncate(const uint64_t length) { HAL_FILE_WRAPPED_CALL(truncate, length); }
 int HalFile::available() const { HAL_FILE_WRAPPED_CALL(available, ); }

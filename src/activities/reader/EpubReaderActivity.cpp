@@ -4151,8 +4151,16 @@ void EpubReaderActivity::redrawPageXo(XoReaderBook& book, const bool statusBar, 
   if (statusBar) updateTocXo(book);  // before the page is open
   renderer.clearScreen();
   book.setHighlights(static_cast<size_t>(xoDrawnSpine), xoDrawnSpine == currentSpineIndex ? clippingsXo() : std::vector<XoReaderBook::Range>{});
+  std::function<void(bool)> early;
+  if (grays && statusBar && !gpio.deviceIsX3() && renderer.supportsAsyncRefresh()) {
+    early = [this](const bool show) {
+      updateBookmarkFlag();
+      renderStatusBar();
+      if (show) renderer.displayBufferAsync(HalDisplay::FAST_REFRESH);
+    };
+  }
   if (!book.drawPage(renderer, static_cast<size_t>(xoDrawnSpine), static_cast<uint32_t>(xoDrawnPage),
-                     SETTINGS.smoothText != 0, grays)) {
+                     SETTINGS.smoothText != 0, grays, early)) {
     LOG_ERR("ERS", "XOReader could not draw ch %d p %d", xoDrawnSpine, xoDrawnPage);
   }
   if (statusBar) {
@@ -4235,7 +4243,7 @@ bool EpubReaderActivity::prepareXo() {
   xoPreparing = true;
   bool usedScreen = false;
   const bool done = book->prepareAhead(
-      renderer, static_cast<size_t>(currentSpineIndex),
+      renderer, static_cast<size_t>(currentSpineIndex), static_cast<uint32_t>(section->currentPage),
       SETTINGS.prepareAhead == CrossPointSettings::PREPARE_1   ? 1
       : SETTINGS.prepareAhead == CrossPointSettings::PREPARE_4 ? 4
       : SETTINGS.prepareAhead == CrossPointSettings::PREPARE_BOOK ? xo::PreparePlan::kWholeBook

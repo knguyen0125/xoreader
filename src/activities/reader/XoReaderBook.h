@@ -62,6 +62,9 @@ class XoReaderBook {
   // Closes the book and deletes the engine's cache folder for `epubPath`
   // (page layouts, unzipped chapters, CSS and images).
   static void deleteCache(const std::string& epubPath);
+  // At the start of the device, before a font file is open: ends the work of
+  // joinFonts() (XoOnePiece.h).
+  static void fontsAtStart();
 
   xo::Reader& reader() { return *reader_; }
   const std::string& path() const { return path_; }
@@ -99,7 +102,8 @@ class XoReaderBook {
   // images = false: only the text.
   bool prepareChapter(GfxRenderer& renderer, size_t index, const std::function<bool()>& stop, bool images = true);
   void endPrepare();
-  bool prepareAhead(GfxRenderer& renderer, size_t current, unsigned ahead, const std::function<bool()>& stop,
+  // `page`: the one that shows.
+  bool prepareAhead(GfxRenderer& renderer, size_t current, uint32_t page, unsigned ahead, const std::function<bool()>& stop,
                     bool* usedScreen);
   // Frees the engine's rebuildable font memory (style tables, open font
   // files); they load again on use. For features that need memory for a
@@ -108,8 +112,12 @@ class XoReaderBook {
   // Draws page `page` of chapter `index` into the renderer's frame buffer
   // (black and white, portrait). The caller refreshes the display. `base`: the
   // first frame of a page in gray levels. `grays`: drawPageGrays() comes next,
-  // so the page stays open when it has grays.
-  bool drawPage(GfxRenderer& renderer, size_t index, uint32_t page, bool base = false, bool grays = false);
+  // so the page stays open when it has grays. `early`: a large image that was
+  // never shown takes up to 2 s. Then the page shows with an empty frame first:
+  // early(true) draws what is over the page and starts its refresh, and the
+  // image is decoded meanwhile. early(false) only draws.
+  bool drawPage(GfxRenderer& renderer, size_t index, uint32_t page, bool base = false, bool grays = false,
+                const std::function<void(bool)>& early = {});
   // Shows the gray levels over that frame, then puts the frame back into the
   // frame buffer; `drawOver` draws what is not the page's (status bar). `text`:
   // also the gray edges of the text (after base = true), else only the images.
@@ -205,6 +213,11 @@ class XoReaderBook {
   struct Files;
   std::unique_ptr<Files> files_;
   std::unique_ptr<xo::CpFamily> fonts_;
+  // The font files of which nobody knows if they are in one piece, and the ones
+  // that are not (slow to read).
+  std::vector<std::string> toCheck_, inPieces_;
+  // Copies them into one piece each. False: stopped.
+  bool joinFonts(GfxRenderer& renderer, const std::function<bool()>& stop);
   std::unique_ptr<xo::Reader> reader_;
   xo::Reader::PanelBox panelBox() const;
   void readLinks();

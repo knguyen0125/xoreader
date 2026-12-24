@@ -20,6 +20,7 @@
 #include <utility>
 
 #include "XoFlashFont.h"
+#include "XoOnePiece.h"
 #include "XoTextBook.h"
 #include "cache_names.h"
 #include "components/UITheme.h"
@@ -90,11 +91,9 @@ class SdFontFile : public xo::FontFileSource {
  public:
   SdFontFile(HalFile file, std::string path) : file_(std::move(file)), path_(std::move(path)) {
     size_ = static_cast<uint32_t>(file_.fileSize());
-    // Fast seeks when stored in one piece (XOReader pitfall 20: the 34 MB
-    // CJK font files make every read walk the cluster chain otherwise).
-    contiguous_ = file_.markContiguous();
+    // markContiguous() comes with the first read: it walks along the chain of
+    // the file, 0.4 s for a family with 13 sizes.
   }
-  bool contiguous() const { return contiguous_; }
   int32_t readAt(uint32_t offset, void* dst, uint32_t len) override {
     IoTimer t(gIo.font);
     if (!file_) {
@@ -131,7 +130,6 @@ class SdFontFile : public xo::FontFileSource {
   HalFile file_;
   std::string path_;
   uint32_t size_ = 0;
-  bool contiguous_ = false;
 };
 
 // Page cache files of one book in one folder; one file is written at a time.
@@ -497,7 +495,7 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
       }
       if (n < 8 || strcmp(name + n - 7, ".cpfont") != 0) continue;
       auto* source = new SdFontFile(std::move(f), layout.fontDir + "/" + name);
-      if (!source->contiguous()) LOG_ERR("XO", "[FONT] %s is fragmented: reads are slow", name);
+      toCheck_.push_back(layout.fontDir + "/" + name);
       if (fonts_->addFile(name, std::unique_ptr<xo::FontFileSource>(source))) ++count;
     }
   }
@@ -723,10 +721,10 @@ void XoReaderBook::endPrepare() {
   logHeap("after preparation");
 }
 
-bool XoReaderBook::prepareAhead(GfxRenderer& renderer, const size_t current, const unsigned ahead,
+bool XoReaderBook::prepareAhead(GfxRenderer& renderer, const size_t current, const uint32_t page, const unsigned ahead,
                                 const std::function<bool()>& stop, bool* usedScreen) {
   bool done = true;
-  xo::PreparePlan plan(reader_->chapterCount(), current, ahead, 1);
+  xo::PreparePlan plan(reader_->chapterCount(), current, ahead, 1, page < 3);
   for (size_t i = plan.next(); i != xo::PreparePlan::kNone && done; i = plan.next()) {
     if (i != current && stop()) {  // a prepared chapter asks nothing, and a book can have hundreds
       done = false;
@@ -742,7 +740,63 @@ bool XoReaderBook::prepareAhead(GfxRenderer& renderer, const size_t current, con
   *usedScreen = preparing_;
   endPrepare();
   if (done) done = reader_->removeOldPages(stop);
+  while (done && !toCheck_.empty()) {
+    if (stop()) return false;
+    HalFile f = Storage.open(toCheck_.back().c_str(), O_RDONLY);
+    if (f && !f.markContiguous()) {
+      LOG_INF("XO", "[FONT] %s is in many pieces: reads are slow", toCheck_.back().c_str());
+      inPieces_.push_back(toCheck_.back());
+    }
+    if (f) f.close();
+    toCheck_.pop_back();
+  }
+  if (done && !inPieces_.empty()) {
+    *usedScreen = true;
+    done = joinFonts(renderer, stop);
+  }
   return done;
+}
+
+namespace {
+struct SdCard {
+  using File = HalFile;
+  HalFile open(const char* path, const oflag_t mode) { return Storage.open(path, mode); }
+  bool exists(const char* path) { return Storage.exists(path); }
+  bool remove(const char* path) { return Storage.remove(path); }
+};
+}  // namespace
+
+bool XoReaderBook::joinFonts(GfxRenderer& renderer, const std::function<bool()>& stop) {
+  GfxRenderer::FrameBufferLoan loan(renderer);
+  size_t size = 0;
+  uint8_t* buffer = buildscratch::claim(32 * 1024, &size);
+  if (buffer == nullptr) return true;
+  SdCard card;
+  XoOnePiece<SdCard> work(card);
+  while (!inPieces_.empty()) {
+    const std::string& path = inPieces_.back();
+    const uint32_t t0 = millis();
+    const auto result = work.copy(path, buffer, static_cast<uint32_t>(size), stop);
+    using Result = XoOnePiece<SdCard>::Result;
+    LOG_INF("XO", "[FONT] copy of %s: %s, %u ms", path.c_str(),
+            result == Result::Done      ? "waits for the next start"
+            : result == Result::Stopped ? "goes on later"
+                                        : "not possible",
+            static_cast<unsigned>(millis() - t0));
+    if (result == Result::Stopped) break;
+    inPieces_.pop_back();
+  }
+  buildscratch::release(buffer);
+  loan.end();
+  return inPieces_.empty();
+}
+
+void XoReaderBook::fontsAtStart() {
+  SdCard card;
+  const uint32_t t0 = millis();
+  if (XoOnePiece<SdCard>(card).atStart()) {
+    LOG_INF("XO", "[FONT] font files are in one piece now: %u ms", static_cast<unsigned>(millis() - t0));
+  }
 }
 
 FrameTarget XoReaderBook::frame(const GfxRenderer& renderer, const FrameFormat format) const {
@@ -766,7 +820,7 @@ FrameTarget XoReaderBook::frame(const GfxRenderer& renderer, const FrameFormat f
 }
 
 bool XoReaderBook::drawPage(GfxRenderer& renderer, size_t index, uint32_t page, const bool base,
-                            const bool grays) {
+                            const bool grays, const std::function<void(bool)>& early) {
   grayPageOpen_ = false;
   if (renderer.getFrameBuffer() == nullptr) return false;
   const uint32_t t0 = millis();
@@ -775,7 +829,36 @@ bool XoReaderBook::drawPage(GfxRenderer& renderer, size_t index, uint32_t page, 
   // The page open decodes new images (once, to a file) in the lent frame
   // buffer; then the buffer is cleared for the page.
   bool opened = false;
-  withFrameBufferScratch(renderer, *reader_, [&] { opened = reader_->beginPage(index, page); });
+  withFrameBufferScratch(renderer, *reader_, [&] { opened = reader_->beginPage(index, page, !early); });
+  if (opened && early && !reader_->missingImages().empty()) {
+    // About 0.15 s for each image, and 1.5 s for the points of a full page.
+    uint32_t ms = 0;
+    std::vector<Box> frames;
+    for (const auto* image : reader_->missingImages()) {
+      ms += 150 + static_cast<uint32_t>(image->width) * image->height / 200;
+      frames.push_back({image->x, image->y, static_cast<int16_t>(image->width), static_cast<int16_t>(image->height)});
+    }
+    const bool show = ms > 700;
+    const auto draw = [&] {
+      renderer.clearScreen();
+      reader_->drawOpenPage(frame(renderer, FrameFormat::X4Sharp), xo::Reader::Parts::TextOnly);
+      for (const Box& b : frames) renderer.drawRect(b.x, b.y, b.width, b.height, true);
+    };
+    if (show) {
+      draw();
+      early(true);
+      LOG_DBG("XO", "[PAGE] ch %u p %u shows without %u images after %u ms", static_cast<unsigned>(index),
+              static_cast<unsigned>(page + 1), static_cast<unsigned>(frames.size()), static_cast<unsigned>(millis() - t0));
+    }
+    reader_->endPage();
+    withFrameBufferScratch(renderer, *reader_, [&] { opened = reader_->beginPage(index, page); });
+    if (opened && show) {  // the next refresh must know what the screen shows
+      draw();
+      early(false);
+      renderer.waitRefreshComplete();
+      renderer.cleanupGrayscaleWithFrameBuffer();
+    }
+  }
   if (!opened) return false;
   renderer.clearScreen();
   FrameTarget target = frame(renderer, base ? FrameFormat::X4Bw : FrameFormat::X4Sharp);
@@ -954,11 +1037,12 @@ bool XoReaderBook::clipText(GfxRenderer& renderer, const size_t index, const uin
     if (!opened) return false;
     if (page == first || page == last) reader_->openPageWiden(from, to);
     std::string text;
-    const bool cut = reader_->openPageText(*from, *to, &text);
+    const bool cut = reader_->openPageText(*from, *to, &text, true);  // a new line for each paragraph
     reader_->endPage();
     if (text.empty()) continue;
     if (out->size() + text.size() + 1 > limit) return false;
-    if (!goesOn) *out += ' ';
+    if (out->empty()) text.erase(0, text.find_first_not_of('\n'));
+    if (!goesOn && text[0] != '\n') *out += ' ';
     *out += text;
     goesOn = cut;
   }
