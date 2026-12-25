@@ -128,6 +128,8 @@ The project owner values these two most (2026-12-23). Keep them: a change that n
 
 **Checks.** On 2026-12-23: 1,445,340 words of 12 books have their correct place. 1,500 random books gave no crash and no lost word. In 643 EPUB files, no page at 14 pt has letters outside the page.
 
+**Not supported (Human, 2026-12-25):** a change of the SD card while the X4 is on. After sleep or a restart, each card works with its own settings, places and lists.
+
 **Known gaps**
 
 - There is no search in the text of a book. When it is built, it must find words with drop caps, hyphens at a line end, ligatures and small caps.
