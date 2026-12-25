@@ -61,6 +61,7 @@ The X4 has too little memory for the design tables of a font. So the [font build
 | Thai, Lao, Khmer, Myanmar | Yes, with a font family for the script and its word list | - |
 | Indic scripts | Yes, with CrossPoint's shaper | Yes |
 | Hebrew | Yes, with vowel points, and lists, tables and drop caps from the right. A font family for the card. | Yes. Its lists and tables were not compared. |
+| Arabic, Persian and Urdu | Yes, with vowel marks in their places, numbers inside the sign of a verse, and Urdu in the Nastaliq style. Font families for the card. | Joined letters and direction |
 
 **The best results need an XO font on the SD card.** The built-in Noto Sans has the small capitals and figures, but no large drop caps and no letters for code. Fonts from CrossPoint's "Manage Fonts" also work, without these extra letters.
 
@@ -111,7 +112,6 @@ Reading position, bookmarks and clippings that stay correct after a change of th
 
 | Topic | CrossPoint | XOReader |
 |---|---|---|
-| Arabic, Persian and Urdu | Joined letters and direction | Also the vowel marks in their places, numbers inside the sign of a verse, and Urdu in the Nastaliq style. Font families for the card. |
 | Fonts inside a book | On devices with external memory | Not used |
 | Devices | Many | Tested on the Xteink X4 only |
 | Age | Many users for a long time | One reader until now |
