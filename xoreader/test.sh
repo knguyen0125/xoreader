@@ -152,6 +152,19 @@ tests/marks/run.sh out/fonts/XO-Bitter out/fonts/XO-NotoSans || fail=1
 python3 -I tests/fractions.py || fail=1
 python3 -I tests/clippings.py || fail=1
 
+echo "== formulas"
+python3 -I tests/formulas.py || fail=1
+python3 -I tests/formulas.py --strange 60 --seed 1 || fail=1
+
+# What pictures show, against Pillow. Every picture of a library: --books LIST.
+echo "== pictures"
+PILLOW="$ROOT/out/font-venv/bin/python"
+if "$PILLOW" -c "import PIL" 2>/dev/null; then
+  "$PILLOW" -W ignore tests/images/compare.py || fail=1
+else
+  echo "   NOT TESTED: no Pillow. Install it once: python3 -m venv out/font-venv && out/font-venv/bin/pip install pillow"
+fi
+
 # The card library of the firmware, on FAT32 images with reserved bits in the table.
 if [ -d "$ROOT/../.pio/libdeps/xoreader/SdFat" ]; then
   echo "== SD card library"
@@ -302,6 +315,8 @@ cat "$ROOT/out/font-builder.txt"
 echo "== memory checker (CrossPoint set-up)"
 wait "$checker" || fail=1
 cat "$ROOT/out/memory-checker.txt"
+python3 -I tests/formulas.py --bin build/asan/bin --strange 60 --seed 3 || fail=1
+"$PILLOW" -c "import PIL" 2>/dev/null && { "$PILLOW" -W ignore tests/images/compare.py --bin build/asan/bin/image-decode || fail=1; }
 
 # Random books that nobody expects, with the memory checker. More of them:
 # tests/fuzz/run.py --first N --count N.

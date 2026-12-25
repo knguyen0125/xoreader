@@ -216,6 +216,14 @@ int main(int argc, char** argv) {
         for (const auto& w : words) {
           printf("W %u %u %d %s\n", w.from, w.to, w.hyphen ? 1 : 0, reader.openPageWordText(w).c_str());
         }
+        // What the reader sees, also characters that the book does not have.
+        const freeink::book::Page& shown = reader.openPageData();
+        printf("R ");
+        for (uint32_t r = 0; r < shown.runCount; ++r) {
+          const auto& run = shown.runs[r];
+          if (run.letterSpacingQ != freeink::book::kShapedRun) printf("%.*s", static_cast<int>(run.len), run.text);
+        }
+        printf("\n");
         while (!words.empty() && words.front().from == words.front().to) words.erase(words.begin());
         if (!words.empty() && words.front().from < words.back().to) {
           std::string text;

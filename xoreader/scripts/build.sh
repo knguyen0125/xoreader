@@ -43,7 +43,7 @@ done
 SDK_SRCS="$BOOK/src/FreeInkBook.cpp $BOOK/src/BookCatalog.cpp $BOOK/src/epub/ZipCatalog.cpp $BOOK/src/epub/XmlSax.cpp \
   $BOOK/src/epub/PackageParsers.cpp $BOOK/src/epub/ImageProbe.cpp $BOOK/src/text/EntityFilter.cpp \
   $BOOK/src/text/Hyphenator.cpp $BOOK/src/text/Languages.cpp $BOOK/src/text/Compose.cpp $BOOK/src/text/Bidi.cpp $BOOK/src/css/Css.cpp $BOOK/src/layout/ChapterLayout.cpp \
-  $BOOK/src/cache/PageCache.cpp $BOOK/src/render/ImageRenderer.cpp $FONT/src/TtfFont.cpp $BOOK/src/render/PageRenderer.cpp"
+  $BOOK/src/cache/PageCache.cpp $BOOK/src/render/ImageRenderer.cpp $BOOK/src/render/JpegScans.cpp $FONT/src/TtfFont.cpp $BOOK/src/render/PageRenderer.cpp"
 CORE_SRCS="$ROOT/sim/core/host_storage.cpp $ROOT/sim/core/png.cpp $ROOT/sim/core/reader.cpp $ROOT/sim/core/panel.cpp $ROOT/sim/core/book_index.cpp $ROOT/engine/font/CpFont.cpp $(ls "$ROOT"/engine/shaper/*.cpp)"
 CXX_FLAGS="$OPT -std=c++17 -Wall -Wextra $PROFILE_FLAG ${XO_EXTRA_FLAGS:-} $INCLUDES"
 
@@ -63,6 +63,7 @@ c++ $CXX_FLAGS -Werror "$ROOT/sim/headless/xo_render.cpp" $OBJS $C_OBJS -o "$BUI
 echo "built $BUILD/bin/xo-render (profile ${PROFILE:-small})"
 c++ $CXX_FLAGS -Werror "$ROOT/sim/headless/xo_panel.cpp" $OBJS $C_OBJS -o "$BUILD/bin/xo-panel"
 c++ $CXX_FLAGS -Werror "$ROOT/sim/headless/xo_check.cpp" $OBJS $C_OBJS -o "$BUILD/bin/xo-check"
+c++ $CXX_FLAGS -Werror "$ROOT/tests/images/decode.cpp" $OBJS $C_OBJS -o "$BUILD/bin/image-decode"
 
 if [ -f "$ROOT/tests/se-probe/se_probe.cpp" ]; then
   c++ $CXX_FLAGS -Werror "$ROOT/tests/se-probe/se_probe.cpp" $OBJS $C_OBJS -o "$BUILD/bin/se-probe"

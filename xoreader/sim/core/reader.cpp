@@ -1379,7 +1379,7 @@ BookStatus Reader::renderPageTo(size_t chapterIndex, uint32_t pageIndex, const F
 
 void Reader::imageLevelsName(const PageImage& image, char* out, size_t cap) {
   const uint32_t h = fnv1a(image.href, strlen(image.href));
-  snprintf(out, cap, "img2_%08x_%ux%u.lvl", static_cast<unsigned>(h), image.width, image.height);
+  snprintf(out, cap, "img3_%08x_%ux%u.lvl", static_cast<unsigned>(h), image.width, image.height);
 }
 
 namespace {
@@ -1394,6 +1394,7 @@ struct LevelWriter {
   static constexpr uint32_t kBlock = 4096;
   std::unique_ptr<uint8_t[]> block;  // without it, each row alone
   uint32_t used = 0;
+  bool crossed = false;  // it is no picture, but the sign for one
   bool put(const uint8_t* row, uint32_t bytes) {
     if (!block || bytes > kBlock) return ok = ok && store->write(row, bytes);
     if (used + bytes > kBlock) flush();
@@ -1443,6 +1444,7 @@ bool Reader::ensureImageLevels(const PageImage& image) {
   }
   memset(w.err, 0, (image.width + 2u) * sizeof(int16_t));
   // (The book data was loaded before the arena was set up: see beginPage.)
+  readFailed_ = false;
   BookStatus st = ImageRenderer::render(*src_, book_, image, arena, LevelWriter::onRow, &w);
 #if !defined(ARDUINO)
   if (getenv("XO_IMAGE_TRACE") != nullptr) {
@@ -1450,6 +1452,22 @@ bool Reader::ensureImageLevels(const PageImage& image) {
             bookStatusName(st), w.rowsDone, arena.highWater(), arena.failedAllocSize());
   }
 #endif
+  // A picture that cannot be shown leaves a sign: a frame with a cross. Of a
+  // damaged one, the part that is there shows.
+  // After a stop or a read error nothing stays: the next time can be better.
+  const bool lasting = !readFailed_ && (st == BookStatus::Unsupported || st == BookStatus::ParseError);
+  const uint32_t least = image.width < image.height ? image.width : image.height;
+  while (lasting && least > 8 && w.ok && (w.rowsDone == 0 || w.crossed) && w.rowsDone < image.height) {
+    w.crossed = true;
+    const uint32_t y = w.rowsDone++, along = y * (image.width - 1u) / (image.height - 1u);
+    const auto dark = [&](uint32_t x) { w.packed[x >> 2] = static_cast<uint8_t>(w.packed[x >> 2] | 2u << (6 - 2 * (x & 3))); };
+    memset(w.packed, 0, bpr);
+    if (y == 0 || y + 1u == image.height) {
+      for (uint32_t x = 0; x < image.width; ++x) dark(x);
+    }
+    for (const uint32_t x : std::initializer_list<uint32_t>{0, image.width - 1u, along, image.width - 1u - along}) dark(x);
+    w.put(w.packed, bpr);
+  }
   // Rows the decoder did not deliver stay white.
   memset(w.packed, 0, bpr);
   while (w.ok && w.rowsDone < image.height) {
@@ -1457,12 +1475,12 @@ bool Reader::ensureImageLevels(const PageImage& image) {
     ++w.rowsDone;
   }
   w.flush();
-  const bool ok = store_->endWrite() && w.ok && st == BookStatus::Ok;
+  const bool ok = store_->endWrite() && w.ok && !readFailed_ && (st == BookStatus::Ok || lasting);
   arena.release(mark);
   if (!ok) store_->remove(name);
   if (st == BookStatus::OutOfMemory && layoutScratch_ != nullptr && !interrupted_) {
-    // No room for the unzip and the decoder together (a progressive JPEG,
-    // or little memory): unpack the file first.
+    // A progressive JPEG, which is read at many places at the same time, or no
+    // room for the unzip and the decoder together: unpack the file first.
     const ZipEntry* entry = book_.find(image.href);
     if (entry != nullptr && entry->method == 8 && !isExtracted(*entry) && extractEntry(*entry)) return ensureImageLevels(image);
   }

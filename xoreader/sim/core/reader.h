@@ -403,6 +403,7 @@ class Reader {
   bool interrupted_ = false;
   uint32_t buildingPages_ = 0;
   bool guardReads_ = false;
+  bool readFailed_ = false;  // a stop or an error of the card: to a decoder it looks like a cut file
   bool preparing_ = false;
   bool leanFonts_ = false;     // the font tables for a layout are loaded
   void loadHyphenation();
@@ -417,7 +418,9 @@ class Reader {
     Reader* reader = nullptr;
     freeink::book::BookSource* source = nullptr;
     int32_t readAt(uint64_t offset, void* dst, uint32_t len) override {
-      return reader->guardReads_ && reader->pollInterrupt() ? -1 : source->readAt(offset, dst, len);
+      const int32_t n = reader->guardReads_ && reader->pollInterrupt() ? -1 : source->readAt(offset, dst, len);
+      if (n <= 0 && len > 0) reader->readFailed_ = true;
+      return n;
     }
     uint64_t size() const override { return source->size(); }
   };
@@ -453,6 +456,11 @@ class Reader {
     std::string name;
     uint64_t bytes = 0;
     int32_t readAt(uint64_t offset, void* dst, uint32_t len) override {
+      const int32_t n = readBytes(offset, dst, len);
+      if (n <= 0 && len > 0) reader->readFailed_ = true;
+      return n;
+    }
+    int32_t readBytes(uint64_t offset, void* dst, uint32_t len) {
       if (reader->guardReads_ && reader->pollInterrupt()) return -1;
       const uint32_t at = static_cast<uint32_t>(offset);
       if (ahead == nullptr || !ahead->data || len >= ReadAhead::kSize) return store->readAt(name.c_str(), at, dst, len);

@@ -12,8 +12,8 @@
 // output via a Bayer 4×4 matrix; grayscale panels can consume the rows
 // directly.
 //
-// Interlaced PNGs are rejected (BookStatus::Unsupported) — their pixels
-// arrive out of order and would require a full-image buffer.
+// XOReader: interlaced PNG and GIF files are decoded several times, a part of the
+// rows each time. JPEG files that TJpgDec does not read: see JpegScans.h.
 
 #include <stdint.h>
 

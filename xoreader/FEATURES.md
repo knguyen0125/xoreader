@@ -40,6 +40,8 @@ Both read the style sheets of a book. XOReader reads more of them:
 | Orphans and widows | As the book asks, and `page-break-inside` | Fixed rules |
 | Floats | Images, and blocks with a width: the text flows around them | Drop caps |
 | Tables with joined cells (`colspan`, `rowspan`) | Stay tables | The cells of such a row go below each other |
+| Formulas (MathML) | In one line, complete: `(a + b)/c`, small letters for x² and β₁, limits of sums, marks on letters | The letters only: a fraction loses its line |
+| Progressive JPEG pictures | In full sharpness | At 1/8 of the sharpness |
 | The reader's own settings | A style sheet between the built-in one and the book, so a special rule of the book still wins | Values that are applied to the text |
 
 The complete list, with what is missing and why, is [CSS-SUPPORT.md](CSS-SUPPORT.md). Without a rule of the book, the page has the defaults of KOReader.

@@ -106,6 +106,12 @@ class ZipEntryReader {
     produced_ += len;
     return true;
   }
+  // XOReader: goes to any place of the data. Only when not inflating.
+  bool seek(uint32_t at) {
+    if (inflating() || entry_ == nullptr || at > entry_->uncompressedSize) return false;
+    produced_ = at;
+    return true;
+  }
   uint32_t totalProduced() const { return produced_; }
   const ZipEntry* entry() const { return entry_; }
 

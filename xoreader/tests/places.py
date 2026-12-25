@@ -6,7 +6,7 @@ A place counts the characters of the body, with all white space, without
 (lib/Epub/Epub/VisibleTextUtils.h). The text of the source at a word's place
 must be the word.
 
-    xo-panel --places BOOK.epub | tests/places.py BOOK.epub
+    xo-panel --places BOOK.epub | tests/places.py BOOK.epub [--formulas]
 """
 import posixpath
 import sys
@@ -63,7 +63,13 @@ def spine(z):
             for r in root.findall(".//o:spine/o:itemref", ns)]
 
 
+FORMULAS = "--formulas" in sys.argv
+
+
 def plain(s):
+    if FORMULAS:  # white space between the elements of a formula is not shown, a hidden part has the sign ☒
+        s = unicodedata.normalize("NFD", s.replace("−", "-"))
+        s = "".join(c for c in s if not c.isspace() and c not in "☒^¯" and not unicodedata.combining(c))
     for hidden in "\u00ad\u2060\ufeff\u200b\u200c\u200d\u200e\u200f\ufe0e\ufe0f":
         s = s.replace(hidden, "")
     return unicodedata.normalize("NFKC", s).casefold()
@@ -99,6 +105,10 @@ def main():
             words += 1
             source, shown = plain(text[a:b]), plain(word)
             # A word that the layout cut has a hyphen that is not in the source.
+            if FORMULAS and source and shown and source[0] == shown[0] and source[-1] == shown[-1]:
+                rest = iter(source)
+                if all(c in rest for c in shown):
+                    continue  # a hidden part of a formula stands inside the word
             if source != shown and not (part[3] == "1" and source == shown[:-1]):
                 bad.append(f"chapter {chapter} page {page}: {a}-{b} {word!r}, source {text[a:b]!r}")
         elif part[0] == "T" and text is not None:

@@ -89,7 +89,7 @@ Tables have automatic column widths, `<col>` widths, `colspan`, `rowspan`, and a
 | `:not()`, `:has()` | 🟡 | One simple argument |
 | `::before`, `::after` | ✅ | One or two colons |
 | `::first-letter` | ✅ | With `float: left` it is a drop cap of two lines, with an opening quote |
-| `:root` | ❌ | 230 books. What they lose is not examined. |
+| `:root` | ❌ | 230 books lose nothing: 224 use it only for Apple Books, the others for pointers and the pages of a browser (examined on 2026-12-25). |
 | `:nth-child()`, `:last-child`, `:first-of-type` and others | ❌ | 16 books |
 | `::first-line` | ❌ | 2 books |
 | `:hover`, `:active`, `:visited` | – | They never apply |
@@ -124,10 +124,10 @@ A rule with a selector that is not supported is ignored completely, as CSS deman
 
 | Element | | Notes |
 |---|---|---|
-| `<img>`, `<image>` in SVG | ✅ | JPEG, PNG, GIF (not interlaced) |
+| `<img>`, `<image>` in SVG | ✅ | JPEG (also progressive and CMYK), PNG, GIF (also interlaced). A damaged picture shows its good part, or a frame with a cross. A missing file or another kind (SVG, WebP) shows its `alt` text in brackets. |
 | Other SVG drawings | ❌ | Text in a drawing shows as ordinary text |
 | `<ruby>` | ✅ | The reading stands above the word, in half the size. A reading wider than 6 letters of the text goes into the text, in brackets. |
-| `<math>` | ❌ | 8 books. The letters show in one line. |
+| `<math>` | 🟡 | 9 books. In one line: `(a + b)/c`, real small letters for `msub`, `msup` and the limits of sums, `√(x)`, marks on single letters, `mtable` as lines or as `[1 2; 3 4]`. `display="block"` stands in the middle. A sign over more than one letter stands behind them. |
 | `<audio>`, `<video>`, scripts | – | |
 
 ## Reasons for what is missing

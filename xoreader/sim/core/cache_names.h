@@ -9,7 +9,7 @@
 //   s0012-198f7ff8.fibpb  198f7ff8/0012.pb
 //   x_a8938ed7.bin        x7/a8938ed7.bin     unzipped files
 //   n_bfb4c860.bin        x0/bfb4c860.idx     note indexes
-//   img2_..._464x586.lvl  i3/<hash>.lvl       images
+//   img3_..._464x586.lvl  i3/<hash>.lvl       images
 //
 // The other files (one of each kind) stay in the book's folder.
 #pragma once
@@ -42,7 +42,7 @@ inline std::string cacheFilePath(const char* name) {
     return std::string("x") + static_cast<char>('0' + (digit & 7)) + "/" + std::string(name + 2, 8) +
            (name[0] == 'x' ? ".bin" : ".idx");
   }
-  if (strncmp(name, "img2_", 5) == 0 && length > 9 && strcmp(name + length - 4, ".lvl") == 0) {
+  if (strncmp(name, "img3_", 5) == 0 && length > 9 && strcmp(name + length - 4, ".lvl") == 0) {
     uint32_t h = 2166136261u;
     for (const char* p = name; *p != '\0'; ++p) h = (h ^ static_cast<uint8_t>(*p)) * 16777619u;
     char path[24];

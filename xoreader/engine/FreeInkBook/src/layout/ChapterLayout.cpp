@@ -13,6 +13,7 @@
 #include <algorithm>
 #include "text/MissingGlyph.h"
 
+#include <memory>
 #include <new>
 
 #include "BookProfile.h"
@@ -25,6 +26,7 @@
 #include "epub/ImageProbe.h"
 #include "epub/PackageParsers.h"
 #include "epub/XmlSax.h"
+#include "MathText.h"
 #include "text/CaseMap.h"
 #include "text/FigureBlock.h"
 #include "text/SmallCapsBlock.h"
@@ -963,6 +965,7 @@ class LayoutEngine : public XmlHandler {
       const char* lang = attrLocal(atts, "lang");
       if (lang != nullptr && lang[0] != 0 && !sameLanguage(lang, params_.language)) decl.hyphens = 0;
     }
+    if (mathCount_ > 0 || strcmp(local, "math") == 0) mathBefore(local, atts, decl, tracked);
     const bool block = (isBlockElement(local) && decl.displayBlock != 0) || decl.displayBlock == 1;
     if (tracked) cssBlock_[cssDepth_ - 1] = block;
     // XOReader: white space before an inline element is outside of it: a
@@ -1091,7 +1094,405 @@ class LayoutEngine : public XmlHandler {
         rubyPlace_ = sourceChars_;
       }
     }
+    if (mathCount_ > 0) mathOpen(atts);
     if ((generated_ & kPseudoBefore) != 0 && tracked && !isVoidElement(local)) placeGenerated(kPseudoBefore);
+  }
+
+  // --- XOReader: formulas -------------------------------------------------------
+  // MathML in one line: a/b, real small letters for x² and the limits of a sum,
+  // √(x), marks on letters. Brackets come only where a reader needs them: they go
+  // into the text first, and out of it when the part has only one item.
+  struct MathLevel {
+    uint32_t close = 0, between = 0;  // of <mfenced>
+    uint16_t at = 0;                  // where this part starts: its bracket, or its text
+    uint8_t part = 0;                 // paraParts_ at that time
+    uint8_t kind = 0;
+    uint8_t children = 0;
+    uint8_t items = 0;
+    int8_t shift = 0;    // a small letter: how high, % of the formula's size
+    uint8_t scale = 100;  // and how large
+    bool bracket = false, upright = false, accent = false, small = false, large = false;
+    bool lines = false;  // <mtable>: each row is a line, as in a calculation
+  };
+  static constexpr uint8_t kMaxMath = 20;
+  std::unique_ptr<MathLevel[]> math_;  // from the first formula of a chapter on
+  uint8_t mathCount_ = 0, mathOver_ = 0;
+  bool mathValue_ = false;  // a value stands before this place: "-" is then a minus, not a sign
+  bool mathWant_ = false;   // a space comes before the next text
+  bool mathBlock_ = false;  // the formula has its own lines
+  bool mathName_ = false;   // the last text was a name of more than one letter
+  uint8_t paraParts_ = 0;   // changes when text leaves the paragraph
+
+  // A character that the book does not have: it has no place in the source.
+  void mathPut(uint32_t cp) {
+    if (stack_[stackTop_].displayNone) return;
+    if (pendingMarkerLen_ > 0) insertMarker();
+    if (pendingSpace_) appendPendingSpace();
+    char bytes[4];
+    const uint32_t n = encodeUtf8(cp, bytes);
+    if (genCount_ >= kMaxGen || parLen_ + 16 > kParTextCap) flushAndContinue();
+    if (parLen_ == 0) genCount_ = 0;
+    place_ = sourceChars_;
+    keepPlaces_ = true;
+    appendCodepoint(cp);
+    keepPlaces_ = false;
+    if (parLen_ < n) return;
+    const auto from = static_cast<uint16_t>(parLen_ - n), to = static_cast<uint16_t>(parLen_);
+    if (genCount_ > 0 && gen_[genCount_ - 1].to == from) gen_[genCount_ - 1].to = to;
+    else if (genCount_ < kMaxGen) gen_[genCount_++] = {from, to};
+  }
+  void mathSpace() {
+    mathWant_ = false;
+    if (stack_[stackTop_].displayNone) return;
+    if (pendingSpace_) appendPendingSpace();
+    if (parLen_ <= markerEnd_ || parText_[parLen_ - 1] == ' ' || parText_[parLen_ - 1] == '\n') return;
+    keepPlaces_ = true;  // more spaces than the source has
+    appendRaw(' ');
+    keepPlaces_ = false;
+    // Behind a generated character it belongs to it: a run counts only forward.
+    if (genCount_ > 0 && parLen_ > 0 && gen_[genCount_ - 1].to == parLen_ - 1) gen_[genCount_ - 1].to = static_cast<uint16_t>(parLen_);
+  }
+  // The bracket that mathPut() wrote for `level` goes out again.
+  void mathNoBracket(const MathLevel& level) {
+    const uint32_t at = level.at;
+    if (level.part != paraParts_ || at >= parLen_ || parText_[at] != '(' || !inGenerated(at) || hasJoined_ || rubyCount_ > 0 || dirMarkCount_ > 0 ||
+        placeStepCount_ + 1 >= kMaxPlaceSteps) {
+      mathPut(')');
+      return;
+    }
+    const uint32_t place = placeOf(at + 1);
+    --parLen_;
+    memmove(parText_ + at, parText_ + at + 1, parLen_ - at);
+    uint8_t gens = 0;
+    for (uint8_t k = 0; k < genCount_; ++k) {
+      Gen g = gen_[k];
+      if (g.from > at) --g.from;
+      if (g.to > at) --g.to;
+      if (g.to > g.from) gen_[gens++] = g;
+    }
+    genCount_ = gens;
+    for (uint16_t k = 0; k < spanCount_; ++k) {
+      if (spans_[k].start > at) --spans_[k].start;
+    }
+    // The steps before the bracket stay. The text behind it gets one here, with its
+    // place from before: the bracket was counted as a character.
+    uint16_t before = 0, after = 0;
+    while (before < placeStepCount_ && placeSteps_[before].at < at) ++before;
+    if (at == parLen_) {  // nothing was in the brackets
+      if (before > 0) {
+        placeStepCount_ = before;
+        nextPlace_ = placeOf(at);
+      }
+      if (digitRunEnd_ > at) digitRunLen_ = 0;
+      sourceEnd_ = 0;
+      return;
+    }
+    while (after < placeStepCount_ && placeSteps_[after].at <= at + 1) ++after;
+    const uint16_t left = static_cast<uint16_t>(placeStepCount_ - after);
+    memmove(placeSteps_ + before + 1, placeSteps_ + after, left * sizeof(PlaceStep));
+    placeSteps_[before] = {static_cast<uint16_t>(at), static_cast<uint16_t>(place > paraPlace_ ? place - paraPlace_ : 0)};
+    placeStepCount_ = static_cast<uint16_t>(before + 1 + left);
+    for (uint16_t k = before + 1; k < placeStepCount_; ++k) --placeSteps_[k].at;
+    if (digitRunEnd_ > at) digitRunLen_ = 0;
+    sourceEnd_ = 0;
+  }
+
+  // The start of any element in a formula, with the style of its parent.
+  void mathBefore(const char* local, const char** atts, CssDecl& decl, bool tracked) {
+    if (!math_) math_.reset(new (std::nothrow) MathLevel[kMaxMath]);
+    if (!math_) return;  // its letters show, as the text of any element
+    if (mathCount_ == kMaxMath) {
+      if (mathOver_ < 255) ++mathOver_;
+      return;
+    }
+    MathLevel level;
+    level.kind = mathText::kindOf(local);
+    if (level.kind == mathText::kHidden) decl.displayNone = 1;
+    if (mathCount_ == 0) {
+      mathValue_ = mathWant_ = mathName_ = mathBlock_ = false;
+      decl.hyphens = 0;
+      const char* display = attrLocal(atts, "display");
+      if (tracked && display != nullptr && strcmp(display, "block") == 0 && decl.displayBlock < 0) {
+        decl.displayBlock = 1;
+        mathBlock_ = true;
+        if (decl.align == TextAlign::Inherit) decl.align = TextAlign::Center;
+        decl.textIndentSet = true;
+        decl.textIndentPct = 0;
+      }
+    } else {
+      MathLevel& parent = math_[mathCount_ - 1];
+      const uint8_t k = parent.children;
+      if (k < 255) ++parent.children;
+      level.shift = parent.shift;
+      level.scale = parent.scale;
+      level.small = parent.small;
+      if (mathText::hasScripts(parent.kind) && k > 0) {
+        level.accent = parent.kind == mathText::kOver && level.kind == mathText::kSign;
+        mathWant_ = false;  // it stands at its base
+        const bool up = parent.kind == mathText::kSup || parent.kind == mathText::kOver || k > 1;
+        if (!level.accent) mathSmall(level, decl, up);
+      } else if (parent.kind == mathText::kRoot && k > 0) {
+        mathSmall(level, decl, true);
+      } else if (parent.kind == mathText::kFrac) {
+        if (k > 0) mathPut('/');
+        mathValue_ = mathName_ = false;
+        level.bracket = level.kind < mathText::kName || level.kind == mathText::kWords;
+      } else if (k == 0 && (parent.kind == mathText::kSup || parent.kind == mathText::kSubSup || parent.kind == mathText::kUnder ||
+                            parent.kind == mathText::kUnderOver)) {
+        level.bracket = level.kind < mathText::kName;
+      } else if (parent.kind == mathText::kFenced && k > 0 && parent.between != 0) {
+        mathPut(parent.between);
+        mathWant_ = !level.small;
+        mathValue_ = false;
+      } else if (parent.kind == mathText::kTable && k > 0) {
+        // The lines of a calculation, or the rows of a matrix.
+        if (parent.lines && !stack_[stackTop_].displayNone) {
+          place_ = sourceChars_;
+          pendingSpace_ = mathWant_ = false;
+          appendRaw('\n');
+        } else {
+          mathPut(';');
+          mathWant_ = true;
+        }
+        mathValue_ = false;
+      } else if (parent.kind == mathText::kTableRow && k > 0) {
+        mathWant_ = true;
+      }
+      if (level.bracket) {
+        if (mathWant_) mathSpace();
+        mathPut('(');
+        mathValue_ = false;
+      }
+    }
+    level.at = static_cast<uint16_t>(level.bracket && parLen_ > 0 ? parLen_ - 1 : parLen_);
+    level.part = paraParts_;
+    math_[mathCount_++] = level;
+  }
+  static void mathSmall(MathLevel& level, CssDecl& decl, bool up) {
+    decl.vertAlign = up ? 1 : 2;
+    decl.sizePct = level.scale > 60 ? 75 : 100;
+    decl.sizeRootRelative = false;
+    const int32_t shift = level.shift + (up ? 33 : -9) * level.scale / 100;
+    level.scale = static_cast<uint8_t>(level.scale * decl.sizePct / 100);
+    level.shift = static_cast<int8_t>(shift > 90 ? 90 : shift < -60 ? -60 : shift);
+    // The first small letters stand as <sup> and <sub> do.
+    decl.vertShift = level.small ? static_cast<int16_t>(level.shift * 100 / level.scale) : 0;
+    level.small = true;
+    level.items = 0;
+  }
+  // The same start, with the style of the element.
+  void mathOpen(const char** atts) {
+    if (mathOver_ > 0) return;
+    MathLevel& level = math_[mathCount_ - 1];
+    switch (level.kind) {
+      case mathText::kSqrt:
+      case mathText::kRoot:
+        if (mathWant_) mathSpace();
+        if (level.kind == mathText::kSqrt) mathPut(0x221A);
+        mathPut('(');
+        mathValue_ = false;
+        break;
+      case mathText::kFenced: {
+        const auto sign = [atts](const char* name, uint32_t other) -> uint32_t {
+          const char* v = attrLocal(atts, name);
+          if (v == nullptr) return other;
+          while (*v == ' ') ++v;
+          uint32_t at = 0;
+          return *v != '\0' ? decodeUtf8(v, static_cast<uint32_t>(strlen(v)), at) : 0;
+        };
+        if (mathWant_) mathSpace();
+        if (const uint32_t open = sign("open", '(')) mathPut(open);
+        level.close = sign("close", ')');
+        level.between = sign("separators", ',');
+        mathValue_ = false;
+        break;
+      }
+      case mathText::kSpace: mathWant_ = !level.small; break;
+      case mathText::kTable: {
+        uint32_t at = parLen_ > 0 ? lastLetter(parLen_) : 0;
+        level.lines = !level.small && !(parLen_ > 0 && mathText::isOpen(decodeUtf8(parText_, parLen_, at))) && (mathBlock_ || mathCount_ == 2);
+        for (uint8_t k = 0; k + 1 < mathCount_; ++k) {
+          const uint8_t kind = math_[k].kind;
+          if (kind != mathText::kRow && kind != mathText::kMath && !(kind == mathText::kTable && math_[k].lines) && kind != mathText::kTableRow) level.lines = false;
+        }
+        break;
+      }
+      case mathText::kName: {
+        const char* variant = attrLocal(atts, "mathvariant");
+        level.upright = variant != nullptr && strstr(variant, "italic") == nullptr;
+        break;
+      }
+      default: break;
+    }
+    if (mathCount_ > 1 && math_[mathCount_ - 2].kind == mathText::kRoot && math_[mathCount_ - 2].children == 2) {
+      mathPut('1');
+      mathPut('/');
+    }
+  }
+  // The end of an element, with its own style.
+  void mathClose() {
+    if (mathOver_ > 0) return;
+    const MathLevel& level = math_[mathCount_ - 1];
+    if (level.kind == mathText::kSqrt) mathPut(')');
+    if (level.kind == mathText::kFenced && level.close != 0) mathPut(level.close);
+  }
+  // The same end, with the style of the parent.
+  void mathAfter() {
+    if (mathOver_ > 0) {
+      --mathOver_;
+      return;
+    }
+    const MathLevel level = math_[--mathCount_];
+    if (mathCount_ == 0) {
+      mathWant_ = false;
+      return;
+    }
+    MathLevel& parent = math_[mathCount_ - 1];
+    if (level.kind == mathText::kHidden || level.kind == mathText::kSpace) return;
+    const uint8_t items = level.kind == mathText::kRow || level.kind >= mathText::kName ? level.items : mathText::hasScripts(level.kind) ? 1 : 2;
+    if (level.bracket) {
+      uint32_t at = level.at + 1u;
+      const bool here = level.part == paraParts_ && at < parLen_;
+      const uint32_t first = here ? decodeUtf8(parText_, parLen_, at) : 0;
+      uint32_t last = here ? lastLetter(parLen_) : 0;
+      if (here) last = decodeUtf8(parText_, parLen_, last);
+      // "argmin" with a limit is one name.
+      const bool name = here && (parent.kind == mathText::kUnder || parent.kind == mathText::kUnderOver) && memchr(parText_ + level.at, ' ', parLen_ - level.at) == nullptr;
+      if (items <= 1 || name || last == '|' || last == 0x2016 || (parent.kind != mathText::kFrac && mathText::isOpen(first) && mathText::isClose(last))) mathNoBracket(level);
+      else mathPut(')');
+    }
+    const uint8_t k = parent.children;
+    if (parent.kind == mathText::kRoot && k == 1) mathPut(')');
+    if (k == 1 && level.large) parent.large = true;
+    parent.items = static_cast<uint8_t>(parent.items + items > 9 ? 9 : parent.items + items);
+    if (mathText::hasScripts(level.kind) && level.large) {
+      mathWant_ = !level.small;
+      mathValue_ = false;
+    } else if (level.kind != mathText::kRow && level.kind < mathText::kName) {
+      mathValue_ = true;
+      mathName_ = level.kind == mathText::kFrac && !level.small;  // "1/2 x"
+    }
+  }
+  // Text in a formula. False: nothing is left for onText().
+  bool mathTextIn(const char*& text, int& len, uint32_t& place) {
+    const auto white = [](char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; };
+    MathLevel& level = math_[mathCount_ - 1];
+    const bool words = level.kind == mathText::kWords;
+    int lead = 0;
+    while (lead < len && white(text[lead])) ++lead;
+    if (lead == len) {
+      if (words) mathWant_ = !level.small;
+      return false;
+    }
+    if (mathOver_ > 0 || level.kind < mathText::kName) return true;
+    if (words && lead > 0) mathWant_ = !level.small;
+    place += static_cast<uint32_t>(lead);
+    text += lead;
+    len -= lead;
+    if (!words) {
+      while (white(text[len - 1])) --len;
+    }
+    uint32_t next = 0;
+    const uint32_t cp = decodeUtf8(text, static_cast<uint32_t>(len), next);
+    const bool single = next == static_cast<uint32_t>(len);
+    if (cp >= 0x2061 && cp <= 0x2064 && single) return false;  // "apply function" and others: nothing to see
+    const bool goesOn = level.items > 0;  // the second part of the same text
+    level.items = words && memchr(text, ' ', static_cast<size_t>(len)) != nullptr ? 2 : level.items > 1 ? level.items : 1;
+    if (level.accent && single && !goesOn && mathAccent(cp)) return false;
+    if (goesOn) return true;
+    ElemState& state = stack_[stackTop_];
+    if (level.kind == mathText::kSign) {
+      const bool letters = !single && ((cp | 0x20) >= 'a' && (cp | 0x20) <= 'z');
+      level.large = mathText::isLarge(cp) || letters;
+      if (mathText::isBrace(cp) && single) {
+        level.items = 0;
+        return false;
+      }
+      const bool sign = mathText::canBeSign(cp) && !mathValue_;
+      const bool between = single && mathText::isBetween(cp) && !sign && !level.small && !level.accent;
+      if (between || letters || (mathText::isLarge(cp) && mathValue_ && !level.small) || (mathWant_ && !mathText::isClose(cp) && cp != ',' && cp != '.' && cp != ';')) mathSpace();
+      mathWant_ = (between || letters || cp == ',' || cp == ';' || cp == ':') && !level.small;
+      mathValue_ = mathText::isClose(cp) || cp == 0x2032 || cp == '\'' || cp == '!';
+      mathName_ = false;
+      // The hook of an italic f reaches over the sign behind it.
+      const bool prime = cp == '\'' || (cp >= 0x2032 && cp <= 0x2034);
+      if ((prime || mathText::isOpen(cp) || mathText::isClose(cp) || cp == '|') && parLen_ > markerEnd_ && parText_[parLen_ - 1] == 'f' && !pendingSpace_) {
+        pendingMarginRootPct_ += currentSizePct() * 9u / 100u;
+        noteStyleChange();
+      }
+      if (single && prime && level.small && !math_[mathCount_ - 2].small) {
+        // f′: this sign is small and high in the font.
+        state.flags = static_cast<uint8_t>(state.flags & ~(StyleSuperscript | StyleSubscript));
+        state.sizePct = stack_[stackTop_ - 1].sizePct;
+        noteStyleChange();
+        mathLetter(cp == '\'' && params_.font->covers(0x2032) ? 0x2032 : cp, place);
+        return false;
+      }
+      if (cp != '-' || !single || !params_.font->covers(0x2212)) return true;
+      mathLetter(0x2212, place);
+      return false;
+    }
+    const bool name = level.kind == mathText::kName && !single;
+    if (mathWant_ || (!level.small && (mathName_ || (name && mathValue_)))) mathSpace();
+    mathName_ = name;
+    mathValue_ = true;
+    if (level.kind == mathText::kName && single && !level.upright && isLetter(cp)) {
+      state.flags |= StyleItalic;
+      noteStyleChange();
+      // The letters of a name follow each other: one span for all.
+      if (spanCount_ > 1 && spans_[spanCount_ - 1].start == parLen_) {
+        const Span &a = spans_[spanCount_ - 2], &b = spans_[spanCount_ - 1];
+        if (a.flags == b.flags && a.sizePct == b.sizePct && a.link == b.link && a.vertShift == b.vertShift && a.letterSpacingPct == b.letterSpacingPct &&
+            a.noWrap == b.noWrap && a.lineThrough == b.lineThrough && a.noHyphens == b.noHyphens && b.marginBeforeRootPct == 0) {
+          --spanCount_;
+        }
+      }
+    }
+    bool bold = false, italic = false;
+    if (const uint32_t letter = single ? mathText::plainLetter(cp, &bold, &italic) : 0) {
+      if (bold) state.flags |= StyleBold;
+      if (italic) state.flags |= StyleItalic;
+      noteStyleChange();
+      mathLetter(letter, place);
+      return false;
+    }
+    return true;
+  }
+  // Another character than the book has, at the place of that one.
+  void mathLetter(uint32_t cp, uint32_t place) {
+    if (stack_[stackTop_].displayNone) return;
+    if (pendingMarkerLen_ > 0) insertMarker();
+    if (pendingSpace_) appendPendingSpace();
+    place_ = place;
+    appendCodepoint(cp);
+  }
+  static bool isLetter(uint32_t cp) { return ((cp | 0x20) >= 'a' && (cp | 0x20) <= 'z') || (cp >= 0x391 && cp <= 0x3F5); }
+  // The sign over a letter becomes its mark. False: it is a small sign behind it.
+  bool mathAccent(uint32_t cp) {
+    ElemState& state = stack_[stackTop_];
+    if (state.displayNone) return false;
+    const MathLevel& over = math_[mathCount_ - 2];
+    const uint32_t mark = mathText::accentMark(cp);
+    if (mathText::isBrace(cp)) return true;
+    if (mark != 0 && over.part == paraParts_ && over.at < parLen_ && !pendingSpace_ && spanCount_ > 0) {
+      // The base can have a space before it, which came with its text.
+      uint32_t at = over.at;
+      while (at < parLen_ && parText_[at] == ' ') ++at;
+      uint32_t next = at;
+      const uint32_t base = at < parLen_ ? decodeUtf8(parText_, parLen_, next) : 0;
+      if (next == parLen_ && isLetter(base) && (params_.font->covers(mark) || compose(base, mark) != 0)) {
+        // It belongs to the letter: the same style, and no border between them.
+        while (spanCount_ > 1 && spans_[spanCount_ - 1].start == parLen_) --spanCount_;
+        place_ = nextPlace_;
+        if (!joinMark(mark)) appendCodepoint(mark);
+        return true;
+      }
+    }
+    // As the small letters of <mover>.
+    state.flags = static_cast<uint8_t>((state.flags & ~StyleSubscript) | StyleSuperscript);
+    state.sizePct = static_cast<uint16_t>(state.sizePct * 3 / 4);
+    noteStyleChange();
+    return false;
   }
 
   // --- XOReader: ruby -----------------------------------------------------------
@@ -1404,6 +1805,7 @@ class LayoutEngine : public XmlHandler {
     if (strcmp(local, "body") == 0) {
       flushParagraph();
       inBody_ = false;
+      mathCount_ = mathOver_ = 0;
       return;
     }
     if (depth_ > 0) --depth_;
@@ -1413,6 +1815,7 @@ class LayoutEngine : public XmlHandler {
     if (rubyDepth_ > 0 && strcmp(local, "ruby") == 0) --rubyDepth_;
     const bool block = cssOverflow_ == 0 && cssDepth_ > 0 ? cssBlock_[cssDepth_ - 1] : isBlockElement(local);
     if ((generated_ & kPseudoAfter) != 0 && cssOverflow_ == 0) placeGenerated(kPseudoAfter);
+    if (mathCount_ > 0) mathClose();
     if (!block && pendingSpace_) appendPendingSpace();
     const uint16_t spaceAfter = stackOverflow_ == 0 && !block ? stack_[stackTop_].spaceAfterRootPct : 0;
     if (!block) closeDirection();
@@ -1450,6 +1853,7 @@ class LayoutEngine : public XmlHandler {
       if (strcmp(local, "thead") == 0) theadEnd();
       noteStyleChange();
     }
+    if (mathCount_ > 0) mathAfter();
   }
 
   void onText(const char* text, int len) override {
@@ -1469,6 +1873,7 @@ class LayoutEngine : public XmlHandler {
       text += used;
       len -= used;
     }
+    if (mathCount_ > 0 && !mathTextIn(text, len, place)) return;
     int counted = 0;
     for (int i = 0; i < len; ++i) {
       const char c = text[i];
@@ -2073,6 +2478,16 @@ class LayoutEngine : public XmlHandler {
     ++nextPlace_;
     return true;
   }
+  // Before `byte` are more spaces than the source has (a tab, a formula): the places
+  // go back there, and one run can only count forward.
+  bool countsAgain(uint32_t byte) const {
+    for (uint16_t k = placeStepCount_; k > 1 && placeSteps_[k - 1].at >= byte; --k) {
+      if (placeSteps_[k - 1].at != byte) continue;
+      const PlaceStep& last = placeSteps_[k - 2];
+      return para_.preserved || placeSteps_[k - 1].add < last.add + sourceCount(last.at, byte - last.at);
+    }
+    return false;
+  }
   // The character at `byte` does not follow the one before it in the source.
   bool placeStepAt(uint32_t byte) const {
     for (uint16_t k = placeStepCount_; k > 1 && placeSteps_[k - 1].at >= byte; --k) {
@@ -2553,7 +2968,24 @@ class LayoutEngine : public XmlHandler {
   void startImage(const char* src, const CssDecl& decl, const char** atts, bool mayBeInline) {
     uint32_t hash = 0;
     int32_t w = 0, h = 0;
-    if (!imageSize(src, decl, atts, &hash, &w, &h)) return;
+    if (!imageSize(src, decl, atts, &hash, &w, &h)) {
+      // The file is missing, or of a kind that nobody can show here (SVG, WebP).
+      const char* alt = attrLocal(atts, "alt");
+      if (alt == nullptr) alt = "image";
+      if (parLen_ <= markerEnd_ || !mayBeInline) {
+        flushParagraph();
+        placeAltText(alt);
+      } else if (alt[0] != '\0') {  // an empty one: only a decoration
+        const auto len = static_cast<uint32_t>(strlen(alt));
+        mathPut('[');
+        for (uint32_t at = 0; at < len && at < 300;) {
+          const uint32_t cp = decodeUtf8(alt, len, at);
+          mathPut(cp < ' ' ? ' ' : cp);
+        }
+        mathPut(']');
+      }
+      return;
+    }
     const ElemState& state = stack_[stackTop_];
     const int32_t contentW = params_.pageWidth - params_.marginLeft - params_.marginRight - state.insetPx - state.rightInsetPx;
     if (decl.floatLeft > 0 && w <= contentW * 6 / 10 && pendingFloats_ < 2 && !inTableRows()) {
@@ -3735,6 +4167,7 @@ class LayoutEngine : public XmlHandler {
   // Places the paragraph. One with more lines than lines_ holds (a long one in
   // a narrow column, or with large text) goes to the page in parts.
   void flushParagraph() {
+    ++paraParts_;
     for (;;) {
       ParaStyle style = para_;
       restFrom_ = 0;
@@ -4048,7 +4481,7 @@ class LayoutEngine : public XmlHandler {
       pageY_ += lineHeight;
       return;
     }
-    startPage(para_.dropCapCp != 0 && placeIdx_ == 0 ? dropCapPlace_ : placeOf(rec.start));
+    startPage(para_.dropCapCp != 0 && placeIdx_ == 0 ? dropCapPlace_ : firstPlace(rec.start));
     uint32_t behind = rec.start;
     while (behind > 0 && parText_[behind - 1] == ' ') --behind;
     startsLine_ = behind == 0 ? firstLine && !continued_ : parText_[behind - 1] == '\n';
@@ -4166,7 +4599,7 @@ class LayoutEngine : public XmlHandler {
         const bool mixGap = linePrev != 0 && crossesScripts(linePrev, cp);
         // After a tab (more spaces than the source has), a run counts its
         // places again.
-        const bool afterTab = para_.preserved && linePrev == ' ' && placeStepAt(charStart);
+        const bool afterTab = linePrev == ' ' && countsAgain(charStart);
         if (span != segSpan || level != segLevel || extra != segExtra || cjkGap || mixGap ||
             (charStart > segStart && (cp >= kShapedBase || linePrev >= kShapedBase || charStart - segStart >= 240)) ||  // a step counts to 255
             compGap || (charStart > segStart && (afterTab || (genCount_ > 0 && genEdge(charStart)) || (rubyCount_ > 0 && rubyEdge(charStart))))) {
@@ -4307,7 +4740,7 @@ class LayoutEngine : public XmlHandler {
       }
       const bool edge = at > from && (border != bidi::Mark::kNoLevel || &span != &spanAt(from) || ((levels_[at] ^ levels_[from]) & levelMask()) != 0 || focusExtra(at) != focusExtra(from) ||
                                       cp >= kShapedBase || before >= kShapedBase || inlineFor(cp) != nullptr || inlineFor(before) != nullptr || at - from >= 240 ||
-                                      (para_.preserved && before == ' ' && placeStepAt(at)) || (genCount_ > 0 && genEdge(at)) || (rubyCount_ > 0 && rubyEdge(at)));
+                                      (before == ' ' && countsAgain(at)) || (genCount_ > 0 && genEdge(at)) || (rubyCount_ > 0 && rubyEdge(at)));
       if (edge || space) {
         add(from, at, false);
         from = at;
@@ -4434,7 +4867,7 @@ class LayoutEngine : public XmlHandler {
         if (imageCount_ >= kMaxImagesPerPage) {
           emitPage(false);
           if (stopParse) return false;
-          startPage(placeOf(sg.start));
+          startPage(firstPlace(sg.start));
           baselineY = static_cast<int16_t>(pageY_ + baselineOffset(gridPx_));
         }
         const char* name = imageName(image->hash);
@@ -4448,7 +4881,7 @@ class LayoutEngine : public XmlHandler {
         if (name == nullptr && runCount_ > 0) {  // the page's memory is full
           emitPage(false);
           if (stopParse) return false;
-          startPage(placeOf(sg.start));
+          startPage(firstPlace(sg.start));
           baselineY = static_cast<int16_t>(pageY_ + baselineOffset(gridPx_));
           name = imageName(image->hash);
         }
@@ -4478,11 +4911,12 @@ class LayoutEngine : public XmlHandler {
     if (shaped >= 0 && indic_->words[shaped].to == sg.end) shapedCount = shapeWord(indic_->words[shaped], *sg.span);
     if (shapedCount < 0) shapedCount = 0;  // it was possible for the width, so there is no memory now
     const uint32_t copyLen = shapedCount > 0 ? static_cast<uint32_t>(shapedCount) * 6 + 2 + segLen : segLen * 2 + (addHyphen ? 1u : 0u) + 5 +  // and a byte for the place steps
-                             (sg.start < markerEnd_ ? 2u * kMarkerSteps : 0u);  // one for each character of a list number
+                             (sg.start < markerEnd_ ? 2u * kMarkerSteps : 0u) +  // one for each character of a list number
+                             2u * placeStepsIn(sg.start, sg.end);
     if (runCount_ >= kMaxRunsPerPage) {
       emitPage(false);
       if (stopParse) return false;
-      startPage(placeOf(sg.start));
+      startPage(firstPlace(sg.start));
       baselineY = static_cast<int16_t>(pageY_ + baselineOffset(gridPx_));
     }
     size_t before = pageArena_.mark();
@@ -4490,7 +4924,7 @@ class LayoutEngine : public XmlHandler {
     if (copy == nullptr) {
       emitPage(false);
       if (stopParse) return false;
-      startPage(placeOf(sg.start));
+      startPage(firstPlace(sg.start));
       baselineY = static_cast<int16_t>(pageY_ + baselineOffset(gridPx_));
       before = pageArena_.mark();
       copy = static_cast<char*>(pageArena_.alloc(copyLen, 1));
@@ -4669,6 +5103,25 @@ class LayoutEngine : public XmlHandler {
   const Span* joinSpan_ = nullptr;
   uint8_t joinExtra_ = 0, joinLevel_ = 0;
 
+  // Jumps in the source inside a run: a name in a formula has one before each letter.
+  uint32_t placeStepsIn(uint32_t from, uint32_t to) const {
+    uint32_t n = 0;
+    for (uint16_t k = placeStepCount_; k > 1 && placeSteps_[k - 1].at > from; --k) n += placeSteps_[k - 1].at < to ? 1 : 0;
+    return n;
+  }
+  // The place of a page that starts at `byte`. A generated character there has none:
+  // the count of characters gives it one that can be behind the next word.
+  uint32_t firstPlace(uint32_t byte) const {
+    // In the long description of a picture: its letters are not in the source.
+    if (byte > 0 && byte < markerEnd_) return markerEnd_ < parLen_ ? placeOf(markerEnd_) : paraPlace_;
+    const uint32_t place = placeOf(byte);
+    uint32_t at = byte;
+    for (uint8_t k = 0; k < genCount_; ++k) {
+      if (at >= gen_[k].from && at < gen_[k].to) at = gen_[k].to;
+    }
+    if (at == byte) return place;
+    return std::min(place, at < parLen_ ? placeOf(at) : sourceChars_);  // nothing of the book is behind it yet
+  }
   // The first text or image of a page.
   void startPage(uint32_t firstChar) {
     if (pageStarted_) return;
