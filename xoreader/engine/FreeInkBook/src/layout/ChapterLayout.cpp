@@ -1155,13 +1155,16 @@ class LayoutEngine : public XmlHandler {
   // The bracket that mathPut() wrote for `level` goes out again.
   void mathNoBracket(const MathLevel& level) {
     const uint32_t at = level.at;
-    if (level.part != paraParts_ || at >= parLen_ || parText_[at] != '(' || !inGenerated(at) || hasJoined_ || rubyCount_ > 0 || dirMarkCount_ > 0 ||
+    if (level.part != paraParts_ || at >= parLen_ || parText_[at] != '(' || !inGenerated(at) || rubyCount_ > 0 || dirMarkCount_ > 0 ||
         placeStepCount_ + 1 >= kMaxPlaceSteps) {
       mathPut(')');
       return;
     }
     const uint32_t place = placeOf(at + 1);
     --parLen_;
+    if (hasJoined_) {
+      for (uint32_t b = at; b <= parLen_; ++b) setJoined(b, b < parLen_ && joinedAt(b + 1));
+    }
     memmove(parText_ + at, parText_ + at + 1, parLen_ - at);
     uint8_t gens = 0;
     for (uint8_t k = 0; k < genCount_; ++k) {
@@ -1476,7 +1479,7 @@ class LayoutEngine : public XmlHandler {
     if (mathText::isBrace(cp)) return true;
     if (mark != 0 && over.part == paraParts_ && over.at < parLen_ && !pendingSpace_ && spanCount_ > 0) {
       // The base can have a space before it, which came with its text.
-      uint32_t at = over.at;
+      uint32_t at = over.at + (over.bracket ? 1u : 0u);
       while (at < parLen_ && parText_[at] == ' ') ++at;
       uint32_t next = at;
       const uint32_t base = at < parLen_ ? decodeUtf8(parText_, parLen_, next) : 0;
@@ -1487,12 +1490,71 @@ class LayoutEngine : public XmlHandler {
         if (!joinMark(mark)) appendCodepoint(mark);
         return true;
       }
+      if (next < parLen_ && isLetter(base) && mathOverPart(at, next, base, mark)) return true;
     }
     // As the small letters of <mover>.
     state.flags = static_cast<uint8_t>((state.flags & ~StyleSubscript) | StyleSuperscript);
     state.sizePct = static_cast<uint16_t>(state.sizePct * 3 / 4);
     noteStyleChange();
     return false;
+  }
+
+  // The sign over a part that starts with the letter `base`, at bytes `at` to `next`:
+  // on that letter in β₁ and F(x), on the middle one of ATE. False: a word, or a number.
+  bool mathOverPart(uint32_t at, uint32_t next, uint32_t base, uint32_t mark) {
+    uint16_t k = 0;
+    while (k + 1 < spanCount_ && spans_[k + 1].start <= at) ++k;
+    const uint16_t size = spans_[k].sizePct;
+    while (k + 1 < spanCount_ && spans_[k + 1].start <= next) ++k;
+    if (spans_[k].sizePct >= size && parText_[next] != '(') {
+      const uint32_t letters = parLen_ - at;
+      if (letters > 4) return false;
+      for (uint32_t i = at; i < parLen_; ++i) {
+        if (parText_[i] < 'A' || parText_[i] > 'Z') return false;
+      }
+      next = at + (letters + 1) / 2;
+      base = static_cast<uint8_t>(parText_[next - 1]);
+    }
+    return mathInsert(next, base, mark);
+  }
+  // Puts `mark` behind the letter `base` that ends at byte `at`, inside the text of the paragraph.
+  bool mathInsert(uint32_t at, uint32_t base, uint32_t mark) {
+    char bytes[8];
+    const uint32_t old = encodeUtf8(base, bytes), letter = compose(base, mark);
+    const bool one = letter != 0 && params_.font->covers(letter);
+    uint32_t n = encodeUtf8(one ? letter : base, bytes);
+    if (!one) n += encodeUtf8(mark, bytes + n);
+    const uint32_t from = at - old, more = n - old;
+    if (n < old || parLen_ + more + 8 > kParTextCap || placeStepCount_ + 1 >= kMaxPlaceSteps || joinedIn(from, old) > 0 || rubyCount_ > 0 || dirMarkCount_ > 0 || inlineCount_ > 0 ||
+        from < markerEnd_) {
+      return false;
+    }
+    const uint32_t place = placeOf(at);  // of the character behind it
+    if (hasJoined_) {
+      for (uint32_t b = parLen_ + more; b-- > at;) setJoined(b, b >= at + more && joinedAt(b - more));
+    }
+    memmove(parText_ + at + more, parText_ + at, parLen_ - at);
+    memcpy(parText_ + from, bytes, n);
+    parLen_ += more;
+    for (uint8_t k = 0; k < genCount_; ++k) {
+      if (gen_[k].from >= at) gen_[k].from = static_cast<uint16_t>(gen_[k].from + more);
+      if (gen_[k].to >= at) gen_[k].to = static_cast<uint16_t>(gen_[k].to + more);
+    }
+    for (uint16_t k = 0; k < spanCount_; ++k) {
+      if (spans_[k].start >= at) spans_[k].start = static_cast<uint16_t>(spans_[k].start + more);
+    }
+    uint16_t behind = placeStepCount_;
+    while (behind > 0 && placeSteps_[behind - 1].at >= at) --behind;
+    for (uint16_t k = behind; k < placeStepCount_; ++k) placeSteps_[k].at = static_cast<uint16_t>(placeSteps_[k].at + more);
+    if (!one && (behind == placeStepCount_ || placeSteps_[behind].at != at + more)) {
+      // The mark counts as a character: the one behind it keeps its own place.
+      memmove(placeSteps_ + behind + 1, placeSteps_ + behind, (placeStepCount_ - behind) * sizeof(PlaceStep));
+      placeSteps_[behind] = {static_cast<uint16_t>(at + more), static_cast<uint16_t>(place > paraPlace_ ? place - paraPlace_ : 0)};
+      ++placeStepCount_;
+    }
+    digitRunLen_ = 0;
+    sourceEnd_ = 0;
+    return true;
   }
 
   // --- XOReader: ruby -----------------------------------------------------------
@@ -1751,11 +1813,15 @@ class LayoutEngine : public XmlHandler {
     const uint32_t from = parLen_;
     place_ = sourceChars_;
     keepPlaces_ = true;
+    // display: block: the text has a line of its own.
+    const bool ownLine = decl.displayBlock == 1 && decl.content[0] != '\0';
+    if (ownLine && pseudo == kPseudoAfter && parLen_ > 0) appendRaw('\n');
     for (const char* p = decl.content; *p != '\0'; ++p) {
       const auto c = static_cast<uint8_t>(*p);
       if (c != CssDecl::kOpenQuote && c != CssDecl::kCloseQuote) appendRaw(*p);
       else if (!stack_[stackTop_].noQuotes) appendCodepoint(c == CssDecl::kOpenQuote ? 0x201C : 0x201D);
     }
+    if (ownLine && pseudo == kPseudoBefore) appendRaw('\n');
     keepPlaces_ = false;
     if (atStart) markerEnd_ = parLen_;
     else if (genCount_ < kMaxGen && parLen_ > from) gen_[genCount_++] = {static_cast<uint16_t>(from), static_cast<uint16_t>(parLen_)};
@@ -2425,6 +2491,11 @@ class LayoutEngine : public XmlHandler {
     for (uint32_t b = at; b < at + len; ++b) n += (joined_[b >> 3] >> (b & 7)) & 1;
     return n;
   }
+  bool joinedAt(uint32_t b) const { return ((joined_[b >> 3] >> (b & 7)) & 1) != 0; }
+  void setJoined(uint32_t b, bool on) {
+    const auto bit = static_cast<uint8_t>(1u << (b & 7));
+    joined_[b >> 3] = static_cast<uint8_t>(on ? joined_[b >> 3] | bit : joined_[b >> 3] & ~bit);
+  }
   uint32_t sourceCount(uint32_t at, uint32_t len) const { return countChars(parText_ + at, len) + joinedIn(at, len); }
   void clearJoined(uint32_t from) {
     if (!hasJoined_) return;
@@ -2481,6 +2552,7 @@ class LayoutEngine : public XmlHandler {
   // Before `byte` are more spaces than the source has (a tab, a formula): the places
   // go back there, and one run can only count forward.
   bool countsAgain(uint32_t byte) const {
+    if (byte <= markerEnd_) return false;  // a list number stays with its text
     for (uint16_t k = placeStepCount_; k > 1 && placeSteps_[k - 1].at >= byte; --k) {
       if (placeSteps_[k - 1].at != byte) continue;
       const PlaceStep& last = placeSteps_[k - 2];
@@ -4599,7 +4671,7 @@ class LayoutEngine : public XmlHandler {
         const bool mixGap = linePrev != 0 && crossesScripts(linePrev, cp);
         // After a tab (more spaces than the source has), a run counts its
         // places again.
-        const bool afterTab = linePrev == ' ' && countsAgain(charStart);
+        const bool afterTab = (linePrev == ' ' || !para_.preserved) && countsAgain(charStart);
         if (span != segSpan || level != segLevel || extra != segExtra || cjkGap || mixGap ||
             (charStart > segStart && (cp >= kShapedBase || linePrev >= kShapedBase || charStart - segStart >= 240)) ||  // a step counts to 255
             compGap || (charStart > segStart && (afterTab || (genCount_ > 0 && genEdge(charStart)) || (rubyCount_ > 0 && rubyEdge(charStart))))) {
@@ -4740,7 +4812,7 @@ class LayoutEngine : public XmlHandler {
       }
       const bool edge = at > from && (border != bidi::Mark::kNoLevel || &span != &spanAt(from) || ((levels_[at] ^ levels_[from]) & levelMask()) != 0 || focusExtra(at) != focusExtra(from) ||
                                       cp >= kShapedBase || before >= kShapedBase || inlineFor(cp) != nullptr || inlineFor(before) != nullptr || at - from >= 240 ||
-                                      (before == ' ' && countsAgain(at)) || (genCount_ > 0 && genEdge(at)) || (rubyCount_ > 0 && rubyEdge(at)));
+                                      ((before == ' ' || !para_.preserved) && countsAgain(at)) || (genCount_ > 0 && genEdge(at)) || (rubyCount_ > 0 && rubyEdge(at)));
       if (edge || space) {
         add(from, at, false);
         from = at;

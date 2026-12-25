@@ -75,7 +75,7 @@ CHAPTERS["page-breaks"] = ("""
 
 CHAPTERS["text"] = ("""
 .st { text-decoration: line-through } .cap { text-transform: capitalize } .f { font: italic bold 1.3em/1.5 serif }
-.b::before { content: "[" } .b:after { content: "]" } .dash::before { content: "\\2014\\0020" } .none::before { content: "" }
+.b::before { content: "[" } .b:after { content: "]" } .dash::before { content: "\\2014\\0020" } .none::before { content: "" } .label::before { content: "Practical Example"; display: block; font-size: 75% } .tip::after { content: "this programming tip" }
 .ib { display: inline-block } .in { list-style-position: inside } a { text-decoration: underline }
 a:link { font-weight: bold } a:hover { font-size: 3em }
 @media screen { .m1 { font-weight: bold } } @media print { .m2 { font-weight: bold } }
@@ -93,6 +93,9 @@ a:link { font-weight: bold } a:hover { font-size: 3em }
 <p>This is <span class="b">in brackets</span> and more text.</p>
 <p class="dash">After a dash.</p>
 <p class="none">He said <q>quotes from the element</q>.</p>
+<p class="x">Expected: the label "Practical Example" in small letters on its own line, and "this programming tip" in the sentence.</p>
+<p class="label">The text under the label.</p>
+<p>See <a class="tip" href="#"></a> for more.</p>
 <p class="x">Expected: all on one line.</p>
 <p>One <span class="ib">inline block</span> here.</p>
 <p class="x">Expected: the numbers are inside the text block.</p>

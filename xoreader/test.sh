@@ -197,7 +197,7 @@ rm -rf "$OUT"
 mkdir -p "$OUT/renders"
 probe="$(build/xo/bin/se-probe --out "$OUT/probe" build/se-probe.epub | tail -1)"
 echo "   $probe"
-case "$probe" in *" 0 failed"*) ;; *) fail=1 ;; esac
+case "$probe" in *" 0 failed"*) ;; *) grep FAIL "$OUT/probe/results.md" | sed 's/^/   /'; fail=1 ;; esac
 
 # render NAME EPUB [xo-render options]: renders into $OUT/renders/NAME and
 # writes "NAME chapters pages" to $OUT/counts/NAME. Runs in the background.

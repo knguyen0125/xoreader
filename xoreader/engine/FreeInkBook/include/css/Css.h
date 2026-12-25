@@ -91,7 +91,7 @@ struct CssDecl {
   int8_t lineThrough = -1;        // XOReader: -1 unset, 1 text-decoration: line-through
   int8_t listInside = -1;         // XOReader: -1 unset, 1 list-style-position: inside (inherited)
   int8_t contentSet = -1;         // XOReader: -1 unset, 0 none, 1 `content` below (::before and ::after)
-  char content[16] = {};          // UTF-8, ends with 0; longer texts are cut
+  char content[28] = {};          // UTF-8, ends with 0; longer texts are cut
   // XOReader: open-quote and close-quote in `content`: `quotes: none` removes them.
   static constexpr uint32_t kOpenQuote = 1, kCloseQuote = 2;
   int8_t oldstyleNums = -1;       // XOReader: -1 unset, 0 lining (normal), 1 old-style figures
