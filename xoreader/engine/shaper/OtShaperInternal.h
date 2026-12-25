@@ -93,7 +93,11 @@ bool seaCharData(uint32_t cp, uint32_t* packed);
 // OtRtl.cpp
 bool rtlCharData(uint32_t cp, uint32_t* packed);
 bool rtlDecompose(uint32_t ab, uint32_t* a, uint32_t* b);
+bool rtlCompose(uint32_t a, uint32_t b, uint32_t* ab);
 void reorderHebrewMarks(GlyphInfo* marks, unsigned count);
+void reorderArabicMarks(GlyphInfo* marks, unsigned count);
+void arabicSetupMasks(const Plan& plan, Buffer& buffer);
+const uint32_t* arabicLanguage(const char* code);  // nullptr: not one of them
 bool seaDecompose(Script script, uint32_t ab, uint32_t* a, uint32_t* b);
 bool seaCompose(uint32_t a, uint32_t b, uint32_t* ab);
 void thaiPreprocess(Buffer& buffer);

@@ -35,13 +35,13 @@ Chosen option: **3.**
 ### Positive Consequences
 
 * Of 1,617 reference pages, only pages with Hebrew changed.
-* Arabic can use all of this. It still needs its letter forms and a font.
+* Arabic can use all of this (ADR 0009).
 
 ### Negative Consequences
 
 * 24 KB of flash.
 * The menus and the library show Hebrew titles as CrossPoint does.
-* With Arabic letters, a paragraph has only three bits for a level. More than three nested directions can be in a wrong order there, until Arabic uses the shaper.
+* With the presentation forms of Arabic letters, a paragraph has only three bits for a level. Since ADR 0009, only fonts without tables for the shaper need them.
 
 ### Validation
 

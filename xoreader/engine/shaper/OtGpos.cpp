@@ -223,10 +223,17 @@ bool applyCursivePos(ApplyContext* c, const Table& st) {
   anchorPoint(c, entry, &entryX, &entryY);
   GlyphPosition* pos = buffer.pos.data();
 
-  pos[i].xAdvance = satAdd(hbRound(exitX), pos[i].xOffset);
-  const int32_t d = satAdd(hbRound(entryX), pos[j].xOffset);
-  pos[j].xAdvance = satSub(pos[j].xAdvance, d);
-  pos[j].xOffset = satSub(pos[j].xOffset, d);
+  if (buffer.rtl) {
+    const int32_t d = satAdd(hbRound(exitX), pos[i].xOffset);
+    pos[i].xAdvance = satSub(pos[i].xAdvance, d);
+    pos[i].xOffset = satSub(pos[i].xOffset, d);
+    pos[j].xAdvance = satAdd(hbRound(entryX), pos[j].xOffset);
+  } else {
+    pos[i].xAdvance = satAdd(hbRound(exitX), pos[i].xOffset);
+    const int32_t d = satAdd(hbRound(entryX), pos[j].xOffset);
+    pos[j].xAdvance = satSub(pos[j].xAdvance, d);
+    pos[j].xOffset = satSub(pos[j].xOffset, d);
+  }
 
   unsigned child = i;
   unsigned parent = j;

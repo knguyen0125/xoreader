@@ -9,7 +9,7 @@ import argparse, os, random, struct, subprocess, sys
 import uharfbuzz as hb
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from scripts import NAMES, Letters
+from scripts import FAMILY, NAMES, Letters
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 a = argparse.ArgumentParser()
@@ -32,24 +32,31 @@ def blob(path, style):
 bad = total = 0
 for family in o.families:
     name = os.path.basename(family.rstrip("/"))
-    k = next(i for i, n in enumerate(NAMES) if n in name)
+    k = next(i for i, n in enumerate(NAMES) if any(x in name for x in FAMILY.get(n, (n,))))
     R = random.Random(o.seed * 100 + k)
     letters = Letters(k)
     words = letters.words + [letters.word(R) for _ in range(o.count)]
+    if NAMES[k] == "Arabic":  # numbers, also in the sign of a verse
+        words += [R.choice(["", *map(chr, (0x6DD, 0x6DD, 0x600, 0x601, 0x603))]) + "".join(chr(R.choice(z) + R.randrange(10)) for _ in range(R.choice([1, 2, 3, 6])))
+                  for z in ([0x6F0], [0x6F0], [0x660, 0x6F0]) for _ in range(150)]
+        words = [w for w in words if not 0x660 <= ord(w[0]) <= 0x669]
     for pt in (14,):
         path = os.path.join(family, "%s_%d.cpfont" % (name, pt))
-        for style in (0, 1):
+        for style, language in [(0, ""), (1, "")] + ([(0, "ur"), (0, "fa"), (1, "sd")] if NAMES[k] == "Arabic" else []):
             em, data = blob(path, style)
             font = hb.Font(hb.Face(data))
             font.scale = (em, em)
             font.ppem = ((em + 32) >> 6, (em + 32) >> 6)
-            out = subprocess.run([os.path.join(ROOT, "build/xo/bin/indic-shape"), family, str(int(pt * 150 / 72 + 0.5)), str(style)],
+            out = subprocess.run([os.path.join(ROOT, "build/xo/bin/indic-shape"), family, str(int(pt * 150 / 72 + 0.5)), str(style), language],
                                  input="\n".join(words).encode() + b"\n", capture_output=True).stdout.decode().split("\n")
             wrong = 0
             for word, got in zip(words, out):
                 buf = hb.Buffer()
                 buf.add_str(word)
                 buf.guess_segment_properties()
+                buf.language = language or "en"
+                if NAMES[k] == "Arabic":  # a word of marks does not say it
+                    buf.script, buf.direction = "Arab", "ltr" if ord(word[0]) in (0x600, 0x601, 0x603, 0x6DD, *range(0x6F0, 0x6FA)) else "rtl"
                 hb.shape(font, buf)
                 px = lambda v: max(-127, min(127, (v + 32) >> 6 if v >= 0 else -((-v + 32) >> 6)))  # a page keeps one byte
                 want = " ".join("%d:%d:%d:%d" % (i.codepoint, max(0, (p.x_advance + 2) >> 2), px(p.x_offset), -px(p.y_offset))
@@ -58,7 +65,7 @@ for family in o.families:
                 if got != want and not (got == "-" and all(0x951 <= ord(c) <= 0x965 for c in word)):  # signs without a letter are no word
                     wrong += 1
                     if wrong <= 2:
-                        print("   %s style %d: %s\n      xo %s\n      hb %s" % (name, style, ascii(word), got[:150], want[:150]))
+                        print("   %s style %d %s: %s\n      xo %s\n      hb %s" % (name, style, language, ascii(word), got[:150], want[:150]))
             bad += wrong
             if wrong:
                 print("   %s style %d: %d of %d words differ" % (name, style, wrong, len(words)))

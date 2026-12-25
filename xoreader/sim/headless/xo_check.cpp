@@ -29,6 +29,7 @@
 #include "../core/reader.h"
 
 #include <text/Bidi.h>
+#include <text/Indic.h>
 #include <text/MissingGlyph.h>
 
 #include <algorithm>
@@ -263,8 +264,20 @@ class Checker {
       const Ink& ink = inkOf(kGlyphBase + g.glyph, run.sizePx, run.styleFlags);
       any = any || !ink.pixels.empty();
       paint(ink, ((pen16 + 8) >> 4) + ink.x + g.dx, run.baselineY + ink.y + g.dy, id, page, line);
-      line.letters.push_back({kGlyphBase + g.glyph, pen16, pen16 + g.advance16});
+      if (!printLines) line.letters.push_back({kGlyphBase + g.glyph, pen16, pen16 + g.advance16});
       pen16 += g.advance16;
+    }
+    if (printLines && run.letterSpacingQ == kShapedRun) {  // the letters of the book, where they are about
+      const ShapedSource source = shapedSource(run.text, run.len);
+      uint32_t at = 0;
+      const bool toLeft = indicText::isRtl(indicText::scriptOf(decode(source.text, source.bytes, at)));
+      const int32_t wide = pen16 - run.x * 16, n = source.chars;
+      at = 0;
+      for (int32_t k = 0; at < source.bytes; ++k) {
+        const uint32_t cp = decode(source.text, source.bytes, at);
+        const int32_t from = run.x * 16 + (toLeft ? n - 1 - k : k) * wide / n;
+        line.letters.push_back({cp, from, from});
+      }
     }
     for (uint32_t i = run.letterSpacingQ == kShapedRun ? run.len : 0; i < run.len;) {
       const uint32_t cp = decode(run.text, run.len, i);

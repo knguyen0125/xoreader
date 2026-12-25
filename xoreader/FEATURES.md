@@ -111,7 +111,7 @@ Reading position, bookmarks and clippings that stay correct after a change of th
 
 | Topic | CrossPoint | XOReader |
 |---|---|---|
-| Arabic books | Letters and direction | The direction only: no font for the card has Arabic letters yet |
+| Arabic, Persian and Urdu | Joined letters and direction | Also the vowel marks in their places, numbers inside the sign of a verse, and Urdu in the Nastaliq style. Font families for the card. |
 | Fonts inside a book | On devices with external memory | Not used |
 | Devices | Many | Tested on the Xteink X4 only |
 | Age | Many users for a long time | One reader until now |

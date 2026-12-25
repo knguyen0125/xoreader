@@ -64,6 +64,8 @@ CH["boxes"] = ("", "", """
 <p>ספר \U00010800\U00010801\U00010802\U00010803\U00010805 טוב</p>
 """)
 CH["yiddish"] = ("", "rtl", "<p>דער אַלטער מאַטראָס איז געזעסן בײַם פֿענצטער און האָט געקוקט אויפֿן ים.</p>")
+# At 8 pt a page cannot hold all these words: it ends early, but the next one is full.
+CH["many"] = ("p { text-align: justify }", "", "<p>%s</p>" % " ".join(("ילדה", "סירה", "חלון", "בוקר")[k % 4] for k in range(4000)))
 if __name__ == "__main__":
     z = zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED)
     z.writestr("mimetype", "application/epub+zip", zipfile.ZIP_STORED)

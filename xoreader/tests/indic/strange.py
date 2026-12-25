@@ -9,7 +9,7 @@ use a font of another script, or a damaged font. The text of all pages together
 must be the text of the book: no letter lost, none twice, each word at its place.
 No crash, no endless work, and the same pages after stops at random moments.
 """
-import glob, argparse, os, random, re, shutil, struct, subprocess, sys, tempfile, zipfile
+import glob, argparse, os, random, re, shutil, struct, subprocess, sys, tempfile, unicodedata, zipfile
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -52,7 +52,7 @@ def body(R, k, rtl):
             w = R.choice(["%s"] * 12 + ["%s।", "%s,", "(%s)", "“%s”", "%s-", "%s।।", "%s।" + w, "word%s", "%s123", "\u00a0%s", "%s\u00ad", "é%s", "漢%s字"] + ["א%s", "%s א"] * rtl) % w
             words.append(w)
         # Thai, Lao, Khmer and Myanmar: a space only behind some words.
-        text = " ".join(words) if k < 10 else "".join(w + (" " if R.random() < 0.15 else "") for w in words)
+        text = " ".join(words) if k < 10 or k > 13 else "".join(w + (" " if R.random() < 0.15 else "") for w in words)
         out.append(R.choice(["<p>%s</p>"] * 5 + ["<h2>%s</h2>", "<p class='d'>%s</p>", "<p class='s'>%s</p>", "<p class='u'>%s</p>", "<p class='l'>%s</p>", "<p class='c'>%s</p>",
                              "<div class='n'>%s</div>", "<ul><li>%s</li></ul>", "<ol><li>%s</li></ol>", "<pre>%s</pre>", "<blockquote>%s</blockquote>", "<p><a href='#x'>%s</a></p>",
                              "<p class='b'>%s</p>", "<table><thead><tr><th>" + L.words[0] + "</th></tr></thead><tr><td>x</td><td>%s</td></tr></table>",
@@ -65,7 +65,7 @@ CSS = (".d::first-letter{float:left;font-size:3em} .s{font-variant:small-caps} .
 
 
 def shapes(c):
-    return 0x900 <= ord(c) < 0xF00 or 0x1000 <= ord(c) < 0x10A0 or 0x1780 <= ord(c) < 0x1800
+    return 0x620 <= ord(c) < 0x660 or 0x900 <= ord(c) < 0xF00 or 0x1000 <= ord(c) < 0x10A0 or 0x1780 <= ord(c) < 0x1800
 
 
 def ends_word(c):  # the signs that belong to no word (text/Indic.h)
@@ -136,7 +136,8 @@ def one(seed):
     k = seed % len(NAMES)
     d, faults = tempfile.mkdtemp(prefix="indic"), []
     try:
-        family = os.path.join(o.fonts, "NotoSerif" + NAMES[k if R.random() < 0.9 else R.randrange(len(NAMES))])
+        name = NAMES[k if R.random() < 0.9 else R.randrange(len(NAMES))]
+        family = os.path.join(o.fonts, R.choice(["NotoNaskhArabic", "NotoNastaliqUrdu"]) if name == "Arabic" else "NotoSerif" + name)
         broken = R.random() < o.damage
         if broken:
             damaged(R, family, d + "/font")
@@ -178,7 +179,7 @@ def one(seed):
                     if word.endswith("-") and text[to:to + 1] == "\u00ad":
                         word = word[:-1]  # the line ends at a soft hyphen
                     if any(shapes(c) for c in word) and not broken:
-                        plain = lambda t: "".join(c for c in t if c not in hidden).casefold()
+                        plain = lambda t: unicodedata.normalize("NFC", "".join(c for c in t if c not in hidden).casefold())  # Arabic: letters with a separate hamza
                         if plain(text[at:to]) != plain(word) and not plain(word).endswith("\u0915\u094d" + plain(text[at:to])):  # after ::before
                             faults.append("wrong place %d-%d: %s, not %s" % (at, to, ascii(word)[:60], ascii(text[at:to])[:60]))
                             break

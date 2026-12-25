@@ -110,7 +110,7 @@ A *place* counts the characters of the XHTML body with all white space, without 
 | idBytes | `u16` | |
 | target, id | bytes | Path in the EPUB ("" is this chapter), and the `id` of the element |
 
-**A shaped word** (Indic scripts, `text/Shaped.h`). `len` bytes of glyphs, each: `u16` (bits 0-13 the glyph, which is character U+F0000 + number in the `.cpfont`; bit 14: no advance follows; bit 15: an offset follows), `u16` advance in 1/16 px, `i8` to the right and `i8` down in px. Behind them the text of the book: `u8` characters, `u8` bytes, UTF-8. The count of `kerns` is 0.
+**A shaped word** (Indic scripts, Thai, Khmer, Hebrew with points, Arabic..., `text/Shaped.h`). `len` bytes of glyphs, each: `u16` (bits 0-12 the glyph, which is character U+F0000 + number in the `.cpfont`; bit 13: the advance has one byte; bit 14: no advance follows; bit 15: an offset follows), `u8` or `u16` advance in 1/16 px, `i8` to the right and `i8` down in px. Behind them the text of the book: `u8` characters, `u8` bytes, UTF-8. The count of `kerns` is 0.
 
 **Blocks between the pages.** A chapter with many pages or many `id`s does not fit in the memory of the writer. Then parts of the index and of the anchor table go into the file early. A reader needs only the anchor blocks: `u32` offset of the block before (0: none), `u32` 0, then pairs (`u32` hash of the id, `u32` place).
 

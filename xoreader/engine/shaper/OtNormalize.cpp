@@ -129,7 +129,7 @@ class Normalizer {
     if (!count) return;
     // The Indic shapers decompose everything (COMPOSED_DIACRITICS_NO_SHORT_
     // CIRCUIT); the default shaper keeps characters the font maps.
-    const bool mightShortCircuit = plan_.shaper == ShaperKind::Default || plan_.shaper == ShaperKind::Thai;
+    const bool mightShortCircuit = plan_.shaper == ShaperKind::Default || plan_.shaper == ShaperKind::Thai || plan_.shaper == ShaperKind::Arabic;
     const bool allSimple = decomposeAll(count, mightShortCircuit);
     if (!buffer_.successful || allSimple) return;
     reorderMarks();
@@ -159,7 +159,7 @@ class Normalizer {
     // Split matras stay split: nothing composes onto a mark.
     const bool split = plan_.shaper == ShaperKind::Indic || plan_.shaper == ShaperKind::Use || plan_.shaper == ShaperKind::Khmer;
     if (split && gc::isMark(charData(a).genCat)) return false;
-    if (isRtl(plan_.script)) return false;  // Unicode has these letters, but no text composes to them
+    if (isRtl(plan_.script)) return rtlCompose(a, b, ab);
     if (plan_.script >= Script::Thai) return seaCompose(a, b, ab);
     // Bengali YYA is a composition exclusion the Indic shaper composes anyway.
     if (plan_.shaper == ShaperKind::Indic && a == 0x09AF && b == 0x09BC) {
@@ -266,6 +266,7 @@ class Normalizer {
         stableSort(info.data() + i, info.data() + end,
                    [](const GlyphInfo& a, const GlyphInfo& b) { return a.combiningClass() < b.combiningClass(); });
         if (plan_.script == Script::Hebrew) reorderHebrewMarks(info.data() + i, end - i);
+        if (plan_.script == Script::Arabic) reorderArabicMarks(info.data() + i, end - i);
       }
       i = end;
     }

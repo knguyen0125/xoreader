@@ -14,7 +14,7 @@
 // Mirrors HarfBuzz's hb_ot_map_builder_t / hb_ot_shape_plan_t.
 namespace ot {
 
-enum class ShaperKind : uint8_t { Default, Indic, Use, Thai, Khmer, Myanmar };
+enum class ShaperKind : uint8_t { Default, Indic, Use, Thai, Khmer, Myanmar, Arabic };
 
 // Work done between GSUB stages (HarfBuzz pause callbacks).
 enum class Pause : uint8_t {
@@ -50,7 +50,8 @@ enum class Script : uint8_t {
   Lao,
   Khmer,
   Myanmar,
-  Hebrew  // XOReader (OtRtl.cpp)
+  Hebrew,  // XOReader (OtRtl.cpp)
+  Arabic
 };
 constexpr bool isRtl(Script s) { return s >= Script::Hebrew; }
 
@@ -139,7 +140,7 @@ class Plan {
 
   // Universal Shaping Engine.
   uint32_t useRphfMask = 0;
-  uint32_t useTopographicalMasks[4] = {};  // isol, init, medi, fina
+  uint32_t useTopographicalMasks[4] = {};  // isol, init, medi, fina (also of Arabic)
 
  private:
   friend class PlanBuilder;

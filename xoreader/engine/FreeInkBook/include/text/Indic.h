@@ -17,11 +17,27 @@ constexpr bool isJoiner(uint32_t cp) { return cp == 0x200C || cp == 0x200D; }
 constexpr bool isDanda(uint32_t cp) { return cp == 0x0964 || cp == 0x0965; }
 // Signs that each script uses: they belong to the text around them.
 constexpr bool isShared(uint32_t cp) { return (cp >= 0x0951 && cp <= 0x0954) || isDanda(cp) || isJoiner(cp) || cp == 0x25CC; }
-constexpr int kThai = 10, kLao = 11, kKhmer = 12, kMyanmar = 13, kHebrew = 14, kScripts = 15;
+constexpr int kThai = 10, kLao = 11, kKhmer = 12, kMyanmar = 13, kHebrew = 14, kArabic = 15, kScripts = 16;
 constexpr bool isHebrew(uint32_t cp) { return (cp >= 0x0591 && cp <= 0x05F4) || (cp >= 0xFB1D && cp <= 0xFB4F); }
-// 0 to 9, kThai to kHebrew, or -1. The same numbers as ot::Script.
+// Letters and marks. Not the digits and the signs around them: they go from left
+// to right, so they are no part of a word.
+constexpr bool isArabic(uint32_t cp) {
+  return (cp >= 0x0610 && cp <= 0x061A) || (cp >= 0x0620 && cp <= 0x065F) || (cp >= 0x066E && cp <= 0x06DC && cp != 0x06D4) ||
+         (cp >= 0x06DF && cp <= 0x06EF && cp != 0x06E9) || (cp >= 0x06FA && cp <= 0x06FF) || (cp >= 0x0750 && cp <= 0x077F) ||
+         (cp >= 0x0870 && cp <= 0x08FF && cp != 0x0890 && cp != 0x0891 && cp != 0x08E2);
+}
+// Numbers for the shaper; they go from left to right. The digits of Persian and
+// Urdu: 4, 6 and 7 look different in the two languages, and the font knows how.
+// The signs around or over a number, for example the end of a verse (U+06DD).
+constexpr bool startsNumber(uint32_t cp) {
+  return (cp >= 0x06F0 && cp <= 0x06F9) || (cp >= 0x0600 && cp <= 0x0605) || cp == 0x06DD || cp == 0x0890 || cp == 0x0891 || cp == 0x08E2;
+}
+constexpr bool isArabicDigit(uint32_t cp) { return (cp >= 0x0660 && cp <= 0x0669) || (cp >= 0x06F0 && cp <= 0x06F9); }
+constexpr bool isRtl(int script) { return script >= kHebrew; }
+// 0 to 9, kThai to kArabic, or -1. The same numbers as ot::Script.
 constexpr int scriptOf(uint32_t cp) {
   return isHebrew(cp)                                ? kHebrew
+         : isArabic(cp)                              ? kArabic
          : cp < kFirst || cp > 0x17FF || isShared(cp) ? -1
          : cp <= kLast                              ? static_cast<int>((cp - kFirst) >> 7)
          : cp <= 0x0EFF                             ? (cp < 0x0E80 ? kThai : kLao)
@@ -32,7 +48,8 @@ constexpr int scriptOf(uint32_t cp) {
 constexpr uint32_t firstOf(int script) { return script == kKhmer ? 0x1780 : script == kMyanmar ? 0x1000 : kFirst + static_cast<uint32_t>(script) * 0x80; }
 constexpr bool isLead(uint8_t b0, uint8_t b1) {
   // Hebrew: only the points. Other text of this script needs no shaping.
-  return (b0 == 0xD6 && b1 >= 0x91 && b1 != 0xBE) || (b0 == 0xD7 && b1 <= 0x87 && b1 != 0x80 && b1 != 0x83 && b1 != 0x86) || (b0 == 0xE0 && b1 >= 0xA4 && b1 <= 0xBB) || (b0 == 0xE1 && (b1 == 0x9E || b1 == 0x9F || (b1 >= 0x80 && b1 <= 0x82)));
+  // Arabic: every letter, because they join.
+  return (b0 >= 0xD8 && b0 <= 0xDB) || (b0 == 0xDD && b1 >= 0x90) || (b0 == 0xE0 && b1 >= 0xA1 && b1 <= 0xA3) || (b0 == 0xD6 && b1 >= 0x91 && b1 != 0xBE) || (b0 == 0xD7 && b1 <= 0x87 && b1 != 0x80 && b1 != 0x83 && b1 != 0x86) || (b0 == 0xE0 && b1 >= 0xA4 && b1 <= 0xBB) || (b0 == 0xE1 && (b1 == 0x9E || b1 == 0x9F || (b1 >= 0x80 && b1 <= 0x82)));
 }
 // No spaces between words: a word list says where a line can end.
 constexpr bool noSpaces(int script) { return script >= kThai && script <= kMyanmar; }
@@ -59,6 +76,8 @@ inline bool isSign(uint32_t cp) {
       {0x1056, 0x1059}, {0x105E, 0x1060}, {0x1062, 0x1064}, {0x1067, 0x106D}, {0x1071, 0x1074}, {0x1082, 0x108D}, {0x108F, 0x108F},
       {0x109A, 0x109D}, {0x17B4, 0x17D3}, {0x17DD, 0x17DD}};
   if ((cp >= 0x0591 && cp <= 0x05C7 && cp != 0x05BE && cp != 0x05C0 && cp != 0x05C3 && cp != 0x05C6) || cp == 0xFB1E) return true;
+  if ((cp >= 0x0610 && cp <= 0x061A) || (cp >= 0x064B && cp <= 0x065F) || cp == 0x0670 || (cp >= 0x06D6 && cp <= 0x06ED && cp != 0x06DD && cp != 0x06DE && cp != 0x06E5 && cp != 0x06E6 && cp != 0x06E9) ||
+      (cp >= 0x0897 && cp <= 0x089F) || (cp >= 0x08CA && cp <= 0x08FF && cp != 0x08E2)) return true;
   if (cp < kFirst || cp > 0x17FF) return false;
   uint32_t lo = 0, hi = sizeof(kSigns) / sizeof(kSigns[0]);
   while (lo < hi) {

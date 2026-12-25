@@ -274,6 +274,25 @@ void collectMyanmarFeatures(FeatureBuilder& b) {
   for (const uint32_t t : {tag("pres"), tag("abvs"), tag("blws"), tag("psts")}) b.enable(t, ff::MANUAL_ZWJ);
 }
 
+// collect_features_arabic(), without the parts for Syriac and for fonts that have
+// no such features. `rclt`: the font has it.
+void collectArabicFeatures(FeatureBuilder& b, const bool rclt) {
+  b.enable(tag("ccmp"), ff::MANUAL_ZWJ);
+  b.enable(tag("locl"), ff::MANUAL_ZWJ);
+  b.pause(GSUB, Pause::None);
+  for (const uint32_t t : {tag("isol"), tag("fina"), tag("medi"), tag("init")}) {
+    b.add(t, ff::MANUAL_ZWJ);
+    b.pause(GSUB, Pause::None);
+  }
+  b.enable(tag("rlig"), ff::MANUAL_ZWJ);
+  b.pause(GSUB, Pause::None);
+  b.enable(tag("calt"), ff::MANUAL_ZWJ);
+  if (!rclt) b.pause(GSUB, Pause::None);
+  b.enable(tag("liga"), ff::MANUAL_ZWJ);
+  b.enable(tag("clig"), ff::MANUAL_ZWJ);
+  b.enable(tag("mset"), ff::MANUAL_ZWJ);
+}
+
 // override_features_indic(): no 'liga', and a final GSUB stage (HarfBuzz
 // frees the syllable data there; no per-syllable lookup runs after it).
 void overrideIndicFeatures(FeatureBuilder& b) {
@@ -324,7 +343,8 @@ class PlanBuilder {
     }
     plan_.chosenScript = systems_[GSUB].ls.chosenScript;
     // Points without places in the font: the letters show as they are.
-    if (isRtl(script) && systems_[GPOS].ls.chosenScript != tag("hebr")) return false;
+    if (script == Script::Hebrew && systems_[GPOS].ls.chosenScript != tag("hebr")) return false;
+    if (script == Script::Arabic && plan_.chosenScript != tag("arab")) return false;  // nothing would join them
     chooseShaper();
 
     FeatureBuilder b;
@@ -341,6 +361,9 @@ class PlanBuilder {
     } else if (plan_.shaper == ShaperKind::Myanmar) {
       b.isSimple = false;
       collectMyanmarFeatures(b);
+    } else if (plan_.shaper == ShaperKind::Arabic) {
+      b.isSimple = false;
+      collectArabicFeatures(b, hasFeature(tag("rclt")));
     }
     collectCommonFeatures(b);
     if (plan_.shaper == ShaperKind::Indic) overrideIndicFeatures(b);
@@ -385,7 +408,9 @@ class PlanBuilder {
   // hb_ot_shaper_categorize().
   void chooseShaper() {
     const uint32_t chosen = plan_.chosenScript;
-    if (isRtl(plan_.script)) {
+    if (plan_.script == Script::Arabic) {
+      plan_.shaper = ShaperKind::Arabic;
+    } else if (isRtl(plan_.script)) {
       plan_.shaper = ShaperKind::Default;
     } else if (plan_.script == Script::Thai || plan_.script == Script::Lao) {
       plan_.shaper = ShaperKind::Thai;
@@ -400,6 +425,16 @@ class PlanBuilder {
     } else {
       plan_.shaper = ShaperKind::Indic;
     }
+  }
+
+  bool hasFeature(const uint32_t t) const {
+    for (const int table : {GSUB, GPOS}) {
+      const Table& langSys = systems_[table].ls.langSys;
+      for (uint16_t i = 0; i < langSys.u16(4); i++) {
+        if (featureTag(face_.layout(table), langSys.u16(6 + 2 * i)) == t) return true;
+      }
+    }
+    return false;
   }
 
   // First half: which requested features the font has, and the mask bits

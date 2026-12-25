@@ -855,7 +855,7 @@ static bool goesLeft(const PageTextRun& run) {
   if (run.letterSpacingQ != freeink::book::kShapedRun) return run.rtl;
   const auto source = freeink::book::shapedSource(run.text, run.len);
   uint32_t i = 0;
-  return source.bytes > 0 && freeink::book::indicText::isHebrew(decode(source.text, source.bytes, i));
+  return source.bytes > 0 && freeink::book::indicText::isRtl(freeink::book::indicText::scriptOf(decode(source.text, source.bytes, i)));
 }
 
 // Letters of Hebrew or Arabic: words beside them can stand in another sequence
@@ -863,7 +863,8 @@ static bool goesLeft(const PageTextRun& run) {
 static bool hasRtl(const PageTextRun& run) {
   if (run.rtl || goesLeft(run)) return true;
   for (uint32_t i = 0; run.letterSpacingQ != freeink::book::kShapedRun && i < run.len;) {
-    if (freeink::book::bidi::isRtl(decode(run.text, run.len, i))) return true;
+    const uint32_t cp = decode(run.text, run.len, i);  // also a run of marks without a letter
+    if (freeink::book::bidi::isRtl(cp) || freeink::book::indicText::isRtl(freeink::book::indicText::scriptOf(cp))) return true;
   }
   return false;
 }
@@ -875,6 +876,17 @@ bool Reader::openPageGoesLeft() const {
     if (goesLeft(openPage_.runs[r])) left += openPage_.runs[r].len;
   }
   return left * 2 > all;
+}
+
+static bool lineHasRtl(const Page& page, uint32_t r) {
+  const int16_t y = page.runs[r].baselineY;
+  for (uint32_t k = r; k > 0 && page.runs[k - 1].baselineY == y; --k) {
+    if (hasRtl(page.runs[k - 1])) return true;
+  }
+  for (uint32_t k = r + 1; k < page.runCount && page.runs[k].baselineY == y; ++k) {
+    if (hasRtl(page.runs[k])) return true;
+  }
+  return false;
 }
 
 // The width of a run in 1/16 px: the way of the pen in PageRenderer::renderText.
@@ -1025,7 +1037,9 @@ void Reader::openPageWords(std::vector<PageWord>* out) {
         }
         // In a line with two directions, words can touch that have a space between
         // them in the text: there the places decide.
-        const bool apart = (hasRtl(run) || hasRtl(openPage_.runs[r - 1])) && w.from < w.to && word.from < word.to && word.from != w.to;
+        // Between numbers and Latin words, one character can be a soft hyphen.
+        const bool places = w.from < w.to && word.from < word.to && word.from != w.to;
+        const bool apart = places && (hasRtl(run) || hasRtl(openPage_.runs[r - 1]) || ((word.from > w.to ? word.from - w.to : w.to - word.from) > 1 && lineHasRtl(openPage_, r)));
         if (w.lastRun == r - 1 && w.end == openPage_.runs[r - 1].len && w.baselineY == word.baselineY && gap >= -2 &&
             gap <= 1 && !apart) {
           uint32_t at = 0, last = 0;

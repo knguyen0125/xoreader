@@ -168,7 +168,7 @@ echo "== scripts that need shaping"
 if [ -d "$ROOT/../lib/OtShaper" ]; then
   tests/indic/shaper-patch.sh | cmp -s - engine/shaper/changes.patch || { echo "   engine/shaper is not lib/OtShaper with changes.patch: see tests/indic/shaper-patch.sh"; fail=1; }
 fi
-if [ -d out/indic-fonts/NotoSerifSinhala ] && [ -f out/indic-fonts/NotoSerifKhmer/khmer.words ]; then
+if [ -d out/indic-fonts/NotoSerifSinhala ] && [ -f out/indic-fonts/NotoSerifKhmer/khmer.words ] && [ -d out/indic-fonts/NotoNaskhArabic ]; then
   for t in shape word_ends; do
     c++ -std=c++17 -O1 -Iengine/FreeInkBook/include -Iengine/font -Iengine/shaper -I../freeink-sdk/libs/font/FreeInkFont/include "tests/indic/$t.cpp" \
       build/xo/obj/*.o -o "build/xo/bin/indic-$(echo "$t" | sed 's/word_ends/words/')" || fail=1
@@ -319,6 +319,9 @@ python3 -I tests/bidi/strange.py --count 120 --keep "$OUT/bidi-strange" >"$OUT/b
 tail -8 "$OUT/bidi-strange.txt"
 if [ -d out/indic-fonts/NotoSerifHebrew ] && out/font-venv/bin/python -c "import bidi" 2>/dev/null; then
   out/font-venv/bin/python tests/bidi/order.py --count 3000 || fail=1
+  for f in NotoNaskhArabic NotoNastaliqUrdu; do  # words that the shaper joins
+    [ ! -d "out/indic-fonts/$f" ] || out/font-venv/bin/python tests/bidi/order.py --count 2000 --cpfont "out/indic-fonts/$f" || fail=1
+  done
 else
   echo "   NOT TESTED: the sequence of the letters. Once: scripts/build-indic-fonts.sh hebrew"
 fi

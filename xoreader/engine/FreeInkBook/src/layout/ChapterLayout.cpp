@@ -1343,6 +1343,8 @@ class LayoutEngine : public XmlHandler {
     if (pendingSpace_) appendPendingSpace();
     pushState(decl, false);
     noteStyleChange();
+    // It must stay in one piece: gen_ says that it has no place.
+    if (parLen_ > 0 && (genCount_ >= kMaxGen || parLen_ + 3 * sizeof(decl.content) > kParTextCap)) flushAndContinue();
     const bool atStart = parLen_ == markerEnd_;
     if (parLen_ == 0) genCount_ = 0;
     const uint32_t from = parLen_;
@@ -1490,7 +1492,7 @@ class LayoutEngine : public XmlHandler {
           continue;
         }
       }
-      if (indicText::isLead(u[0], i + 1 < len ? u[1] : 0)) hasIndic_ = true;
+      if (indicText::isLead(u[0], i + 1 < len ? u[1] : 0)) hasIndic_ = indicNext_ = true;
       // XOReader: a mark (or a Korean part) that joins the character before it.
       if ((u[0] == 0xCC || u[0] == 0xCD || u[0] == 0xD9 || (u[0] == 0xE1 && i + 2 < len && u[1] >= 0x85 && u[1] <= 0x87) ||
            (u[0] == 0xE3 && i + 2 < len && u[1] == 0x82)) && i + 1 < len) {
@@ -1504,6 +1506,20 @@ class LayoutEngine : public XmlHandler {
       sourceEnd_ = 0;
       // XOReader: a pending list marker goes before the item's first text.
       if (pendingMarkerLen_ > 0 && c != ' ' && c != '\t' && c != '\n' && c != '\r') insertMarker();
+      // U+FDFD, the opening sentence of many Arabic books as one character: too wide
+      // for a font file. Its words are generated text, as from ::before.
+      if (i + 2 < len && u[0] == 0xEF && u[1] == 0xB7 && u[2] == 0xBD && !params_.font->covers(0xFDFD)) {
+        appendPendingSpace();
+        if (genCount_ >= kMaxGen || parLen_ + 64 > kParTextCap) flushAndContinue();
+        hasIndic_ = indicNext_ = true;
+        const uint32_t from = parLen_;
+        keepPlaces_ = true;
+        for (const char* p = "\u0628\u0633\u0645 \u0627\u0644\u0644\u0647 \u0627\u0644\u0631\u062D\u0645\u0646 \u0627\u0644\u0631\u062D\u064A\u0645"; *p != '\0'; ++p) appendRaw(*p);
+        keepPlaces_ = false;
+        if (genCount_ < kMaxGen && parLen_ > from) gen_[genCount_++] = {static_cast<uint16_t>(from), static_cast<uint16_t>(parLen_)};
+        i += 2;
+        continue;
+      }
       // XOReader: figures. Digits before a fraction slash (U+2044) become
       // numerator figures, digits after it denominator figures; other
       // digits are old-style figures when the CSS asks for them. Each needs
@@ -1972,7 +1988,8 @@ class LayoutEngine : public XmlHandler {
   void notePlace() {  // before a character goes to parText_[parLen_]
     if (parLen_ == 0) {
       placeStepCount_ = 0;
-      hasIndic_ = false;
+      hasIndic_ = indicNext_;  // also when this is the only character
+      indicNext_ = false;
       if (indic_ != nullptr) indic_->count = 0;
       clearJoined(0);
       paraPlace_ = nextPlace_ = place_;
@@ -2759,6 +2776,7 @@ class LayoutEngine : public XmlHandler {
       uint16_t width16;        // 1/16 px
       uint8_t before, after;   // characters at both sides that belong to the word
       uint8_t syllables;       // of a script without spaces, else 0
+      uint8_t bytes4;          // of its glyphs in the page, / 4
     } words[kMaxShapedWords];
     uint16_t count;
     ShapedGlyph glyphs[160];
@@ -2766,6 +2784,7 @@ class LayoutEngine : public XmlHandler {
   };
   Indic* indic_ = nullptr;  // on the heap, only for text of these scripts
   bool hasIndic_ = false;
+  bool indicNext_ = false;  // the character that comes now needs it
 
   int shapedAt(uint32_t byte) const {
     if (indic_ == nullptr) return -1;
@@ -2792,10 +2811,19 @@ class LayoutEngine : public XmlHandler {
     int32_t width16 = letterSpacing16(span);
     const bool spreads = indicText::noSpaces(indicText::scriptOf(decodeAt(w.from)));
     w.syllables = 0;
+    uint32_t bytes = 0;
+    const int tall = spanSizePx(span) * 5 / 2 < 126 ? spanSizePx(span) * 5 / 2 : 126;  // the page keeps one byte
     for (int k = 0; k < n; ++k) {
+      // Nastaliq: the letters of a word go down in steps. A word that would leave
+      // the page counts as too wide, and its letters stand on the line. Real words
+      // need 1.5 em.
+      if (indic_->glyphs[k].dy > tall || indic_->glyphs[k].dy < -tall) width16 = 0xFFFF;
+      char out[8];
+      bytes += writeShaped(indic_->glyphs[k], out);
       width16 += indic_->glyphs[k].advance16;
       w.syllables = static_cast<uint8_t>(w.syllables + (spreads && indic_->glyphs[k].starts));
     }
+    w.bytes4 = static_cast<uint8_t>(bytes / 4 + 1);  // 160 glyphs with 6 bytes at most
     w.width16 = static_cast<uint16_t>(width16 < 0 ? 0 : width16 < 0xFFFF ? width16 : 0xFFFF);
     indic_->words[indic_->count++] = w;
     levels_[w.from] |= kShapedWord;
@@ -2868,7 +2896,12 @@ class LayoutEngine : public XmlHandler {
       // A word: one script and the signs that all scripts share, in one span.
       const uint32_t from = i;
       const Span& span = spanAt(from);
-      const int script = indicText::scriptOf(decodeUtf8(parText_, parLen_, i));
+      const uint32_t first = decodeUtf8(parText_, parLen_, i);
+      const int script = indicText::scriptOf(first);
+      if (indicText::startsNumber(first) && (levels_[from] & 1) == 0) {
+        while (i < parLen_ && i - from < 60 && &spanAt(i) == &span && !cutAt(i) && ((levels_[i] ^ levels_[from]) & levelMask()) == 0 && indicText::isArabicDigit(decodeAt(i))) i += 2;
+        addShaped({static_cast<uint16_t>(from), static_cast<uint16_t>(i), 0, 0, 0, 0, 0}, span);
+      }
       if (script < 0) continue;
       uint32_t before = 0, to = i, cut = i;  // cut: the last place between two syllables
       for (uint32_t at = i, last = decodeAt(from); at < parLen_ && &spanAt(at) == &span;) {
@@ -2877,12 +2910,13 @@ class LayoutEngine : public XmlHandler {
         const int s = indicText::scriptOf(cp);
         if (s != script && !(s < 0 && indicText::isShared(cp))) break;
         if (indicText::isDanda(last) && !indicText::isDanda(cp) && !indicText::isSign(cp)) break;  // the end of a sentence without a space
-        if ((indicText::noSpaces(script) || script == indicText::kHebrew) && breaks_[at - 1] == LINEBREAK_ALLOWBREAK) break;  // the next word
+        if ((indicText::noSpaces(script) || indicText::isRtl(script)) && breaks_[at - 1] == LINEBREAK_ALLOWBREAK) break;  // the next word
         // The text of a word must be one piece of the book: it ends before an
         // invisible character that was left out, and at generated text.
-        if (cutAt(at)) break;
+        if (cutAt(at) || ((levels_[at] ^ levels_[from]) & levelMask()) != 0) break;
         if (indicText::syllableEnds(last, cp, next < parLen_ ? decodeAt(next) : 0)) cut = at;
-        if (next - from > kMaxShapedBytes) {
+        // Arabic: the dots of a letter can be a glyph of their own. Parts join.
+        if (next - from > (script == indicText::kArabic ? 100u : kMaxShapedBytes)) {
           to = cut > from + 3 ? cut : at;  // 60 letters without an end: a syllable of nonsense is cut anywhere
           break;
         }
@@ -2890,12 +2924,21 @@ class LayoutEngine : public XmlHandler {
         at = to = next;
       }
       i = to;
+      // <bdo> can turn the text around: then each letter stands alone in its place.
+      if (indicText::isRtl(script) && (levels_[from] & 1) == 0) {
+        for (uint32_t at = from; script == indicText::kArabic && at < to;) {
+          const uint32_t end = nextSyllable(at, to);
+          addShaped({static_cast<uint16_t>(at), static_cast<uint16_t>(end), 0, 0, 0, 0, 0}, span);
+          at = end;
+        }
+        continue;
+      }
       if (script == indicText::kHebrew) {  // without points, each letter stands alone
         bool points = false;
         for (uint32_t at = from; at < to && !points;) points = indicText::isSign(decodeUtf8(parText_, parLen_, at));
         if (!points) continue;
       }
-      Indic::Word word{static_cast<uint16_t>(from), static_cast<uint16_t>(to), 0, 0, 0, 0};
+      Indic::Word word{static_cast<uint16_t>(from), static_cast<uint16_t>(to), 0, 0, 0, 0, 0};
       // The syllables beside the word: a letter can have another form or place
       // because of the next word (in 1 of 5,000 pairs of words in Khmer).
       if (indicText::noSpaces(script)) {
@@ -2908,18 +2951,27 @@ class LayoutEngine : public XmlHandler {
           if (same && n <= 8 && &spanAt(behind - 1) == &span) word.after = static_cast<uint8_t>(n);
         }
       }
+      if (script == indicText::kArabic) {  // it joins over the border of an element
+        word.before = joinsWith(from, false);
+        word.after = joinsWith(to, true);
+      }
       const uint16_t was = indic_->count;
-      if (!addShaped(word, span)) continue;  // no such letters in the font: they stay as they are
-      if (round16(indic_->words[was].width16) <= maxWidth) continue;
+      if (!addShaped(word, span)) {
+        // No such letters in the font: they stay as they are. Or too many glyphs.
+        if (script != indicText::kArabic || to - from < 40) continue;
+      } else if (round16(indic_->words[was].width16) <= maxWidth) {
+        continue;
+      }
       // Too wide for a line: its syllables.
       indic_->count = was;
       levels_[from] &= static_cast<uint8_t>(~kShapedWord);
       uint32_t syllable = from;
+      before = word.before;
       while (syllable < to) {
         uint32_t end = nextSyllable(syllable, to), n = 0;
         const uint32_t next = end < to ? nextSyllable(end, to) : end;
         for (uint32_t at = end; at < next; ++n) decodeUtf8(parText_, parLen_, at);
-        Indic::Word part{static_cast<uint16_t>(syllable), static_cast<uint16_t>(end), 0, static_cast<uint8_t>(before), static_cast<uint8_t>(n), 0};
+        Indic::Word part{static_cast<uint16_t>(syllable), static_cast<uint16_t>(end), 0, static_cast<uint8_t>(before), end < to ? static_cast<uint8_t>(n) : word.after, 0, 0};
         if (!addShaped(part, span)) {
           part.before = part.after = 0;
           addShaped(part, span);
@@ -2929,8 +2981,31 @@ class LayoutEngine : public XmlHandler {
       }
     }
   }
+  // An isolate (<bdi>, <span dir>) starts or ends here: the text beside it can
+  // stand elsewhere on the line, so letters do not join over it.
+  bool isolateAt(uint32_t at) const {
+    for (uint8_t k = 0; k < dirMarkCount_; ++k) {
+      if (dirMarks_[k].at == at && dirMarks_[k].level != bidi::Mark::kNoLevel) return true;
+    }
+    return false;
+  }
   bool cutAt(uint32_t at) const {
-    return (placeStepCount_ > 1 && placeStepAt(at)) || (genCount_ > 0 && genEdge(at)) || at == markerEnd_ || (rubyCount_ > 0 && rubyEdge(at));
+    return isolateAt(at) || (placeStepCount_ > 1 && placeStepAt(at)) || (genCount_ > 0 && genEdge(at)) || at == markerEnd_ || (rubyCount_ > 0 && rubyEdge(at));
+  }
+  // Arabic: how many characters beside `at` belong to the next letter there, with
+  // its marks. 0: no letter that can join.
+  uint8_t joinsWith(uint32_t at, bool behind) const {
+    if (isolateAt(at)) return 0;
+    for (uint8_t n = 1; n <= 8; ++n) {
+      if (behind ? at >= parLen_ : at == 0) return 0;
+      if (!behind) at = lastLetter(at);
+      const uint32_t cp = decodeAt(at);
+      if (behind) decodeUtf8(parText_, parLen_, at);
+      if (indicText::isJoiner(cp)) return n;
+      if (indicText::scriptOf(cp) != indicText::kArabic) return 0;
+      if (!indicText::isSign(cp)) return n;
+    }
+    return 0;
   }
   // How many letters the last syllable before `at` has; 0: none that helps.
   uint8_t lettersBefore(uint32_t at, int script) const {
@@ -3216,7 +3291,10 @@ class LayoutEngine : public XmlHandler {
     // There are few bits for a level. Without the ones that no character has,
     // few are left; two of the same direction give the same order as one.
     hasForms_ = false;
+    // Only for a font with the joined letters as characters (CrossPoint makes such
+    // files), and without the tables for the shaper.
     for (uint32_t i = 0; i < parLen_ && !hasForms_; ++i) hasForms_ = static_cast<uint8_t>(parText_[i]) - 0xD8u < 6;  // U+0600 to U+077F
+    hasForms_ = hasForms_ && params_.font->covers(0xFE8E) && !params_.font->covers(kGlyphBase);
     const int most = levelMask();
     uint64_t used[2] = {};
     for (uint32_t i = 0; i < parLen_; ++i) used[levels_[i] >> 6 & 1] |= 1ull << (levels_[i] & 63);
@@ -3750,7 +3828,8 @@ class LayoutEngine : public XmlHandler {
       // syllable of an Indic script, a Thai letter, a letter with a separate mark.
       uint32_t behind = at;
       const uint32_t next = at < parLen_ ? decodeUtf8(parText_, parLen_, behind) : 0;
-      const bool alone = bidi::classOf(next) != bidi::kNSM && !(cp >= 0x0900 && cp <= 0x109F) && !(cp >= 0x1780 && cp <= 0x17FF) && !indicText::isShared(cp) && !joinsBefore(next) && !indicText::isJoiner(next);
+      // Arabic letters join: a large one would break its word.
+      const bool alone = bidi::classOf(next) != bidi::kNSM && bidi::classOf(cp) != bidi::kAL && !(cp >= 0x0900 && cp <= 0x109F) && !(cp >= 0x1780 && cp <= 0x17FF) && !indicText::isShared(cp) && !joinsBefore(next) && !indicText::isJoiner(next);
       if (cp != '\n' && at < parLen_ && next != '\n' && next != ' ' && alone) {  // alone on its line ("A<br/>"): no text stands beside it
         para_.dropCapCp = cp;
         // Text from ::before has no place.
@@ -3878,20 +3957,23 @@ class LayoutEngine : public XmlHandler {
         continue;
       }
 
+      bool full = false;
       for (uint32_t l = 0; l < take && !failed_ && !stopParse; ++l) {
         placeIdx_ = idx + l;
-        // A page has a limit of words. The line that is too much goes whole.
+        // A page has a limit of words. The line that is too much goes whole, and
+        // the page after it gets as many lines as have room there.
         const LineRec& line = lines_[idx + l];
-        if (runCount_ + wordsOf(line) > kMaxRunsPerPage ||
-            (hasIndic_ && runCount_ > 0 && pageArena_.mark() + (line.end - line.start) * 3u + 64 > kPageArenaCap)) {  // shaped words: their glyphs and their text
-          emitPage();
+        if (runCount_ > 0 && (runCount_ + wordsOf(line) > kMaxRunsPerPage || (hasIndic_ && pageArena_.mark() + shapedBytes(line) > kPageArenaCap))) {
+          full = true;
+          take = l;
+          break;
         }
         placeLine(lines_[idx + l], sizePx, lineHeight, idx + l == 0);
       }
       if (keepDepth_ == 0) keep_.on = false;  // the block before has its next lines
       idx += take;
       moved = false;
-      if (idx < lineCount_ && !stopParse) emitPage();
+      if ((full || idx < lineCount_) && !stopParse) emitPage();
     }
     // XOReader: the next block starts below a drop cap taller than the paragraph.
     if (dropCapBottomY_ >= 0 && dropCapPage_ == pageCount_ && pageY_ < dropCapBottomY_) {
@@ -3934,6 +4016,15 @@ class LayoutEngine : public XmlHandler {
     for (uint16_t k = 0; k < spanCount_; ++k) count += spans_[k].start > rec.start && spans_[k].start < rec.end;
     for (uint8_t k = 0; k < rubyCount_; ++k) count += ruby_[k].from >= rec.start && ruby_[k].from < rec.end ? 3 : 0;
     return count < 64 ? count : 64;
+  }
+
+  // What the text of a line with shaped words takes in the page, at most.
+  uint32_t shapedBytes(const LineRec& rec) const {
+    uint32_t need = (rec.end - rec.start) * 2u + wordsOf(rec) * 8u;
+    for (uint32_t k = 0; indic_ != nullptr && k < indic_->count && indic_->words[k].from < rec.end; ++k) {
+      if (indic_->words[k].from >= rec.start) need += indic_->words[k].bytes4 * 4u;
+    }
+    return need;
   }
 
   // One visual segment of a line: same span, same bidi level, no interior

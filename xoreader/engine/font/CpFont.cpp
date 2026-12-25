@@ -1629,14 +1629,14 @@ int CpFamily::shapeNew(const SizeFile& f, const Style& st, const char* text, uin
       cp = (u[0] & 0x0Fu) << 12 | (u[1] & 0x3Fu) << 6 | (u[2] & 0x3Fu);
       n = 3;
     }
-    if (script < 0) script = freeink::book::indicText::scriptOf(cp);
+    if (script < 0) script = freeink::book::indicText::startsNumber(cp) ? freeink::book::indicText::kArabic : freeink::book::indicText::scriptOf(cp);
     s.letters.push_back(cp);
     i += n;
   }
   if (script < 0 || s.letters.size() > 250u || static_cast<uint32_t>(before) + after >= s.letters.size()) return -1;
   uint32_t probe = 0;
   static constexpr uint16_t kKa[] = {0x0915, 0x0995, 0x0A15, 0x0A95, 0x0B15, 0x0B95, 0x0C15, 0x0C95, 0x0D15, 0x0D9A,
-                                     0x0E01, 0x0E81, 0x1780, 0x1000, 0x05D0};
+                                     0x0E01, 0x0E81, 0x1780, 0x1000, 0x05D0, 0x0627};
   if (!t->face.nominalGlyph(kKa[script], &probe)) return -1;  // the font is for another script
   auto* p = t->plans[0].script == script ? &t->plans[0] : t->plans[1].script == script ? &t->plans[1] : nullptr;
   if (p == nullptr) {
@@ -1654,6 +1654,7 @@ int CpFamily::shapeNew(const SizeFile& f, const Style& st, const char* text, uin
   ot::RunContext context;
   context.before = before;
   context.after = after;
+  context.leftToRight = freeink::book::indicText::startsNumber(s.letters[0]);
   if (!ot::shape(t->face, scale, *p->plan, s.letters.data(), static_cast<unsigned>(s.letters.size()), s.buffer, context)) return -1;
   const auto px = [](int32_t v) { return v >= 0 ? (v + 32) >> 6 : -((-v + 32) >> 6); };
   const auto byte = [](int32_t v) { return static_cast<int8_t>(v < -127 ? -127 : v > 127 ? 127 : v); };

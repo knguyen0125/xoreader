@@ -116,7 +116,7 @@ void position(const Face& face, const Scale& scale, const Plan& plan, Buffer& bu
       }
     }
   }
-  propagateAttachmentOffsets(buffer, isRtl(plan.script));
+  propagateAttachmentOffsets(buffer, buffer.rtl);
 }
 
 // hb_ot_hide_default_ignorables(): joiners become an invisible space (or go,
@@ -185,6 +185,7 @@ bool shape(const Face& face, const Scale& scale, const Plan& plan, const uint32_
            Buffer& buffer, const RunContext& context) {
   if (!buffer.prepare(count * MAX_LENGTH_FACTOR + MAX_LENGTH_EXTRA)) return false;
   buffer.partialContext = context.partial;
+  buffer.rtl = isRtl(plan.script) && !context.leftToRight;
   if (!count) return true;
   buffer.maxOps = std::max(static_cast<int>(count) * MAX_OPS_FACTOR, MAX_OPS_MIN);
 
@@ -208,6 +209,12 @@ bool shape(const Face& face, const Scale& scale, const Plan& plan, const uint32_
     indicSetupMasks(buffer);  // the category of each character
   } else if (plan.shaper == ShaperKind::Use) {
     useSetupMasks(buffer);
+  } else if (plan.shaper == ShaperKind::Arabic) {
+    arabicSetupMasks(plan, buffer);
+    // The letters beside the text say only how it joins: no ligature with them.
+    const auto beside = [](const GlyphInfo& g) { return (g.mask & CONTEXT_MASK) != 0; };
+    buffer.info.erase(std::remove_if(buffer.info.begin(), buffer.info.end(), beside), buffer.info.end());
+    if (buffer.info.empty()) return true;
   }
 
   // Map to glyphs and set their properties (hb_ot_layout_substitute_start).
@@ -239,7 +246,7 @@ bool shape(const Face& face, const Scale& scale, const Plan& plan, const uint32_
     buffer.info.resize(kept);
     buffer.pos.resize(kept);
   }
-  if (isRtl(plan.script)) {
+  if (buffer.rtl) {
     std::reverse(buffer.info.begin(), buffer.info.end());
     std::reverse(buffer.pos.begin(), buffer.pos.end());
   }
@@ -263,6 +270,7 @@ const uint32_t* languageTagsFor(const char* bcp47) {
   for (const auto& l : ucd::LANGUAGES) {
     if (strcmp(l.code, primary) == 0) return l.tags;
   }
+  if (const uint32_t* tags = arabicLanguage(primary)) return tags;
   return NONE;
 }
 

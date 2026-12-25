@@ -17,6 +17,7 @@ python3 -I tests/css21/make.py "$D/css21.epub"
 python3 -I tests/dropcaps/make.py "$D/dropcaps.epub"
 cp build/se-features/test-author_xoreader-feature-test.epub "$D/feature.epub"
 python3 -I tests/bidi/make.py "$D/bidi.epub"
+python3 -I tests/bidi/arabic.py "$D/arabic.epub"
 # A complete book in one chapter file: 1.4 MB, more than 4,096 pages.
 python3 -I - "$D/onefile.epub" "$D/css21.epub" <<'P'
 import sys, zipfile
@@ -41,6 +42,13 @@ for size in 10 14 20; do  # Hebrew, when the font with these letters is here
   [ -d out/x4-fonts/XO-Bitter-CJK ] || break
   "$BIN/xo-check" --cpfont out/x4-fonts/XO-Bitter-CJK --size "$size" --out "$D/bidi-$size" "$D/bidi.epub" >"$D/bidi-$size.txt" 2>&1 &
 done
+for size in 10 14 20; do  # Arabic, when the font is here
+  [ -d out/indic-fonts/NotoNaskhArabic ] || break
+  "$BIN/xo-check" --cpfont out/indic-fonts/NotoNaskhArabic --size "$size" --out "$D/arabic-$size" "$D/arabic.epub" >"$D/arabic-$size.txt" 2>&1 &
+done
+if [ -d out/x4-fonts/XO-Bitter-CJK ]; then  # chapter "many": more words than a page can hold
+  "$BIN/xo-check" --cpfont out/x4-fonts/XO-Bitter-CJK --size 8 --out "$D/many" "$D/bidi.epub" >"$D/many.txt" 2>&1 &
+fi
 for tracking in -5 5; do
   "$BIN/xo-check" --cpfont "$FONT" --tracking "$tracking" --out "$D/css21-tracking$tracking-14" "$D/css21.epub" >"$D/css21-tracking$tracking-14.txt" 2>&1 &
 done
@@ -78,5 +86,6 @@ for word in Where Winter Quiet Đèn Later Many Stop Perhaps Everything; do
 done
 grep -q "^W .* Alamp\$" "$D/caps.txt" && { echo "   the letter A and the next word are one word"; bad=1; }
 grep -q '^S chapters 1 pages [5-9][0-9][0-9][0-9] ' "$D/onefile-20.txt" || { echo "   the book in one file: $(tail -1 "$D/onefile-20.txt" | cut -c1-80)"; bad=1; }
+[ ! -f "$D/many.txt" ] || grep -q '^S chapters 9 pages 2[0-2] ' "$D/many.txt" || { echo "   pages with too many words: $(tail -1 "$D/many.txt" | cut -c1-80)"; bad=1; }
 [ "$bad" = 0 ] && echo "   3 books at 10, 14 and 20 pt: no wrong page, no lost text"
 exit "$bad"

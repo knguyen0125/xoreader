@@ -1128,6 +1128,38 @@ void loop() {
           }
         }
         logSerial.print("LS_END\n");
+      } else if (cmd.startsWith("PUT ")) {
+        // CMD:PUT name bytes: a file, sent as it is, to /dictionaries/xo-test. Each
+        // part of 200 bytes gets a "." as its answer: the buffer of the port has 256.
+        const int space = cmd.indexOf(' ', 4);
+        const String name = cmd.substring(4, space < 0 ? 4 : space);
+        long left = space < 0 ? 0 : cmd.substring(space + 1).toInt();
+        HalFile f;
+        if (left > 0 && name.length() > 0 && name.indexOf('/') < 0 && name.indexOf("..") < 0 &&
+            Storage.ensureDirectoryExists("/dictionaries") && Storage.ensureDirectoryExists("/dictionaries/xo-test")) {
+          f = Storage.open(("/dictionaries/xo-test/" + name).c_str(), O_RDWR | O_CREAT | O_TRUNC);
+        }
+        bool ok = static_cast<bool>(f);
+        logSerial.print(ok ? "PUT_GO\n" : "PUT_ERR\n");
+        uint32_t heard = millis();
+        while (ok && left > 0) {
+          uint8_t part[200];
+          const size_t want = left < 200 ? left : 200;
+          size_t have = 0;
+          while (have < want && millis() - heard < 3000) {
+            if (logSerial.available() <= 0) {
+              delay(1);
+              continue;
+            }
+            part[have++] = static_cast<uint8_t>(logSerial.read());
+            heard = millis();
+          }
+          ok = have == want && f.write(part, want) == want;
+          left -= want;
+          logSerial.print(ok ? "." : "!");
+        }
+        if (f) f.close();
+        logSerial.print(ok ? "PUT_OK\n" : "PUT_ERR\n");
       } else if (cmd == "TESTDICT") {
         // CMD:TESTDICT: removes the test dictionary.
         logSerial.print(Storage.removeDir("/dictionaries/xo-test") ? "TESTDICT_OK\n" : "TESTDICT_ERR\n");

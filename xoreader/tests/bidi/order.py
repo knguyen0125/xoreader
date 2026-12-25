@@ -25,6 +25,7 @@ CONTROLS = {ord(c): None for c in LRE + RLE + PDF + LRO + RLO + LRI + RLI + FSI 
 def word():
     return R.choice([lambda: "".join(R.choices("אבגדהוזחטילמנסעפצקרשת", k=R.randint(1, 5))), lambda: "".join(R.choices("abcdeghk", k=R.randint(1, 5))),
                      lambda: str(R.randint(0, 9999)), lambda: R.choice(["12.5", "1,234", "10:30", "50%", "$5", "+3", "-7", "1/2", "א1", "b2", "3ג", "٣٤", "ثلج"]),
+                     lambda: "".join(R.choices("ابتجدرسعفلمنهوي", k=R.randint(1, 5))),
                      lambda: R.choice("()[]{}<>«»!?.,:;-/*&'\"")])()
 
 
@@ -60,9 +61,6 @@ cases = []
 while len(cases) < o.count:
     x, u = line(0, R.randint(1, 7))
     d = R.choice(["rtl", "ltr", "auto"])
-    # Known: Arabic letters leave three bits for the level, so more than three nested directions do not fit.
-    if any("\u0600" <= c < "\u0700" for c in u) and sum(c in LRE + RLE + LRO + RLO + LRI + RLI + FSI for c in u) > 3:
-        continue
     if len(u.translate(CONTROLS)) <= 34 and u.translate(CONTROLS).strip():
         cases.append((d, x, u))
 with tempfile.TemporaryDirectory() as t:

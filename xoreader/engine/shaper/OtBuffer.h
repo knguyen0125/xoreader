@@ -71,6 +71,7 @@ struct RunContext {
   // The context may start or end inside a syllable: no dotted circle for a
   // context syllable that looks broken only because it was cut.
   bool partial = false;
+  bool leftToRight = false;  // XOReader: a number in a script from right to left
 };
 
 struct GlyphInfo {
@@ -169,6 +170,7 @@ struct Buffer {
   bool hasDefaultIgnorables = false;
   bool hasBrokenSyllable = false;
   bool hasGposAttachment = false;
+  bool rtl = false;  // XOReader: the glyphs go to the left on the page
   // Every glyph ID the buffer holds or has held since the last refresh, so
   // lookups that cannot start at any of them are skipped outright.
   Digest digest;
