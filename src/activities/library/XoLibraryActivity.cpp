@@ -102,6 +102,16 @@ void XoLibraryActivity::onEnter() {
   app.on(ACTION_REBUILD, &XoLibraryActivity::rebuildAction, this);
   app.on(ACTION_BACK, &XoLibraryActivity::backAction, this);
   if (RECENT_BOOKS.pruneMissing()) RECENT_BOOKS.saveToFile();
+  // Nothing tells the X4 that books came with the card from a computer. The card
+  // changes while the X4 is off or sleeps, so one look after each start is enough.
+  static bool checked = false;
+  if (!checked) {
+    checked = true;
+    closeFiles();
+    const uint32_t start = millis();
+    xoBuildLibrary(renderer, XoLibraryWork::Check);
+    LOG_INF("LIB", "first look at the card after the start: %u ms", static_cast<unsigned>(millis() - start));
+  }
   openFiles();
   resolvePinned();
   startTab(kRecent);

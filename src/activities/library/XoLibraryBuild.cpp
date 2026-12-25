@@ -33,9 +33,12 @@ bool xoBuildLibrary(GfxRenderer& renderer, const XoLibraryWork work) {
   // 1. The books on the card.
   library::LibraryIndexFile index;
   const auto open = [&] { return index.open(library::libraryIndexPath()) && index.header().metadataEnabled == metadata; };
-  if (work != XoLibraryWork::Missing || library::isLibraryIndexDirty() || !open()) {
+  const bool known = open();
+  // A message costs a refresh of the screen, longer than a look at a few books.
+  const bool quiet = work == XoLibraryWork::Check && known && index.bookCount() <= 200;
+  if (work != XoLibraryWork::Missing || library::isLibraryIndexDirty() || !known) {
     index.close();
-    showPopup();
+    if (!quiet) showPopup();
     library::BuildStats stats;
     if (!library::buildLibraryIndex("/", stats, metadata)) LOG_ERR("LIB", "index build failed");
     if (!open()) return false;
@@ -46,7 +49,7 @@ bool xoBuildLibrary(GfxRenderer& renderer, const XoLibraryWork work) {
   uint32_t t0 = millis();
   if (!Storage.exists(xolib::kListsFile) || !books.open() || books.count() != index.bookCount()) {
     books.close();
-    showPopup();
+    if (!quiet) showPopup();
     xolib::Corrections corrections;
     xolib::BooksBuild build;
     build.count = index.bookCount();
@@ -68,6 +71,7 @@ bool xoBuildLibrary(GfxRenderer& renderer, const XoLibraryWork work) {
     // Each step of the bar is a refresh of the screen: only for much work.
     uint16_t shownAt = 0;
     build.progress = [&](const uint16_t done) {
+      if (build.read >= 3) showPopup();
       if (build.read < shownAt + 40 || build.count == 0) return;
       shownAt = build.read;
       GUI.fillPopupProgress(renderer, popupAt, done * 100 / build.count);
@@ -84,7 +88,7 @@ bool xoBuildLibrary(GfxRenderer& renderer, const XoLibraryWork work) {
   xolib::Lists lists;
   if (lists.open(xoListSettings(), books.stamp())) return true;
   books.close();
-  showPopup();
+  if (!quiet) showPopup();
   t0 = millis();
   const bool ok = xolib::Lists::build(xoListSettings());
   LOG_INF("LIB", "lists.bin: %s, %u ms", ok ? "ok" : "FAILED", static_cast<unsigned>(millis() - t0));

@@ -11,6 +11,7 @@ class GfxRenderer;
 enum class XoLibraryWork : uint8_t {
   Missing,  // only what is missing or belongs to other settings
   Refresh,  // also looks for new, changed and deleted books
+  Check,    // the same, and the message shows only when it takes long
 };
 xolib::ListSettings xoListSettings();
 // Behind a message on the screen, when there is work. The caller holds the render lock and has
