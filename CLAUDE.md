@@ -169,6 +169,17 @@ Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the no
 | First opening after a start, 42 books (2026-12-25): no change; one book more or less | 0.56 s; 1.4 s |
 | 4,096 books | Not measured. In the host test: 28,000 card reads for the lists, thus likely about half a minute. |
 
+**Updates (2026-12-25).** "Check for updates" on the X4 looks only at the releases of `knguyen0125/xoreader` (`src/network/XoRelease.h`). Before, it looked at CrossPoint's, and an update would have replaced XOReader. There is no release yet, and the X4 then says "No update available". XOReader has its own version (`xoRelease::kVersion`, now 0.1.0); `CROSSPOINT_VERSION` is only the base. Test: `test/xo_release/run.sh`. Not tested: a real update over Wi-Fi.
+
+To publish a release (only after Human's approval):
+
+1. Raise `kVersion`, for example to `0.2.0`, and commit.
+2. Build `env:xoreader`.
+3. Publish a GitHub release with the tag `0.2.0`.
+4. Add the firmware to it with the name `xoreader-0.2.0-x3-x4.bin`. With another name, no X4 finds it.
+
+After a merge from CrossPoint, make sure that `OtaUpdater.cpp` still has its `#if XO_ENGINE` parts. "Manage Fonts", the plugin catalog and the default sync server are still those of CrossPoint, on purpose.
+
 **Reading without a wait (2026-12-22).** Chapters are laid out before the reader needs them.
 
 | Topic | How it works |
@@ -249,9 +260,9 @@ Drive the X4 from the Mac: `scripts/x4-drive.py` flashes, records and sends line
 
 ### Device state now
 
-The X4 runs the firmware with formulas and all kinds of JPEG (2026-12-25; copy: `out/x4-backup/xoreader-pictures-formulas.bin`; the ones before: `xoreader-library-check.bin` (`d9c96fb8`), `xoreader-arabic.bin` (`e91a7a34`), `xoreader-hebrew-2.bin` (`5d840ad3`), `xoreader-hebrew.bin` (`f3b1a704`), `xoreader-page-faults.bin` (`269cf354`), `xoreader-library-6.bin` (`e750b3d7`), `xoreader-one-piece.bin` (`7e4df7c3`), `xoreader-free-space.bin` (`1be82417`), `xoreader-shape-once.bin` (`92970140`), `xoreader-fat32.bin` (`432ea36e`), `xoreader-scripts.bin` (`aae9f41b`), `xoreader-marks.bin` (`424ea1a6`), `xoreader-hyphens-ruby.bin` (`3511276f`), `xoreader-stress.bin` (`1b851482`), `xoreader-page-check.bin` (`3480fe19`), `xoreader-dropcaps.bin` (`2ee32eaa`), `xoreader-css21.bin` (`9c3dd23e`), `xoreader-cache-folders.bin`, `xoreader-book-index.bin`, `xoreader-many-files.bin`, `xoreader-clippings-landscape.bin`, `xoreader-text-settings.bin`). It reads its fonts from `/fonts/XO-Bitter-CJK` (built on 2026-12-24, with phonetic and monospace letters; the ones without both are in `/fonts-old-2`). The card also has a font family for Devanagari, Malayalam, Thai, Lao, Khmer, Myanmar, Hebrew, Arabic (`NotoNaskhArabic`) and Urdu (`NotoNastaliqUrdu`; the last three only 14 pt), and `/Test Books`. **Every firmware before `432ea36e` can cut or misread files on a card with reserved FAT32 bits (pitfall 74): do not go back to one of them with this card.** Older firmware needs them in `/xo/fonts` with their old names (`ND_Bitter_M_SC_CJK_14.cpfont`...): move them back first (`CMD:MV`). Older versions: `out/x4-backup/xoreader-pause.bin` (commit `00dcd506`), `xoreader-prepare-ahead.bin` (`7edb8677`), `xoreader-v0.1.0-night-100kb.bin`; CrossPoint 2.1.0: `crosspoint-2.1.0-x3-x4.bin`.
+The X4 runs the firmware with formulas and all kinds of JPEG (2026-12-25; copy: `out/x4-backup/xoreader-own-updates.bin`; the ones before: `xoreader-pictures-formulas.bin` (`889426c0`), `xoreader-library-check.bin` (`d9c96fb8`), `xoreader-arabic.bin` (`e91a7a34`), `xoreader-hebrew-2.bin` (`5d840ad3`), `xoreader-hebrew.bin` (`f3b1a704`), `xoreader-page-faults.bin` (`269cf354`), `xoreader-library-6.bin` (`e750b3d7`), `xoreader-one-piece.bin` (`7e4df7c3`), `xoreader-free-space.bin` (`1be82417`), `xoreader-shape-once.bin` (`92970140`), `xoreader-fat32.bin` (`432ea36e`), `xoreader-scripts.bin` (`aae9f41b`), `xoreader-marks.bin` (`424ea1a6`), `xoreader-hyphens-ruby.bin` (`3511276f`), `xoreader-stress.bin` (`1b851482`), `xoreader-page-check.bin` (`3480fe19`), `xoreader-dropcaps.bin` (`2ee32eaa`), `xoreader-css21.bin` (`9c3dd23e`), `xoreader-cache-folders.bin`, `xoreader-book-index.bin`, `xoreader-many-files.bin`, `xoreader-clippings-landscape.bin`, `xoreader-text-settings.bin`). It reads its fonts from `/fonts/XO-Bitter-CJK` (built on 2026-12-24, with phonetic and monospace letters; the ones without both are in `/fonts-old-2`). The card also has a font family for Devanagari, Malayalam, Thai, Lao, Khmer, Myanmar, Hebrew, Arabic (`NotoNaskhArabic`) and Urdu (`NotoNastaliqUrdu`; the last three only 14 pt), and `/Test Books`. **Every firmware before `432ea36e` can cut or misread files on a card with reserved FAT32 bits (pitfall 74): do not go back to one of them with this card.** Older firmware needs them in `/xo/fonts` with their old names (`ND_Bitter_M_SC_CJK_14.cpfont`...): move them back first (`CMD:MV`). Older versions: `out/x4-backup/xoreader-pause.bin` (commit `00dcd506`), `xoreader-prepare-ahead.bin` (`7edb8677`), `xoreader-v0.1.0-night-100kb.bin`; CrossPoint 2.1.0: `crosspoint-2.1.0-x3-x4.bin`.
 
-**Flash: 97.2 % in use (6,369,533 of 6,553,600 B, 2026-12-25; Hebrew took 24 KB, Arabic 7 KB, pictures and formulas 22 KB).** What could go out, with the size from the map file. Nothing goes without Human's decision:
+**Flash: 97.2 % in use (6,369,671 of 6,553,600 B, 2026-12-25; Hebrew took 24 KB, Arabic 7 KB, pictures and formulas 22 KB).** What could go out, with the size from the map file. Nothing goes without Human's decision:
 
 | Part | Size | Who loses something |
 |---|---|---|

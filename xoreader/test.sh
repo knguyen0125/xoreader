@@ -170,6 +170,10 @@ if [ -d "$ROOT/../.pio/libdeps/xoreader/SdFat" ]; then
   echo "== SD card library"
   "$ROOT/../test/xo_sdfat/run.sh" "" "1 2 3" || fail=1
 fi
+if [ -x "$ROOT/../test/xo_release/run.sh" ]; then
+  echo "== updates"
+  "$ROOT/../test/xo_release/run.sh" || fail=1
+fi
 if [ -x "$ROOT/../test/xo_library/run.sh" ] && ls -d "$ROOT"/../.pio/libdeps/*/ArduinoJson/src >/dev/null 2>&1; then
   echo "== library: authors, series, corrections"
   "$ROOT/../test/xo_library/run.sh" 30 || fail=1

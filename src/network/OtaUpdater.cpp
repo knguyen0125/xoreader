@@ -17,13 +17,20 @@
 
 #include "FirmwareBoardTag.h"
 #include "FirmwareFlasher.h"
+#if XO_ENGINE
+#include "XoRelease.h"
+#endif
 
 namespace {
+#if XO_ENGINE
+constexpr const char* latestReleaseUrl = xoRelease::kLatestUrl;
+#else
 constexpr char latestReleaseUrl[] = "https://api.github.com/repos/crosspoint-reader/crosspoint-reader/releases/latest";
+#endif
 }  // namespace
 
 OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
-  LOG_DBG("OTA", "Checking for update (current: %s)", CROSSPOINT_VERSION);
+  LOG_DBG("OTA", "Checking for update (current: %s)", currentVersion());
 
   // Stream the ~32KB release JSON straight into the parser as it arrives.
   // Buffering the whole body in a std::string would add a growing allocation
@@ -54,7 +61,11 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
       releaseParser.feed(reinterpret_cast<const char*>(data + offset), 1);
       offset++;
       if (releaseParser.foundTag()) {
+#if XO_ENGINE
+        xoRelease::assetName(assetName, sizeof(assetName), releaseParser.getTagName(), assetSuffix);
+#else
         snprintf(assetName, sizeof(assetName), "crosspoint-%s%s.bin", releaseParser.getTagName(), assetSuffix);
+#endif
         releaseParser.setFirmwareAssetName(assetName);
         assetNameSet = true;
       }
@@ -62,6 +73,12 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
     if (offset < len) releaseParser.feed(reinterpret_cast<const char*>(data + offset), len - offset);
     return true;
   });
+#if XO_ENGINE
+  if (!ok && HttpDownloader::lastStatus() == 404) {
+    LOG_INF("OTA", "XOReader has no release yet");
+    return NO_UPDATE;
+  }
+#endif
   if (!ok) {
     LOG_ERR("OTA", "Release check fetch failed");
     return HTTP_ERROR;
@@ -91,7 +108,18 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
   return OK;
 }
 
+const char* OtaUpdater::currentVersion() {
+#if XO_ENGINE
+  return xoRelease::kVersion;
+#else
+  return CROSSPOINT_VERSION;
+#endif
+}
+
 bool OtaUpdater::isUpdateNewer() const {
+#if XO_ENGINE
+  return updateAvailable && xoRelease::isNewer(latestVersion.c_str());
+#else
   if (!updateAvailable || latestVersion.empty() || latestVersion == CROSSPOINT_VERSION) {
     return false;
   }
@@ -132,6 +160,7 @@ bool OtaUpdater::isUpdateNewer() const {
   }
 
   return false;
+#endif
 }
 
 const std::string& OtaUpdater::getLatestVersion() const { return latestVersion; }
