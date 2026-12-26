@@ -25,6 +25,9 @@
 #include "fontIds.h"
 #include "util/BookCacheUtils.h"
 #include "util/BookmarkUtil.h"
+#if XO_ENGINE
+#include "activities/library/XoMarks.h"
+#endif
 
 namespace fui = freeink::ui;
 
@@ -542,6 +545,9 @@ void FileBrowserActivity::renameSelectedFile(const std::string& oldPath, const s
 
   sleepImageChanged(newPath.c_str());
   RECENT_BOOKS.updatePath(oldPath, newPath, oldCachePath, newCachePath);
+#if XO_ENGINE
+  xoMarkMoved(oldPath, newPath);
+#endif
   if (APP_STATE.openEpubPath == oldPath) {
     APP_STATE.openEpubPath = newPath;
     if (!APP_STATE.saveToFile()) LOG_ERR("FileBrowser", "Failed to save renamed open-book path");

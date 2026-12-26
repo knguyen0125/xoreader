@@ -70,6 +70,9 @@
 #include "util/BookmarkUtil.h"
 #include "util/ButtonNavigator.h"
 #include "util/ScreenshotUtil.h"
+#if XO_ENGINE
+#include "activities/library/XoMarks.h"
+#endif
 
 namespace {
 // The X4 Pro and X4 Classic carry the X4's panel but sit outside isXteinkDevice()
@@ -222,6 +225,9 @@ void moveFinishedBookToReadFolder(const std::string& srcPath, const std::string&
   }
 
   RECENT_BOOKS.updatePath(srcPath, dstPath, oldCachePath, cacheMoved ? newCachePath : oldCachePath);
+#if XO_ENGINE
+  xoMarkMoved(srcPath, dstPath);
+#endif
   syncEngine::sleepBookMoved(srcPath, dstPath);
   if (APP_STATE.openEpubPath == srcPath) {
     APP_STATE.openEpubPath = dstPath;
@@ -947,6 +953,11 @@ void EpubReaderActivity::loop() {
   clearEndOfBookOptionsIfNeeded();
 
   if (SETTINGS.removeReadBooksFromRecents) {
+#if XO_ENGINE
+    // The render task reads the list for the end of the book.
+    std::optional<RenderLock> lock;
+    if (atEndOfBook != recentsEntryRemoved) lock.emplace();
+#endif
     if (atEndOfBook && !recentsEntryRemoved) {
       recentsEntryRemoved = RECENT_BOOKS.removeByPath(epub->getPath());
     } else if (!atEndOfBook && recentsEntryRemoved) {
@@ -1556,6 +1567,9 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
           uint16_t backupSpine = currentSpineIndex;
           uint16_t backupPage = section->currentPage;
           uint16_t backupPageCount = section->pageCount;
+#if XO_ENGINE
+          xoKeepPlace(epub->getPath(), (getProgressBasisPoints() + 50) / 100, false);
+#endif
           section.reset();
           epub->clearCache();
           epub->setupCacheDir();

@@ -230,13 +230,11 @@ struct ListsBuilder {
     sort(items.get(), count, 0, [&](const uint16_t p, std::string& key) {
       if (kind == List::Series) {
         const BookDetails& d = book(pairs[p].book);
-        key = library::fold(withoutArticle(d.series, d.language));
-        if (key.empty()) key = "\x02" + d.series;
+        key = seriesGroupKey(d.series, d.language);
       } else if (pairs[p].who == kNobody) {
         key = "\x01";
       } else {
-        key = personKey(authorOf(pairs[p]));
-        if (key.empty()) key = "\x02" + authorOf(pairs[p]);
+        key = personGroupKey(authorOf(pairs[p]));
       }
     });
     for (uint32_t i = 0; i < count && !failed;) {

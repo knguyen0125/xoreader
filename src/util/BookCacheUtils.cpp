@@ -10,6 +10,9 @@
 #include <cstring>
 
 #include "ClippingStore.h"
+#if XO_ENGINE
+#include "activities/library/XoMarks.h"
+#endif
 
 bool isBookCacheDirectoryName(const char* name) {
   if (!name) {
@@ -26,6 +29,9 @@ bool isBookCacheDirectoryName(const char* name) {
 }
 
 void clearBookCache(const std::string& path) {
+#if XO_ENGINE
+  xoForgetMark(path);
+#endif
   if (FsHelpers::hasReflowableBookExtension(path)) {
     Epub(path, "/.crosspoint").clearCache();
   } else if (FsHelpers::hasXtcExtension(path)) {

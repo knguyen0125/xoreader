@@ -23,7 +23,7 @@ import argparse, glob, os, struct, subprocess, sys, time, zlib
 
 
 SCREENS = {b"XoEditDetails", b"XoPickName", b"SeriesNumber", b"Home", b"EpubReader", b"EpubReaderMenu", b"EpubReaderChapterSelection", b"XoPanel", b"XoPrepare",
-           b"Library", b"FileBrowser", b"Settings", b"SettingsList",
+           b"Library", b"Confirmation", b"FileBrowser", b"Settings", b"SettingsList",
            b"TextSettings", b"EpubReaderClippings", b"EpubReaderBookmarks", b"DictionaryDefinition", b"QrDisplay"}
 
 

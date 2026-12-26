@@ -23,6 +23,7 @@
 #include "SdCardFontSystem.h"
 #include "XtcReaderActivity.h"
 #include "activities/RenderLock.h"
+#include "activities/library/XoMarks.h"
 #include "sync/ReadingSessionLog.h"
 #include "util/PluginEvents.h"
 
@@ -119,6 +120,11 @@ void ReaderActivity::onExit() {
   // allocates: objects placed in the gaps between the engine's blocks split
   // the heap's large free piece (114 KB -> 45 KB), and the next book did
   // not fit.
+  if (bookRemembered) {
+    const ScreenshotInfo info = getScreenshotInfo();
+    const bool end = isAtEndOfBook();
+    xoKeepPlace(bookPath, end ? 100 : info.totalPages > 0 ? (getProgressBasisPoints() + 50) / 100 : -1, info.endProgressPercent == 100);
+  }
   XoReaderBook::close();
   sdFontSystem.useUiScripts(renderer);
 #endif

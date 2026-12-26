@@ -261,4 +261,14 @@ std::string seriesNumberText(const int32_t number) {
   return out;
 }
 
+std::string seriesGroupKey(const std::string_view series, const std::string_view language) {
+  std::string key = library::fold(withoutArticle(series, language));
+  return key.empty() ? "\x02" + std::string(series) : key;
+}
+
+std::string personGroupKey(const std::string_view name) {
+  std::string key = personKey(name);
+  return key.empty() ? "\x02" + std::string(name) : key;
+}
+
 }  // namespace xolib

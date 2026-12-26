@@ -15,6 +15,9 @@
 #include "fontIds.h"
 #include "util/ButtonNavigator.h"
 #include "util/NextBookFinder.h"
+#if XO_ENGINE
+#include "activities/library/XoMarks.h"
+#endif
 
 namespace fui = freeink::ui;
 
@@ -35,7 +38,18 @@ void EndOfBookOptions::loadOnce(const std::string& currentBookPath) {
     return;
   }
   folder = FsHelpers::extractFolderPath(currentBookPath);
+#if XO_ENGINE
+  names.clear();
+  for (XoSuggestion& s : xoSuggestBooks(currentBookPath, MAX_SUGGESTIONS)) {
+    const size_t i = names.size();
+    rowTitles[i] = std::move(s.title);
+    rowDetails[i] = std::move(s.detail);
+    rowProgress[i] = std::move(s.progress);
+    names.push_back(std::move(s.path));
+  }
+#else
   names = NextBookFinder::findNextBooks(currentBookPath, MAX_SUGGESTIONS);
+#endif
   selector.store(0, std::memory_order_relaxed);
   if (!names.empty()) {
     // One-time app setup on the render task, before the first render/route.
@@ -55,9 +69,17 @@ void EndOfBookOptions::buildRowItems() {
   rowCount = 0;
   for (const auto& name : names) {
     if (rowCount >= MAX_ROWS) break;
+#if XO_ENGINE
+    rowLabels[rowCount] = rowTitles[rowCount].empty() ? displayName(name.substr(name.rfind('/') + 1)) : rowTitles[rowCount];
+#else
     rowLabels[rowCount] = displayName(name);
+#endif
     fui::ListItem item;
     item.label = rowLabels[rowCount].c_str();
+#if XO_ENGINE
+    if (!rowDetails[rowCount].empty()) item.subtitle = rowDetails[rowCount].c_str();
+    if (!rowProgress[rowCount].empty()) item.value = rowProgress[rowCount].c_str();
+#endif
     item.actionValue = static_cast<int16_t>(rowCount);
     rowItems[rowCount] = item;
     rowCount++;
@@ -78,6 +100,9 @@ std::string EndOfBookOptions::fullPath(const size_t index) const {
   if (index >= names.size()) {
     return {};
   }
+#if XO_ENGINE
+  return names[index];
+#endif
   return folder == "/" ? "/" + names[index] : folder + "/" + names[index];
 }
 
@@ -176,20 +201,15 @@ void EndOfBookOptions::buildListScreen(UiScreen& screen) {
   props.selectedIndex = static_cast<int16_t>(selector.load(std::memory_order_relaxed));
   props.action = ACTION_ROW;
   props.inputMask = fui::InputTouch;  // physical buttons stay in handleMenuInput()
+#if XO_ENGINE
+  props.balanceWrappedLabelWithValue = false;
+  screen.syncListViewport(nav, props, static_cast<int>(rowCount));
+#endif
   screen.list(props);
 }
 
-void EndOfBookOptions::render(GfxRenderer& renderer, const MappedInputManager& input) {
+void EndOfBookOptions::drawTitles(GfxRenderer& renderer) {
   const auto& metrics = UITheme::getInstance().getMetrics();
-
-  if (!menuActive()) {
-    // No suggestions: the historical plain end screen. 3/8 of the screen height matches
-    // the previous fixed position on the 480x800 panel and scales to other resolutions.
-    renderer.drawCenteredText(UI_12_FONT_ID, renderer.getScreenHeight() * 3 / 8, tr(STR_END_OF_BOOK), true,
-                              EpdFontFamily::BOLD);
-    return;
-  }
-
   // Suggestion menu: title, list (+ Home entry) and button hints. The hints are drawn at
   // the physical front buttons, which is a logical side/top edge in the rotated
   // orientations — lay out inside the safe area so nothing hides behind them. Vertical
@@ -201,11 +221,34 @@ void EndOfBookOptions::render(GfxRenderer& renderer, const MappedInputManager& i
 
   UITheme::drawCenteredText(renderer, safe, UI_12_FONT_ID, titleY, tr(STR_END_OF_BOOK), true, EpdFontFamily::BOLD);
   UITheme::drawCenteredText(renderer, safe, UI_10_FONT_ID, subtitleY, tr(STR_EOB_CONTINUE_WITH));
+}
+
+void EndOfBookOptions::render(GfxRenderer& renderer, const MappedInputManager& input) {
+  if (!menuActive()) {
+    // No suggestions: the historical plain end screen. 3/8 of the screen height matches
+    // the previous fixed position on the 480x800 panel and scales to other resolutions.
+    renderer.drawCenteredText(UI_12_FONT_ID, renderer.getScreenHeight() * 3 / 8, tr(STR_END_OF_BOOK), true,
+                              EpdFontFamily::BOLD);
+    return;
+  }
+
+  drawTitles(renderer);
 
   // The list renders through the FreeInkApp so its rows register touch hit
   // rects; renderUi re-derives the device context, picking up any rotation
   // since construction (reader menu rotate).
+#if XO_ENGINE
+  // Once for each drawing: the passes below correct the place that the first one chose.
+  nav.requestSelection(static_cast<int>(selector.load(std::memory_order_relaxed)));
+#endif
   renderUi();
+#if XO_ENGINE
+  for (int pass = 0; pass < 8 && nav.consumeRebuildNeeded(); ++pass) {
+    renderer.clearScreen();
+    drawTitles(renderer);
+    renderUi();
+  }
+#endif
 
   const auto labels = input.mapLabels(tr(STR_BACK), tr(STR_OPEN), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);

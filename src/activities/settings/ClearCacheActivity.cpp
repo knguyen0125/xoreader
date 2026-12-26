@@ -9,6 +9,9 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/BookCacheUtils.h"
+#if XO_ENGINE
+#include <XoShelf.h>
+#endif
 
 void ClearCacheActivity::onEnter() {
   Activity::onEnter();
@@ -121,6 +124,9 @@ void ClearCacheActivity::clearCache() {
     }
   }
   root.close();
+#if XO_ENGINE
+  xolib::Shelf::forgetProgress();  // the places were in these folders
+#endif
 
   LOG_DBG("CLEAR_CACHE", "Cache cleared: %d removed, %d failed", clearedCount, failedCount);
 

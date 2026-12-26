@@ -17,7 +17,11 @@ class EndOfBookOptions : private UiAppHost {
  public:
   enum class Action { None, Redraw, OpenBook, GoHome, LastPage };
 
+#if XO_ENGINE
+  static constexpr size_t MAX_SUGGESTIONS = 5;
+#else
   static constexpr size_t MAX_SUGGESTIONS = 3;
+#endif
 
   explicit EndOfBookOptions(GfxRenderer& renderer);
 
@@ -65,6 +69,12 @@ class EndOfBookOptions : private UiAppHost {
   static constexpr size_t MAX_ROWS = MAX_SUGGESTIONS + 1;  // + the trailing "Home" row
   std::string rowLabels[MAX_ROWS];
   freeink::ui::ListItem rowItems[MAX_ROWS]{};
+#if XO_ENGINE
+  // XOReader: `names` has complete paths, and the rows show titles (XoMarks.h).
+  std::string rowTitles[MAX_SUGGESTIONS], rowDetails[MAX_SUGGESTIONS], rowProgress[MAX_SUGGESTIONS];
+  freeink::ui::ListNav nav;  // two lines for a book: in landscape not all rows fit
+#endif
+  void drawTitles(GfxRenderer& renderer);
   size_t rowCount = 0;
   void buildRowItems();
 

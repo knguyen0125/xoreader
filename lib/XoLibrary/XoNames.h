@@ -37,6 +37,9 @@ std::string personKey(std::string_view name);
 // "Nguyễn Ánh" are two people. "Lê Văn Hoà" and "Lê Văn Hòe" are one.
 std::string marksOf(std::string_view name);
 bool hasMarks(std::string_view name);
+// Equal for the books of one series, and for the books of one person: the groups of the Library.
+std::string seriesGroupKey(std::string_view series, std::string_view language);
+std::string personGroupKey(std::string_view name);
 
 // Hundredths, so that 7.1 is exact. kNoNumber when the text has none.
 constexpr int32_t kNoNumber = INT32_MIN;

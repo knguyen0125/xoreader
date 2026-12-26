@@ -3,6 +3,7 @@
 #include <LibraryIndexFile.h>
 #include <XoBooks.h>
 #include <XoLists.h>
+#include <XoShelf.h>
 
 #include <memory>
 #include <string>
@@ -131,6 +132,8 @@ class XoLibraryActivity final : public UiTabListActivity {
 
   std::vector<freeink::ui::ListItem> items_;
   std::vector<std::string> labels_, subtitles_, values_;
+  std::vector<uint64_t> hashes_;  // of the books in the rows
+  std::vector<xolib::ShelfMark> marks_;
   bool lockConfirm_ = false, lockBack_ = false;
   OptionPopup popup_;
 };

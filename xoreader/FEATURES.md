@@ -84,6 +84,8 @@ Only the note is laid out, not its chapter. This matters for books with hundreds
 |---|---|---|
 | Series | A tab of its own, the books in the order of their numbers | - |
 | Authors | Letter, author, books. A book with two authors shows under both. | Authors with their books |
+| Progress | Each row shows it in % | - |
+| After the last page | The next book of the series, then the same author, books in progress, and files of the folder | The next files of the folder |
 | Sort | Authors by first or last name. "The, A, An" kept, skipped or at the end, for series and titles. | Authors by last name |
 | Wrong details in a book | "Edit Details" on the device: title, author, series and number. The book file does not change. | Only on a computer |
 

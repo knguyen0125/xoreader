@@ -3,9 +3,13 @@
 #include <Epub.h>
 #include <FsHelpers.h>
 #include <HalStorage.h>
+#include <LibraryFormat.h>
 #include <Logging.h>
 #include <Memory.h>
 #include <Xtc.h>
+#if XO_ENGINE
+#include <XoShelf.h>
+#endif
 
 #include <algorithm>
 
@@ -16,6 +20,13 @@ uint32_t readLe32(const uint8_t* p) {
 }  // namespace
 
 int loadBookProgress(const std::string& path) {
+#if XO_ENGINE
+  // progress.bin of a finished book has its last page: 99 %.
+  const uint64_t hash = library::clixPathHash(path.data(), path.size());
+  xolib::ShelfMark mark;
+  xolib::Shelf::find(&hash, &mark, 1);
+  if (mark.finished()) return 100;
+#endif
   uint8_t data[10]{};
   if (FsHelpers::hasReflowableBookExtension(path)) {
     // Metadata objects exceed the stack budget; only the featured book is loaded, once per entry.

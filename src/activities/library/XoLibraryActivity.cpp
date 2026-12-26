@@ -21,6 +21,7 @@
 #include "MappedInputManager.h"
 #include "XoEditDetailsActivity.h"
 #include "XoLibraryBuild.h"
+#include "XoMarks.h"
 #include "activities/reader/XoPrepareActivity.h"
 #include "activities/util/ConfirmationActivity.h"
 #include "activities/util/KeyboardEntryActivity.h"
@@ -112,6 +113,7 @@ void XoLibraryActivity::onEnter() {
     xoBuildLibrary(renderer, XoLibraryWork::Check);
     LOG_INF("LIB", "first look at the card after the start: %u ms", static_cast<unsigned>(millis() - start));
   }
+  xoMarkRecentBooks(renderer);
   openFiles();
   resolvePinned();
   startTab(kRecent);
@@ -712,6 +714,8 @@ void XoLibraryActivity::buildRows(UiScreen& screen) {
   props.labelText = screen.theme().bodyText;
   props.labelText.maxLines = 2;
   props.rowGap = std::max<int16_t>(screen.theme().listRowGap, 6);
+  props.balanceWrappedLabelWithValue = false;  // a title uses all the width before "45%"
+  const bool books = view() != View::Letters && view() != View::Names;
   syncTabListViewport(screen, props);
 
   const size_t cap = static_cast<size_t>(nav.visibleRows > 0 ? nav.visibleRows : 1) + 1;
@@ -725,6 +729,8 @@ void XoLibraryActivity::buildRows(UiScreen& screen) {
   };
   const xolib::ListSettings sorted = xoListSettings();
   const int first = props.topIndex;
+  const auto hashOf = [](const std::string& path) { return library::clixPathHash(path.data(), path.size()); };
+  hashes_.assign(cap, 0);
   for (int row = first; row < count && items_.size() < cap; ++row) {
     const size_t i = items_.size();
     std::string &label = labels_[i], &subtitle = subtitles_[i], &value = values_[i];
@@ -744,10 +750,11 @@ void XoLibraryActivity::buildRows(UiScreen& screen) {
       if (tab_ == kSeries && books_.read(lists_.rowBook(list(), name.first), entry_)) subtitle = authorsOf(entry_.shown);
       isBook = false;
     } else if (row < pinnedCount()) {
-      if (const RecentBook* book = storeBook(row)) label = book->title, subtitle = book->author;
+      if (const RecentBook* book = storeBook(row)) label = book->title, subtitle = book->author, hashes_[i] = hashOf(book->path);
     } else if (const int b = bookAt(row); b >= 0) {
       if (books_.isOpen() && books_.read(static_cast<uint16_t>(b), entry_)) {
         const xolib::BookDetails& d = entry_.shown;
+        hashes_[i] = entry_.pathHash;
         const bool byTitle = view() == View::Titles || view() == View::Books;
         label = byTitle ? article(d, d.title, sorted.titleSort) : d.title;
         if (view() == View::Books && tab_ == kSeries) {
@@ -763,6 +770,7 @@ void XoLibraryActivity::buildRows(UiScreen& screen) {
         if (index_.readRecord(static_cast<uint16_t>(b), record)) {
           if (!index_.readTitle(record, label) || label.empty()) index_.readName(record, label);
           index_.readAuthor(record, subtitle);
+          if (std::string path; index_.readPath(record, path)) hashes_[i] = hashOf(path);
         }
       }
     }
@@ -773,6 +781,15 @@ void XoLibraryActivity::buildRows(UiScreen& screen) {
     if (!value.empty()) item.value = value.c_str();
     item.actionValue = static_cast<int16_t>(row);
     items_.push_back(item);
+  }
+  if (books) {
+    marks_.resize(cap);
+    xolib::Shelf::find(hashes_.data(), marks_.data(), items_.size());
+    for (size_t i = 0; i < items_.size(); ++i) {
+      if (!marks_[i].opened()) continue;
+      values_[i] = std::to_string(marks_[i].percent) + "%";
+      items_[i].value = values_[i].c_str();
+    }
   }
   props.items = items_.data();
   props.itemsWindowFirst = static_cast<uint16_t>(first);
