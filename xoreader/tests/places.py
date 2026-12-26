@@ -57,7 +57,9 @@ def spine(z):
     ns = {"c": "urn:oasis:names:tc:opendocument:xmlns:container", "o": "http://www.idpf.org/2007/opf"}
     opf = ET.fromstring(z.read("META-INF/container.xml")).find(".//c:rootfile", ns).get("full-path")
     root = ET.fromstring(z.read(opf))
-    items = {i.get("id"): i.get("href") for i in root.findall(".//o:manifest/o:item", ns)}
+    items = {}
+    for i in root.findall(".//o:manifest/o:item", ns):
+        items.setdefault(i.get("id"), i.get("href"))  # the first one, as the engine, when a book uses a name twice
     base = posixpath.dirname(opf)
     return [posixpath.normpath(posixpath.join(base, urllib.parse.unquote(items[r.get("idref")])))
             for r in root.findall(".//o:spine/o:itemref", ns)]

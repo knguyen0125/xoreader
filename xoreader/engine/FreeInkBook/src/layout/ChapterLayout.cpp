@@ -2086,7 +2086,8 @@ class LayoutEngine : public XmlHandler {
   bool finish() {
     if (failed_) return false;
     flushParagraph();
-    if (runCount_ > 0 || imageCount_ > 0) emitPage(false);  // no next page: a heading at the end stays here
+    // No next page: a heading at the end stays here. Only spaces (&nbsp;) get no page of their own.
+    if (runCount_ > 0 || imageCount_ > 0) emitPage(pageCount_ > 0 && noInk());
     return !failed_;
   }
 
@@ -5298,7 +5299,7 @@ class LayoutEngine : public XmlHandler {
   void forcePageBreak() {
     if (runCount_ == 0 && imageCount_ == 0) return;
     keep_.on = false;
-    emitPage(false);
+    emitPage(noInk());
     carryBeforePx_ = 0;
     para_.spaceBeforePct = 0;
     forcedTop_ = true;
@@ -5584,9 +5585,10 @@ class LayoutEngine : public XmlHandler {
   }
 
   // Only spaces (&nbsp;) are on this page, for example above a large margin.
-  bool noInk() const {
-    if (imageCount_ > 0 || tableDepth_ > 0) return false;
-    for (uint16_t k = 0; k < runCount_; ++k) {
+  bool noInk() const { return noInk(runCount_, imageCount_); }
+  bool noInk(uint16_t runs, uint16_t images) const {  // of the first ones
+    if (images > 0 || tableDepth_ > 0) return false;
+    for (uint16_t k = 0; k < runs; ++k) {
       if (runs_[k].letterSpacingQ == kShapedRun || (runs_[k].styleFlags & (StyleUnderline | kStyleLineThrough)) != 0) return false;
       for (uint32_t i = 0; i < runs_[k].len;) {
         const uint32_t cp = decodeUtf8(runs_[k].text, runs_[k].len, i);
@@ -5614,6 +5616,7 @@ class LayoutEngine : public XmlHandler {
     }
     Mark tail;
     const bool moves = mayMove && tailMark(&tail);
+    if (moves) keepLines(&tail);
     for (uint8_t k = 0; k < boxCount_; ++k) {  // the side lines of open blocks
       Box& b = boxes_[k];
       if (moves && b.page == pageCount_ && b.run >= tail.run && b.image >= tail.image) {
@@ -5642,11 +5645,26 @@ class LayoutEngine : public XmlHandler {
     const uint32_t firstChar = pageFirstChar_;
     Page page{runs_, moves ? tail.run : runCount_, images_, moves ? tail.image : imageCount_,
               links_, moves ? tail.link : linkCount_, pageCount_, pageCharStart_, pageFirstChar_};
+    // A title moves, and only spaces are left: then it moves to the top of this page.
+    const bool noPage = moves && noInk(tail.run, tail.image);
     ++pageCount_;
-    if (!sink_.onPage(page)) stopParse = true;
+    if (!noPage && !sink_.onPage(page)) stopParse = true;
     pageArena_.reset();
     if (moves) {
       moveTail(tail, firstChar);
+      if (noPage) {
+        eachMark([&](Mark& m) {
+          if (m.on && m.page == pageCount_) --m.page;
+        });
+        for (uint8_t k = 0; k < boxCount_; ++k) {
+          if (boxes_[k].page == pageCount_) --boxes_[k].page;
+        }
+        for (auto& f : float_) {
+          if (f.page == pageCount_) --f.page;
+        }
+        if (dropCapPage_ == pageCount_) --dropCapPage_;
+        if (--pageCount_ == 0) pageCharStart_ = 0;
+      }
     } else {
       runCount_ = 0;
       imageCount_ = 0;
@@ -5657,6 +5675,39 @@ class LayoutEngine : public XmlHandler {
     if (tableDepth_ > 0) {
       tableRepeatHeader();  // XOReader
       for (uint8_t d = 0; moves && d < tableDepth_ && d < kMaxTables; ++d) tables_[d].pageTopY = pageY_;
+    }
+  }
+
+  // The lines of a closed block can stand behind the mark in the list, but above the
+  // part that moves. They stay on this page, and a side line across the border is on both.
+  void keepLines(Mark* tail) {
+    for (uint16_t j = tail->image; j < imageCount_; ++j) {
+      const PageImage line = images_[j];
+      if (line.y >= tail->topY || strncmp(line.href, kRuleNames[0], 8) != 0) continue;
+      const bool goesOn = line.y + line.height > tail->topY;
+      if (goesOn && !isRuleName(line.href)) continue;  // of a table: see tablePageBreak
+      const uint16_t at = tail->image;
+      uint16_t last = j;  // the ones from `at` to here get a place later
+      if (goesOn) {
+        images_[j].height = static_cast<uint16_t>(line.y + line.height - tail->topY);
+        images_[j].y = tail->topY;
+        if (imageCount_ >= kMaxImagesPerPage) continue;
+        last = imageCount_++;
+      }
+      memmove(images_ + at + 1, images_ + at, (last - at) * sizeof(PageImage));
+      images_[at] = line;
+      if (goesOn) images_[at].height = static_cast<uint16_t>(tail->topY - line.y);
+      const auto later = [at, last](uint16_t* image) {
+        if (*image >= at && *image <= last) ++*image;
+      };
+      for (uint8_t o = 0; o < boxCount_; ++o) {
+        if (boxes_[o].page == pageCount_) later(&boxes_[o].image);
+      }
+      eachMark([&](Mark& m) {
+        if (m.on && m.page == pageCount_) later(&m.image);
+      });
+      ++tail->image;
+      j = last > j ? static_cast<uint16_t>(j + 1) : j;
     }
   }
 

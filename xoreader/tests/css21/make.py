@@ -421,6 +421,21 @@ h3.plain { font-size: initial; font-weight: initial; margin: initial } .h { text
 """)
 
 
+# A heading that moves to the next page must not take the lines of the box before it.
+# The empty heading in the box (a caption without text) marks a place before the lines.
+CHAPTERS["boxends"] = (".b { border: 1px solid; padding: .3em } .d { border-bottom: 2px dashed; border-left: 2px solid; padding: .3em } h3 { margin: .5em 0 }", """
+<p class="x">Expected: each box has all its lines, also when it ends a page. No line stands alone at the top of a page.</p>""" + "".join(
+    '<div class="%s"><p>%s</p><h6></h6></div>\n<h3>Heading %d</h3>\n<p>%s</p>\n' % ("bd"[k % 2], "A box with some text in it. " * (1 + k * 5 % 13), k, "The text below the heading. " * (3 + k * 3 % 7)) for k in range(26)))
+
+# Spaces that do not fit on a page, before a page break and at the end of the chapter.
+CHAPTERS["blank"] = (".all { height: 100%; margin-bottom: 200em } .new { page-break-before: always } .s { font-size: 2em } .o { page-break-before: always; margin-top: 10em } .g { border-top: 20px solid; padding: 10px 0 } .g h1 { font-size: 2.75em; margin: .5em 0 1em 0 }", """
+<p class="x">Expected: no page is empty.</p><p class="all">Page 1.</p><p class="s">&#160;</p><div class="new s">&#160;</div><p class="new all">Page 2.</p>
+<p class="s">&#160;</p><p class="new all">Page 3, the last one.</p><p class="s">&#160;</p><p class="s">&#160;</p>
+<div class="o">&#160;</div><div class="g"><h1>A Long Title that Goes to the Next Page</h1>
+<p>""" + LONG + """</p></div><div class="o">&#160;</div><div class="g"><h1>Title</h1>
+<p>Text.</p></div>""")
+
+
 def main():
     entries = [("META-INF/container.xml",
                 '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>'
