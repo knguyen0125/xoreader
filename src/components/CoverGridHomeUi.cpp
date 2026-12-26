@@ -288,7 +288,11 @@ void CoverGridHomeUi::drawGrid(UiScreen& screen) {
 }
 
 void CoverGridHomeUi::drawTabs(UiScreen& screen, fui::Rect rect) {
+#if XO_ENGINE
+  static constexpr const uint8_t* ICONS[] = {LibraryIcon, FolderIcon, BlocksIcon, TransferIcon, Settings2Icon};
+#else
   static constexpr const uint8_t* ICONS[] = {FolderIcon, LibraryIcon, BlocksIcon, TransferIcon, Settings2Icon};
+#endif
   int count = 0;
   for (int i = 0; i < 5; ++i) {
     if (i == 2 && slotTab == SlotTab::NONE) continue;
