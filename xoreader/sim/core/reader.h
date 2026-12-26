@@ -345,6 +345,12 @@ class Reader {
     const ChapterInfo& c = chapters_[index];
     return c.laidOut && (!c.partial || c.status != BookStatus::Ok);  // a failed one: no second try
   }
+  // Chapters of which nobody knows that their text and images are prepared. Reads no file.
+  size_t unpreparedChapters() const {
+    size_t n = 0;
+    for (size_t i = 0; i < chapters_.size(); ++i) n += !readyBit(i);
+    return n;
+  }
   // True when layoutChapter(index) needs no layout: done, or a cache file exists.
   bool chapterReady(size_t index) {
     const ChapterInfo& c = chapters_[index];
@@ -447,6 +453,11 @@ class Reader {
   size_t oldPagesAt_ = 0;              // removeOldPages: the next chapter
   void loadReadyFile();
   void saveReadyFile();
+  void setReadyBit(size_t i) {
+    if (i / 8 >= readyBits_.size() || readyBit(i)) return;
+    readyBits_[i / 8] |= static_cast<uint8_t>(1u << (i % 8));
+    readyChanged_ = true;
+  }
   bool readyBit(size_t i) const { return i / 8 < readyBits_.size() && (readyBits_[i / 8] >> (i % 8) & 1) != 0; }
   class CacheFileSource : public freeink::book::BookSource {
    public:

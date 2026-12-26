@@ -367,6 +367,10 @@ int main(int argc, char** argv) {
   fclose(f);
   printf("%s: %zu chapters (%u ok, %u failed), %u pages, layout %.0f ms, %u PNG -> %s\n", baseName(bookPath).c_str(),
          reader.chapterCount(), okChapters, failedChapters, totalPages, totalMs, written, bookDir.c_str());
+  // ready.bin must know it too: the Library shows which books are ready.
+  if (interruptSeed != 0 && failedChapters == 0 && reader.unpreparedChapters() > 0) {
+    fprintf(stderr, "in ready.bin, one of %zu chapters is not prepared\n", reader.unpreparedChapters());
+  }
   if (interruptSeed != 0) reader.removeOldPages([&] { return rand() % 4 == 0; }), reader.removeOldPages({});
   if (interruptSeed != 0) printf("  interrupts: %u, %u of them pauses; early pages: %u differ\n", interrupts, pauses, earlyDiff);
   if (crosspoint) {

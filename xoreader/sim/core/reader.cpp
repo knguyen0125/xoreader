@@ -752,10 +752,7 @@ Reader::Prepared Reader::prepareChapter(size_t index, const std::function<bool()
     result = prepareImages(index);
   }
   interrupt_ = nullptr;
-  if (result == Prepared::Done && info.imagesReady && !readyBit(index) && index / 8 < readyBits_.size()) {
-    readyBits_[index / 8] |= static_cast<uint8_t>(1u << (index % 8));
-    readyChanged_ = true;
-  }
+  if (result == Prepared::Done && info.imagesReady) setReadyBit(index);
   return result;
 }
 
@@ -882,7 +879,10 @@ Reader::Prepared Reader::prepareImages(size_t index) {
 }
 
 void Reader::endPrepare() {
-  if (!preparing_) return;
+  if (!preparing_) {
+    if (!interrupted_) saveReadyFile();  // a chapter without images that the reader opened
+    return;
+  }
   preparing_ = false;
   if (options_.leanMemory && build_ == nullptr) endLean();
   if (!interrupted_) saveReadyFile();  // else the next time: the reader waits for a page
@@ -1118,7 +1118,10 @@ void Reader::finishBuild(BookStatus status, bool stopped) {
     saved = b.writer.finish();
     if (saved) {
       info.partial = false;
-      if (!b.hasImages) info.imagesReady = true;
+      if (!b.hasImages) {
+        info.imagesReady = true;
+        setReadyBit(b.index);  // also when the reader waited for this layout: nobody prepares it again
+      }
     }
   } else if (status == BookStatus::Ok && stopped && built > before) {
     b.writer.setTotalChars(0);
