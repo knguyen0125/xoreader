@@ -59,9 +59,9 @@ The X4 has too little memory for the design tables of a font. So the [font build
 | Drop caps | Letters in their real size, over two lines, with marks as in Ế and tails as in Q | A letter of the text font, enlarged by the device |
 | Notes, headings and drop caps | Each has a font file in its size | The nearest size |
 | Code | Monospace letters | The text font. Fonts of the book only on devices with more memory. |
-| Fonts from the internet | TTF and OTF files on the X4, in every size, with real small capitals and drop caps. Copy them into the folder `fonts`: a folder for each font is not necessary. For a variable font, you choose the weight of the text and of bold. The font in the firmware is one of these too. | Not on the X4: the files need another program first |
+| Fonts from the internet | TTF and OTF files on the X4, in every size, with real small capitals and drop caps. Copy them into the folder `fonts`: a folder for each font is not necessary. For a variable font, you choose the weight of the text and of bold. The font in the firmware is one of these too. | On the X4 only fonts that a computer converted |
 | Hyphens | 14 languages: also Dutch, Danish and Norwegian | 11 languages |
-| A font for each script | One font for reading, another for Chinese, for Khmer, for Arabic... The X4 finds them on the card and loads one only when a book has such letters. Titles in menus and in the Library use them too. | One font at a time |
+| A font for each script | One font for reading, another for Chinese, for Khmer, for Arabic... The X4 finds them on the card and loads one only when a book has such letters. Titles in menus and in the Library use them too. | One font for all letters |
 | Thai, Lao, Khmer, Myanmar | Yes, with a font family for the script and its word list | - |
 | Indic scripts | Yes, with CrossPoint's shaper | Yes |
 | Hebrew | Yes, with vowel points, and lists, tables and drop caps from the right. A font family for the card. | Yes. Its lists and tables were not compared. |

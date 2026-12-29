@@ -63,7 +63,7 @@ constexpr const char* kSample =
     "<p>Nobody answered her for 25 minutes.</p>";
 constexpr const char* kSampleCss =
     "p{margin:0;text-indent:1em;font-variant-numeric:oldstyle-nums;orphans:1;widows:1}"  // no empty lines below
-    ".first{text-indent:0}"
+    ".first,.script{text-indent:0}"
     ".first::first-letter{float:left;font-size:2.4em}"
     ".first span{font-variant:small-caps}";
 
@@ -724,7 +724,7 @@ void XoTextSettingsActivity::layoutSample() {
   const int kind = sampleKind_;
   if (kind >= 0) {
     const ScriptSample& sample = kScriptSamples[kind];
-    text = std::string("<p class=\"first\" xml:lang=\"") + sample.language + "\">" + sample.text + "</p>";
+    text = std::string("<p class=\"script\" xml:lang=\"") + sample.language + "\">" + sample.text + "</p>";
   }
   for (int round = 0; round < 2; ++round) {
     XoReaderBook* book = sampleBook();

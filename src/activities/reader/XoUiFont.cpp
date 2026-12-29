@@ -2,6 +2,7 @@
 
 #if XO_ENGINE
 
+#include <Arduino.h>
 #include <CpFont.h>
 #include <EpdFontFamily.h>
 #include <FontCacheManager.h>
@@ -332,11 +333,14 @@ bool wantsWork() { return gWork; }
 
 bool work(GfxRenderer& renderer) {
   const std::lock_guard<std::recursive_mutex> guard(gMutex);
-  // The index of a font needs 96 KB: with a book open, it waits.
-  if (freeHeap() < 120 * 1024) return false;
-  gWork = false;
+  // The index of a font needs 96 KB: with a book open, or with Wi-Fi, it waits.
+  static unsigned long next = 0;
+  if (XoReaderBook::current() != nullptr || millis() < next) return false;
+  next = millis() + 3000;
+  if (freeHeap() + (gLetters ? 10 * 1024 : 0) < 108 * 1024) return false;
   std::vector<std::string> dirs = {xoTtf::kBuiltIn};
   const uint32_t wanted = gLetters ? gLetters->wanted : 0;
+  gWork = false;
   for (int k = 0; k < kinds::kKinds; ++k) {
     if ((wanted >> k & 1) != 0) dirs.push_back(xoScripts::fontFor(k, xoTtf::kBuiltIn).dir);
   }
