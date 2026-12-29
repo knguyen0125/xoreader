@@ -1,6 +1,114 @@
+--- a/OtFace.cpp
++++ b/OtFace.cpp
+@@ -154,6 +154,13 @@
+     markGlyphSetCount_ = markGlyphSets_.u16(0) == 1 ? markGlyphSets_.u16(2) : 0;
+   }
+ 
++  const Table& parts = tables[FaceTables::XOVR];
++  variationStore_ = regionParts_ = Table();
++  if (gdef.u32(0) >= 0x00010003 && parts.u16(0) == 1 && parts.length() >= 4u + 4u * parts.u16(2)) {
++    variationStore_ = gdef.offset32(14);
++    regionParts_ = parts;
++  }
++
+   const Table& gsub = tables[FaceTables::GSUB_TABLE];
+   const Table& gpos = tables[FaceTables::GPOS_TABLE];
+   gsub_ = gsub.u16(0) == 1 ? gsub : Table();
+@@ -195,6 +202,31 @@
+   }
+   filters_[GSUB] = found[GSUB];
+   filters_[GPOS] = found[GPOS];
++}
++
++float Face::variation(const uint32_t outer, const uint32_t inner) const {
++  const Table& store = variationStore_;
++  if (store.empty() || store.u16(0) != 1 || outer >= store.u16(6)) return 0;
++  const Table data = store.offset32(8 + 4 * outer);
++  const uint32_t items = data.u16(0), words = data.u16(2), regions = data.u16(4);
++  const bool large = (words & 0x8000) != 0;
++  const uint32_t wide = words & 0x7FFF;
++  if (inner >= items || wide > regions) return 0;
++  uint32_t at = 6 + 2 * regions + inner * (large ? 2 * (wide + regions) : wide + regions);
++  int64_t sum = 0;
++  for (uint32_t k = 0; k < regions; k++) {
++    int32_t v;
++    if (k < wide) {
++      v = large ? static_cast<int32_t>(data.u32(at)) : data.s16(at);
++      at += large ? 4 : 2;
++    } else {
++      v = large ? data.s16(at) : static_cast<int8_t>(data.u8(at));
++      at += large ? 2 : 1;
++    }
++    const uint32_t region = data.u16(6 + 2 * k);
++    if (region < regionParts_.u16(2)) sum += static_cast<int64_t>(v) * static_cast<int32_t>(regionParts_.u32(4 + 4 * region));
++  }
++  return static_cast<float>(sum) / 65536.0f;
+ }
+ 
+ bool Face::nominalGlyph(const uint32_t cp, uint32_t* glyph) const {
 --- a/OtGpos.cpp
 +++ b/OtGpos.cpp
-@@ -223,10 +223,17 @@
+@@ -19,11 +19,12 @@
+ 
+ unsigned valueLength(const uint16_t format) { return static_cast<unsigned>(__builtin_popcount(format)); }
+ 
+-// Device table correction in scaled units (hinting deltas only: variation
+-// indices contribute nothing without variation coordinates).
+-int32_t deviceDelta(const Table& device, const unsigned ppem, const int32_t scale) {
+-  if (!ppem) return 0;
++// Device table correction in scaled units: a hinting delta, or the change of a
++// variable font (`multf`: font units to scaled units).
++int32_t deviceDelta(const Face& face, const Table& device, const unsigned ppem, const int32_t scale, const float multf) {
+   const uint16_t f = device.u16(4);
++  if (f == 0x8000) return hbRound(face.variation(device.u16(0), device.u16(2)) * multf);
++  if (!ppem) return 0;
+   if (f < 1 || f > 3) return 0;
+   const uint16_t startSize = device.u16(0);
+   const uint16_t endSize = device.u16(2);
+@@ -38,6 +39,12 @@
+   return static_cast<int32_t>(static_cast<int64_t>(delta) * scale / static_cast<int64_t>(ppem));
+ }
+ 
++// Of an anchor: the change of a variable font is not rounded before the sum.
++float anchorDelta(const Face& face, const Table& device, const unsigned ppem, const int32_t scale, const float multf) {
++  if (device.u16(4) == 0x8000) return face.variation(device.u16(0), device.u16(2)) * multf;
++  return static_cast<float>(deviceDelta(face, device, ppem, scale, multf));
++}
++
+ // ValueFormat::apply_value() for horizontal text. `base` is the table value
+ // record device offsets are relative to.
+ void applyValue(const ApplyContext* c, const uint16_t format, const Table& base, const Table& values, uint32_t o,
+@@ -62,15 +69,15 @@
+   const bool useY = s.yPpem != 0;
+   if (!useX && !useY) return;
+   if (format & VF_X_PLA_DEVICE) {
+-    if (useX) pos.xOffset = satAdd(pos.xOffset, deviceDelta(base.at(values.u16(o)), s.xPpem, s.xScale));
++    if (useX) pos.xOffset = satAdd(pos.xOffset, deviceDelta(c->face, base.at(values.u16(o)), s.xPpem, s.xScale, s.xMultf));
+     o += 2;
+   }
+   if (format & VF_Y_PLA_DEVICE) {
+-    if (useY) pos.yOffset = satAdd(pos.yOffset, deviceDelta(base.at(values.u16(o)), s.yPpem, s.yScale));
++    if (useY) pos.yOffset = satAdd(pos.yOffset, deviceDelta(c->face, base.at(values.u16(o)), s.yPpem, s.yScale, s.yMultf));
+     o += 2;
+   }
+   if (format & VF_X_ADV_DEVICE) {
+-    if (useX) pos.xAdvance = satAdd(pos.xAdvance, deviceDelta(base.at(values.u16(o)), s.xPpem, s.xScale));
++    if (useX) pos.xAdvance = satAdd(pos.xAdvance, deviceDelta(c->face, base.at(values.u16(o)), s.xPpem, s.xScale, s.xMultf));
+     o += 2;
+   }
+ }
+@@ -87,8 +94,8 @@
+     case 3:
+       *x = s.emFscaleX(anchor.s16(2));
+       *y = s.emFscaleY(anchor.s16(4));
+-      if (s.xPpem) *x += static_cast<float>(deviceDelta(anchor.offset16(6), s.xPpem, s.xScale));
+-      if (s.yPpem) *y += static_cast<float>(deviceDelta(anchor.offset16(8), s.yPpem, s.yScale));
++      *x += anchorDelta(c->face, anchor.offset16(6), s.xPpem, s.xScale, s.xMultf);
++      *y += anchorDelta(c->face, anchor.offset16(8), s.yPpem, s.yScale, s.yMultf);
+       break;
+     default:
+       break;
+@@ -223,10 +230,17 @@
    anchorPoint(c, entry, &entryX, &entryY);
    GlyphPosition* pos = buffer.pos.data();
  
@@ -22,7 +130,7 @@
  
    unsigned child = i;
    unsigned parent = j;
-@@ -445,7 +452,7 @@
+@@ -445,7 +459,7 @@
  // propagate_attachment_offsets(): each attached glyph takes on the offset of
  // the glyph it hangs off (resolved first, up to MAX_ATTACH_DEPTH links), and
  // marks cancel the advances between them and their base.
@@ -31,7 +139,7 @@
    using layout::satAdd;
    using layout::satSub;
    if (!buffer.hasGposAttachment) return;
-@@ -474,7 +481,13 @@
+@@ -474,7 +488,13 @@
          continue;
        }
        pos[i].xOffset = satAdd(pos[i].xOffset, pos[j].xOffset);
@@ -382,6 +490,40 @@
    // Every glyph ID the buffer holds or has held since the last refresh, so
    // lookups that cannot start at any of them are skipped outright.
    Digest digest;
+--- a/OtFace.h
++++ b/OtFace.h
+@@ -15,9 +15,9 @@
+ // HarfBuzz). CPac and CPpl hold the lookup filters and shaping plans the
+ // .cpfont converter precomputes (docs/file-formats.md); other fonts have none.
+ struct FaceTables {
+-  enum Index { HEAD, HHEA, MAXP, HMTX, CMAP, GDEF, GSUB_TABLE, GPOS_TABLE, CPAC, CPPL, COUNT };
++  enum Index { HEAD, HHEA, MAXP, HMTX, CMAP, GDEF, GSUB_TABLE, GPOS_TABLE, CPAC, CPPL, XOVR, COUNT };
+   static constexpr uint32_t TAGS[COUNT] = {tag("head"), tag("hhea"), tag("maxp"), tag("hmtx"), tag("cmap"),
+-                                           tag("GDEF"), tag("GSUB"), tag("GPOS"), tag("CPac"), tag("CPpl")};
++                                           tag("GDEF"), tag("GSUB"), tag("GPOS"), tag("CPac"), tag("CPpl"), tag("XOvr")};
+   Table tables[COUNT];
+ 
+   const Table& operator[](const Index i) const { return tables[i]; }
+@@ -113,6 +113,10 @@
+   const FilterRecords* filters(const int table) const {
+     return filters_[table].lookupDigests ? &filters_[table] : nullptr;
+   }
++  // XOReader: a variable font at one weight. XOvr (engine/ttf): u16 version (1),
++  // u16 regions of the variation store in GDEF, and for each one how much of it
++  // is in effect (i32, 16.16). The change in font units; 0 for other fonts.
++  float variation(uint32_t outer, uint32_t inner) const;
+   // Precompiled shaping plans (the CPpl table); empty when the font has none.
+   const Table& compiledPlans() const { return compiledPlans_; }
+ 
+@@ -131,6 +135,8 @@
+   Table markAttachClassDef_;
+   Table markGlyphSets_;
+   uint16_t markGlyphSetCount_ = 0;
++  Table variationStore_;
++  Table regionParts_;
+ 
+   Table gsub_;
+   Table gpos_;
 --- a/OtLayout.h
 +++ b/OtLayout.h
 @@ -47,6 +47,6 @@

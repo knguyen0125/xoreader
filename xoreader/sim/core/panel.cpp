@@ -4,6 +4,8 @@
 #include "reader.h"
 
 
+#include <text/LetterKinds.h>
+#include <text/arab_shaping.h>
 #include <text/Bidi.h>
 #include <text/Indic.h>
 #include <text/Shaped.h>
@@ -832,12 +834,29 @@ bool isIdeograph(uint32_t cp) {
 
 }  // namespace
 
+// An Arabic letter in the form of its place in the word: the layout makes these
+// for a font without layout tables. 0: another character.
+static uint32_t arabicLetter(uint32_t cp) {
+  if (cp < 0xFB50 || cp > 0xFEF4 || (cp > 0xFBFF && cp < 0xFE80)) return 0;
+  for (const auto& f : freeink::book::kArabForms) {
+    for (const uint16_t form : f.forms) {
+      if (form == cp) return f.base;
+    }
+  }
+  return 0;
+}
+
 // The characters a drawn codepoint stands for: layout replaces letters by
 // ligature, small-capital and figure glyphs.
 void Reader::plainText(uint32_t cp, std::string* out) {
   static const char* const kLigatures[] = {"ff", "fi", "fl", "ffi", "ffl", "st", "st"};
   if (cp >= 0xFB00 && cp <= 0xFB06) {
     *out += kLigatures[cp - 0xFB00];
+  } else if (cp >= 0xFEF5 && cp <= 0xFEFC) {  // lam and alef
+    encode(0x644, out);
+    encode(freeink::book::kArabLamAlef[(cp - 0xFEF5) / 2].alef, out);
+  } else if (const uint32_t letter = arabicLetter(cp)) {
+    encode(letter, out);
   } else if (smallCapsBlock::isReserved(cp)) {
     encode(smallCapsBlock::kLetters[cp - smallCapsBlock::PUA_BASE], out);
   } else if (cp - figureBlock::OLDSTYLE < 10) {
@@ -916,8 +935,7 @@ void Reader::runPlaces(const PageTextRun& run, std::vector<std::pair<uint32_t, u
   }
   std::vector<uint8_t> letters;  // a ligature is more than one character
   for (uint32_t i = 0; i < run.len;) {
-    const uint32_t cp = decode(run.text, run.len, i);
-    letters.push_back(cp < 0xFB00 || cp > 0xFB06 ? 1 : cp == 0xFB03 || cp == 0xFB04 ? 3 : 2);
+    letters.push_back(static_cast<uint8_t>(freeink::book::letterKinds::lettersIn(decode(run.text, run.len, i))));
   }
   const auto* step = reinterpret_cast<const uint8_t*>(run.text + run.len);
   uint32_t left = *step++;

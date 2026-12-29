@@ -1,7 +1,9 @@
 #include "TtfFamily.h"
 
+#include <OtBuffer.h>
 #include <text/CaseMap.h>
 #include <text/FigureBlock.h>
+#include <text/LetterKinds.h>
 #include <text/MonoBlock.h>
 #include <text/SmallCapsBlock.h>
 
@@ -18,7 +20,7 @@ namespace xo {
 
 namespace {
 
-constexpr uint32_t kIndexVersion = 7;
+constexpr uint32_t kIndexVersion = 8;
 // Raise it when the same font gives other pictures.
 constexpr uint32_t kImagesVersion = 2;
 constexpr uint32_t kSector = 512;
@@ -49,13 +51,14 @@ uint32_t get32(const uint8_t* p) { return get16(p) | get16(p + 2) << 16; }
 
 // Private characters that the family makes itself.
 bool isPrivate(uint32_t cp) {
-  return (cp >= kSmallCaps && cp < kSmallCaps + kLetters) || (cp >= kFigures && cp <= kFiguresEnd) || (cp >= 0xEC00 && cp <= 0xEC5E);
+  return (cp >= kSmallCaps && cp < kSmallCaps + kLetters) || (cp >= kFigures && cp <= kFiguresEnd) || (cp >= 0xEC00 && cp <= 0xEC5E) ||
+         (cp >= freeink::book::kGlyphBase && cp <= freeink::book::kGlyphBase + freeink::book::kMaxShapedGlyph);
 }
 // Characters that get kerning (fonts/src/core/source.ts).
 bool hasKerning(uint32_t cp) {
   if ((cp >= kFigures && cp <= kFiguresEnd) || (cp >= 0xEC00 && cp <= 0xEC5E)) return false;
   if (cp == 0xFB00 || cp == 0xFB03 || cp == 0xFB04) return false;
-  return cp < 0x0530 || (cp >= 0x1E00 && cp <= 0x1FFF) || (cp >= 0x2000 && cp <= 0x206F) || (cp >= 0xFB00 && cp <= 0xFB06) ||
+  return cp < 0x0530 || (cp >= 0x0590 && cp <= 0x05FF) || (cp >= 0x1E00 && cp <= 0x1FFF) || (cp >= 0x2000 && cp <= 0x206F) || (cp >= 0xFB00 && cp <= 0xFB06) ||
          (cp >= 0xE000 && cp <= 0xF8FF);
 }
 
@@ -100,6 +103,185 @@ class Writer {
   uint8_t buffer_[kSector];
 };
 
+// The small font that the shaper reads (CPSH in a .cpfont): the layout tables of
+// a font, its characters, and the widths of its glyphs at the weight.
+class LayoutFont {
+ public:
+  // False: no such tables, or too large.
+  bool measure(TtfPages& font, const TtfPlace& place) {
+    count_ = bytes_ = 0;
+    const uint32_t maxp = font.table("maxp");
+    glyphs_ = maxp != 0 ? font.u16(maxp + 4) : 0;
+    uint32_t length = 0;
+    const uint32_t gdef = font.table("GDEF", &length);
+    const bool changes = place.axes > 0 && length >= 18 && font.u32(gdef) >= 0x00010003 && font.u32(gdef + 14) != 0 &&
+                         store_.open(font, gdef + font.u32(gdef + 14), place);
+    static constexpr const char* kTags[] = {"CPac", "GDEF", "GPOS", "GSUB", "XOvr", "cmap", "head", "hhea", "hmtx", "maxp"};
+    uint64_t sum = 0;
+    bool gsub = false;
+    for (const char* tag : kTags) {
+      Part p{tag, 0, 0};
+      if (tag[0] == 'C') {
+        p.bytes = 16;
+        for (Lookups& l : lookups_) {
+          l.open(font, &l == lookups_ ? "GSUB" : "GPOS");
+          p.bytes += l.count * 28 + l.subtables * 24;
+        }
+      } else if (tag[0] == 'X') {
+        p.bytes = changes ? 4 + 4 * store_.regions() : 0;
+      } else {
+        p.from = font.table(tag, &p.bytes);
+        if (p.from == 0) p.bytes = 0;
+        if (tag[0] == 'h' && tag[1] == 'm') p.bytes = glyphs_ * 4;  // hmtx: one width for each glyph
+      }
+      if (p.bytes == 0) continue;
+      gsub = gsub || tag[1] == 'S';
+      parts_[count_++] = p;
+      sum += (static_cast<uint64_t>(p.bytes) + 3) & ~3ull;
+    }
+    sum += 12 + 16 * count_;
+    if (sum > kMostShaping && parts_[0].tag[0] == 'C') {  // without the filters: the shaper makes what it needs
+      sum -= 16 + ((static_cast<uint64_t>(parts_[0].bytes) + 3) & ~3ull);
+      std::copy(parts_ + 1, parts_ + count_, parts_);
+      --count_;
+    }
+    if (glyphs_ == 0 || !gsub || font.failed() || sum > kMostShaping) return false;
+    bytes_ = static_cast<uint32_t>(sum);
+    return true;
+  }
+  uint32_t glyphs() const { return glyphs_; }
+  uint32_t bytes() const { return bytes_; }
+
+  template <typename Width>
+  bool write(Writer& w, TtfPages& font, TtfFile& file, Width width, uint32_t* key) {
+    uint32_t hash = kFnv, written = 0;
+    const auto put = [&](const void* data, uint32_t len) {
+      hash = fnv(hash, data, len);
+      written += len;
+      return w.put(data, len);
+    };
+    const auto big = [](uint8_t* p, uint32_t v) { p[0] = static_cast<uint8_t>(v >> 24), p[1] = static_cast<uint8_t>(v >> 16), p[2] = static_cast<uint8_t>(v >> 8), p[3] = static_cast<uint8_t>(v); };
+    uint8_t buffer[256] = {0, 1, 0, 0, 0, static_cast<uint8_t>(count_)};
+    if (!put(buffer, 12)) return false;
+    uint32_t at = 12 + 16 * count_;
+    for (uint32_t k = 0; k < count_; ++k) {
+      memcpy(buffer, parts_[k].tag, 4);
+      big(buffer + 4, 0);
+      big(buffer + 8, at);
+      big(buffer + 12, parts_[k].bytes);
+      if (!put(buffer, 16)) return false;
+      at += (parts_[k].bytes + 3) & ~3u;
+    }
+    for (uint32_t k = 0; k < count_; ++k) {
+      const Part& p = parts_[k];
+      if (p.tag[0] == 'C') {
+        big(buffer, 0x00010000);
+        big(buffer + 4, lookups_[0].count << 16 | lookups_[1].count);
+        big(buffer + 8, lookups_[0].subtables);
+        big(buffer + 12, lookups_[1].subtables);
+        if (!put(buffer, 16)) return false;
+        for (Lookups& l : lookups_) {
+          for (uint32_t i = 0; i < l.count; ++i) {
+            ot::Digest all;
+            for (uint32_t j = 0, n = l.subtablesOf(font, i); j < n; ++j) l.letters(font, i, j, all);
+            ot::writeDigest(all, buffer);
+            if (!put(buffer, ot::DIGEST_BYTES)) return false;
+          }
+          for (uint32_t i = 0, first = 0; i < l.count; ++i) {
+            big(buffer, first);
+            if (!put(buffer, 4)) return false;
+            first += l.subtablesOf(font, i);
+          }
+          for (uint32_t i = 0; i < l.count; ++i) {
+            for (uint32_t j = 0, n = l.subtablesOf(font, i); j < n; ++j) {
+              ot::Digest one;
+              l.letters(font, i, j, one);
+              ot::writeDigest(one, buffer);
+              if (!put(buffer, ot::DIGEST_BYTES)) return false;
+            }
+          }
+        }
+      } else if (p.tag[0] == 'X') {
+        big(buffer, 0x00010000 | store_.regions());
+        if (!put(buffer, 4)) return false;
+        for (uint32_t r = 0; r < store_.regions(); ++r) {
+          big(buffer, static_cast<uint32_t>(store_.part(r)));
+          if (!put(buffer, 4)) return false;
+        }
+      } else if (p.tag[1] == 'm' && p.tag[0] == 'h') {
+        for (uint32_t glyph = 0; glyph < glyphs_; ++glyph) {
+          big(buffer, width(glyph) << 16);
+          if (!put(buffer, 4)) return false;
+        }
+      } else {
+        for (uint32_t done = 0; done < p.bytes;) {
+          const uint32_t n = std::min<uint32_t>(sizeof(buffer), p.bytes - done);
+          if (file.readAt(p.from + done, buffer, n) != static_cast<int32_t>(n)) return false;
+          if (p.tag[1] == 'h' && done == 0 && n >= 36) buffer[34] = static_cast<uint8_t>(glyphs_ >> 8), buffer[35] = static_cast<uint8_t>(glyphs_);
+          if (!put(buffer, n)) return false;
+          done += n;
+        }
+      }
+      memset(buffer, 0, 4);
+      if (p.bytes % 4 != 0 && !put(buffer, 4 - p.bytes % 4)) return false;
+    }
+    *key = hash | 1u;
+    return written == bytes_ && !font.failed();
+  }
+
+ private:
+  struct Part {
+    const char* tag;
+    uint32_t from, bytes;
+  } parts_[10];
+  // The filters for the shaper (CPac): which glyphs each lookup and each of its
+  // subtables can start with. Otherwise it makes them in the heap (4 to 68 KB).
+  struct Lookups {
+    uint32_t at = 0, end = 0, list = 0, count = 0, subtables = 0;
+    bool gpos = false;
+    void open(TtfPages& t, const char* tag) {
+      uint32_t length = 0;
+      *this = Lookups{};
+      gpos = tag[1] == 'P';
+      at = t.table(tag, &length);
+      end = at + length;
+      const uint32_t offset = at != 0 && length >= 10 && t.u16(at) == 1 ? t.u16(at + 8) : 0;
+      if (offset == 0 || offset + 2 > length) return;
+      list = at + offset;
+      count = std::min<uint32_t>(t.u16(list), (end - list - 2) / 2);
+      for (uint32_t i = 0; i < count; ++i) subtables += subtablesOf(t, i);
+    }
+    // Where a part is; 0: outside of the table.
+    uint32_t inside(uint32_t from, uint32_t offset) const { return from != 0 && offset != 0 && offset < end - from ? from + offset : 0; }
+    uint32_t lookup(TtfPages& t, uint32_t i) const { return inside(list, t.u16(list + 2 + 2 * i)); }
+    uint32_t subtablesOf(TtfPages& t, uint32_t i) const {
+      const uint32_t l = lookup(t, i);
+      return l != 0 && end - l >= 6 ? std::min<uint32_t>(t.u16(l + 4), (end - l - 6) / 2) : 0;
+    }
+    void letters(TtfPages& t, uint32_t i, uint32_t j, ot::Digest& digest) const {
+      const uint32_t l = lookup(t, i);
+      uint32_t type = t.u16(l), s = inside(l, t.u16(l + 6 + 2 * j));
+      if (s == 0) return;
+      if (type == (gpos ? 9u : 7u)) {
+        type = t.u16(s + 2);
+        s = inside(s, t.u32(s + 4));
+        if (s == 0) return;
+      }
+      const uint32_t format = t.u16(s);
+      uint32_t offset = t.u16(s + 2);
+      if (type == (gpos ? 7u : 5u) && format == 3) offset = t.u16(s + 6);
+      if (type == (gpos ? 8u : 6u) && format == 3) offset = t.u16(s + 4 + 2 * t.u16(s + 2) + 2);  // behind the letters before
+      const uint32_t c = inside(s, offset);
+      if (c == 0 || end - c < 4) return;
+      const uint32_t kind = t.u16(c), n = std::min<uint32_t>(t.u16(c + 2), (end - c - 4) / (kind == 2 ? 6 : 2));
+      for (uint32_t k = 0; k < n && kind == 1; ++k) digest.add(t.u16(c + 4 + 2 * k));
+      for (uint32_t k = 0; k < n && kind == 2; ++k) digest.addRange(t.u16(c + 4 + 6 * k), t.u16(c + 6 + 6 * k));
+    }
+  } lookups_[2];
+  uint32_t count_ = 0, glyphs_ = 0, bytes_ = 0;
+  TtfChanges<TtfPages> store_;
+};
+
 ttf::FileSource sourceOf(TtfFile* file) {
   ttf::FileSource s;
   s.size = file->size();
@@ -112,7 +294,7 @@ ttf::FileSource sourceOf(TtfFile* file) {
 
 }  // namespace
 
-bool ttfHasLetters(const std::function<bool(uint32_t at, void* dst, uint32_t len)>& read, uint32_t size, const uint32_t* letters, int count) {
+uint32_t ttfLetters(const std::function<bool(uint32_t at, void* dst, uint32_t len)>& read, uint32_t size, const uint32_t* letters, int count, bool* shapes) {
   ttf::FileSource s;
   s.size = size;
   s.ctx = const_cast<void*>(static_cast<const void*>(&read));
@@ -120,11 +302,22 @@ bool ttfHasLetters(const std::function<bool(uint32_t at, void* dst, uint32_t len
     return (*static_cast<const std::function<bool(uint32_t, void*, uint32_t)>*>(ctx))(offset, dst, len);
   };
   std::unique_ptr<ttf::CardFile> card(new (std::nothrow) ttf::CardFile(s));
-  if (!card) return false;
-  for (int k = 0; k < count; ++k) {
-    if (letters[k] != 0 && !ttf::mapsCodepoint(card->bytes, letters[k])) return false;
+  if (!card) return 0;
+  FontBytes& bytes = card->bytes;
+  uint32_t found = 0;
+  for (int k = 0; k < count && k < 32; ++k) found |= letters[k] != 0 && ttf::mapsCodepoint(bytes, letters[k]) ? 1u << k : 0u;
+  if (shapes != nullptr) {
+    uint32_t sum = 0, glyphs = 0;
+    bool gsub = false;
+    for (uint32_t k = 0, n = std::min<uint32_t>(bytes.u16(4), 64); k < n; ++k) {
+      const uint32_t tag = bytes.u32(12 + 16 * k), length = std::min(bytes.u32(12 + 16 * k + 12), size);
+      if (tag == 0x6D617870) glyphs = bytes.u16(bytes.u32(12 + 16 * k + 8) + 4);
+      gsub = gsub || tag == 0x47535542;
+      if (tag == 0x47535542 || tag == 0x47504F53 || tag == 0x47444546 || tag == 0x636D6170) sum += length;
+    }
+    *shapes = gsub && sum + glyphs * 4 + 1024 <= kMostShaping;
   }
-  return !card->bytes.ioError();
+  return bytes.ioError() ? 0 : found;
 }
 
 bool TtfFamily::describe(const std::string& fileName, TtfSource* out) {
@@ -147,32 +340,38 @@ TtfFamily::TtfFamily(std::shared_ptr<TtfStorage> storage, std::vector<TtfSource>
   identity_ = fnv(kFnv, &kIndexVersion, sizeof(kIndexVersion));
   for (const TtfSource& s : sources_) {
     identity_ = fnv(identity_, s.path.data(), s.path.size());
-    const uint32_t v[3] = {s.size, s.stamp, static_cast<uint32_t>(s.style | (s.fallback ? 16 : 0))};
+    const uint32_t v[3] = {s.size, s.stamp, static_cast<uint32_t>(s.style | (s.fallback ? 16 : 0) | (s.mono ? 32 : 0))};
     identity_ = fnv(identity_, v, sizeof(v));
   }
 }
 
-// One file for each style, the fallback fonts at the end.
+// One file for each style, then the fallback fonts, at the end the letters for code.
 void TtfFamily::order(std::vector<TtfSource>& sources) {
   std::sort(sources.begin(), sources.end(), [](const TtfSource& a, const TtfSource& b) {
-    return a.fallback != b.fallback ? b.fallback : a.style != b.style ? a.style < b.style : a.path < b.path;
+    return a.mono != b.mono ? b.mono : a.fallback != b.fallback ? b.fallback : a.style != b.style ? a.style < b.style : a.path < b.path;
   });
   for (size_t k = 1; k < sources.size();) {
-    if (sources[k].style == sources[k - 1].style && sources[k].fallback == sources[k - 1].fallback) sources.erase(sources.begin() + static_cast<std::ptrdiff_t>(k));
+    if (sources[k].style == sources[k - 1].style && sources[k].fallback == sources[k - 1].fallback && sources[k].mono == sources[k - 1].mono) sources.erase(sources.begin() + static_cast<std::ptrdiff_t>(k));
     else ++k;
   }
 }
 
+// Letters for code are a little lighter than the text beside them.
+uint32_t TtfFamily::weightOf(const TtfSource& s, bool bold) const {
+  if (!s.mono) return bold ? weights_.bold : weights_.text;
+  return bold ? 700 : std::min(std::max(weights_.text - 50, 450), 650);
+}
+
 bool TtfFamily::ready(std::shared_ptr<TtfStorage> storage, std::vector<TtfSource> sources, const Weights& weights) {
   order(sources);
-  if (sources.empty() || sources[0].fallback) return false;
+  if (sources.empty() || sources[0].fallback || sources[0].mono) return false;
   return TtfFamily(std::move(storage), std::move(sources), Memory{}, weights).readIndex(false);
 }
 
 std::shared_ptr<TtfFamily> TtfFamily::open(std::shared_ptr<TtfStorage> storage, std::vector<TtfSource> sources, const Memory& memory,
                                            const Weights& weights, std::string* error) {
   order(sources);
-  if (sources.empty() || sources[0].fallback) {
+  if (sources.empty() || sources[0].fallback || sources[0].mono) {
     *error = "no TTF or OTF font";
     return nullptr;
   }
@@ -226,9 +425,10 @@ bool TtfFamily::readIndex(const std::string& name, bool whole) {
         ok = index_->readAt(h.originAt + k, origin, n) == static_cast<int32_t>(n);
       }
       const uint8_t o = origin[k % sizeof(origin)];
-      if (!ok || (!runs_[s].empty() && runs_[s].back().source == (o & 0x0F) && runs_[s].back().scaled == ((o & 0x80) != 0))) continue;
+      const Run run = Run::of(0, o);
+      if (!ok || (!runs_[s].empty() && runs_[s].back().source == run.source && runs_[s].back().scaled == run.scaled && runs_[s].back().upright == run.upright)) continue;
       ok = index_->readAt(h.rangesAt + k * 12, range, 12) == 12 && (o & 0x0F) < h.sources;
-      runs_[s].push_back({get32(range + 8), static_cast<uint8_t>(o & 0x0F), (o & 0x80) != 0});
+      runs_[s].push_back(Run::of(get32(range + 8), o));
     }
     ok = ok && (h.sources == 0 || !runs_[s].empty());
     same_[s].assign(ok && h.sources > 0 ? (h.glyphs + kSame * 8 - 1) / (kSame * 8) : 0, 0);
@@ -308,7 +508,7 @@ bool TtfFamily::makeStyle(TtfFile& out, uint32_t* at, uint32_t style, StyleHead*
   // no file are made from another style.
   const auto find = [&](uint32_t wanted, bool fallback) -> int {
     for (size_t k = 0; k < sources_.size(); ++k) {
-      if (sources_[k].style == wanted && sources_[k].fallback == fallback) return static_cast<int>(k);
+      if (sources_[k].style == wanted && sources_[k].fallback == fallback && !sources_[k].mono) return static_cast<int>(k);
     }
     return -1;
   };
@@ -327,6 +527,12 @@ bool TtfFamily::makeStyle(TtfFile& out, uint32_t* at, uint32_t style, StyleHead*
   if (head->sources == 0) {
     *error = "the family has no regular font";
     return false;
+  }
+  for (size_t k = 0; k < sources_.size(); ++k) {
+    if (!sources_[k].mono) continue;
+    head->file[head->sources] = static_cast<uint8_t>(k);
+    head->made[head->sources++] = static_cast<uint8_t>(style & 1);  // code in italic is upright
+    break;
   }
 
   // A made style has the letters and the kerning of the one it is made from.
@@ -371,8 +577,12 @@ bool TtfFamily::makeStyle(TtfFile& out, uint32_t* at, uint32_t style, StyleHead*
     }
     uint32_t cp = 0;
     uint16_t glyph = 0;
-    bool more = false;
-    bool read() { return more = characters->next(&cp, &glyph); }
+    bool more = false, mono = false;
+    void read() {
+      do more = characters->next(&cp, &glyph);
+      while (more && (mono ? cp < 0x20 || cp > 0x7E : isPrivate(cp)));
+      if (mono) cp += freeink::book::monoBlock::BASE - 0x20;
+    }
   };
   std::vector<std::unique_ptr<Open>> fonts;
   for (uint32_t k = 0; k < head->sources; ++k) {
@@ -397,8 +607,9 @@ bool TtfFamily::makeStyle(TtfFile& out, uint32_t* at, uint32_t style, StyleHead*
     // The kerning tables of a Latin font have 70 to 200 KB: as many pages as fit.
     uint32_t pages = 1024;
     uint8_t* block = nullptr;
+    o->mono = sources_[head->file[k]].mono;
     if (k > 0) {
-      pages = 24;
+      pages = o->mono ? 8 : 24;
     } else if (memory_.largest != nullptr) {
       // The lists of makeStyle and of the kerning need up to 80 KB, the largest
       // one 13 KB (Noto Serif). With 32 KB of pages each part is read about once.
@@ -428,7 +639,7 @@ bool TtfFamily::makeStyle(TtfFile& out, uint32_t* at, uint32_t style, StyleHead*
     if (head_.upem[head->file[k]] < 16) return false;
     // A variable font makes its bold itself: that is better than a thickened regular.
     const bool bold = (style & 1) != 0 && ((head->made[k] & 1) != 0 || (sources_[head->file[k]].style & 1) != 0);
-    const uint32_t weight = bold ? weights_.bold : weights_.text;
+    const uint32_t weight = weightOf(sources_[head->file[k]], bold);
     if (o->pages.table("gvar") != 0) o->place = ttfPlace(o->pages, o->pages.table("fvar"), o->pages.table("avar"), weight);
     if (o->place.axes > 0) {
       head->weight[k] = static_cast<uint16_t>(std::min<uint32_t>(std::max<uint32_t>(weight, o->place.least), o->place.most));
@@ -457,7 +668,7 @@ bool TtfFamily::makeStyle(TtfFile& out, uint32_t* at, uint32_t style, StyleHead*
     TtfCharacters all(own);
     uint32_t cp;
     uint16_t glyph;
-    const auto wanted = [](uint32_t c) { return !isPrivate(c) && (c < 0x530 || (c >= 0x1E00 && c < 0x2070) || (c >= 0xFB00 && c <= 0xFB06)); };
+    const auto wanted = [](uint32_t c) { return !isPrivate(c) && (c < 0x530 || (c >= 0x590 && c < 0x600) || (c >= 0x1E00 && c < 0x2070) || (c >= 0xFB00 && c <= 0xFB06)); };
     size_t count = 0;
     while (all.next(&cp, &glyph)) count += wanted(cp) ? 1 : 0;
     known.reserve(count);
@@ -544,11 +755,12 @@ bool TtfFamily::makeStyle(TtfFile& out, uint32_t* at, uint32_t style, StyleHead*
     if (head->glyphs % kSame == 0) same[block / 8] |= static_cast<uint8_t>(1u << block % 8);
     if (!main || width != em) same[block / 8] &= static_cast<uint8_t>(~(1u << block % 8));
   };
+  LayoutFont layoutFont;
+  uint32_t shaped = 0;  // the sources with letters that need the shaper
   size_t e = 0;
   for (;;) {
     uint32_t cp = e < extras.size() ? extras[e].cp : UINT32_MAX;
     for (auto& o : fonts) {
-      while (o->more && isPrivate(o->cp)) o->read();
       if (o->more) cp = std::min(cp, o->cp);
     }
     if (cp == UINT32_MAX) break;
@@ -565,6 +777,7 @@ bool TtfFamily::makeStyle(TtfFile& out, uint32_t* at, uint32_t style, StyleHead*
       if (from != 0) from = 0, glyph = extras[e].glyph, scaled = extras[e].scaled;
       ++e;
     }
+    for (int script = 0; script < freeink::book::indicText::kScripts; ++script) shaped |= cp == freeink::book::letterKinds::probe(script) ? 1u << from : 0u;
     Open& o = *fonts[static_cast<size_t>(from)];
     uint8_t entry[4];
     put16(entry, glyph);
@@ -596,6 +809,22 @@ bool TtfFamily::makeStyle(TtfFile& out, uint32_t* at, uint32_t style, StyleHead*
     if (o.pages.failed()) return false;
   }
   if (head->glyphs == 0) return false;
+  // The glyphs of the shaper have a number and no character.
+  size_t shapes = 0;
+  while (shapes < fonts.size() && (shaped >> shapes & 1) == 0) ++shapes;
+  if (shapes < fonts.size() && layoutFont.measure(fonts[shapes]->pages, fonts[shapes]->place)) {
+    Open& o = *fonts[shapes];
+    const uint32_t count = std::min<uint32_t>(layoutFont.glyphs(), freeink::book::kMaxShapedGlyph + 1u);
+    ranges.push_back({freeink::book::kGlyphBase, freeink::book::kGlyphBase + count - 1, head->glyphs, static_cast<uint8_t>(shapes | 0x40)});
+    for (uint32_t glyph = 0; glyph < count; ++glyph, ++head->glyphs) {
+      uint8_t entry[4];
+      put16(entry, glyph);
+      put16(entry + 2, o.width(static_cast<uint16_t>(glyph)));
+      noteWidth(get16(entry + 2), false);
+      if (!w.put(entry, 4)) return false;
+    }
+    if (o.pages.failed()) return false;
+  }
   head->ranges = static_cast<uint16_t>(ranges.size());
   head->rangesAt = w.at();
   for (const Range& r : ranges) {
@@ -608,6 +837,12 @@ bool TtfFamily::makeStyle(TtfFile& out, uint32_t* at, uint32_t style, StyleHead*
   std::vector<Range>().swap(ranges);
   head->sameAt = w.at();
   if (!w.put(same.data(), static_cast<uint32_t>(same.size()))) return false;
+  if (layoutFont.bytes() > 0) {
+    Open& o = *fonts[shapes];
+    head->shapingAt = w.at();
+    head->shapingBytes = layoutFont.bytes();
+    if (!layoutFont.write(w, o.pages, *o.file, [&o](uint32_t glyph) { return o.width(static_cast<uint16_t>(glyph)); }, &head->shapingKey)) return false;
+  }
   fonts.resize(1);
 
   // Ligatures as pairs of characters, as in a .cpfont: "ffi" is "ff" and "i".
@@ -783,7 +1018,7 @@ bool TtfFamily::draw(uint32_t style, const Run& run, uint16_t glyph, int pt, uin
   const ttf::Face& face = *r.faces[static_cast<size_t>(source)];
   FontBytes& bytes = r.card->bytes;
   const uint32_t size = ppem(s, pt, run.scaled);
-  const bool bold = (s.made[run.source] & 1) != 0, slant = (s.made[run.source] & 2) != 0;
+  const bool bold = (s.made[run.source] & 1) != 0, slant = (s.made[run.source] & 2) != 0 && !run.upright;
   const bool fit = size <= ttf::kStemFitMaxPpem26_6;
   const bool cff = face.outlines == ttf::Face::Outlines::Cff;
   const ttf::ScratchPlan plan = ttf::planScratch(face, size, cff ? ttf::kPoolBytesSd : ttf::kPoolBytesFlash, bold, slant, fit);
@@ -904,6 +1139,14 @@ class TtfFamily::Size final : public FontFileSource {
     f_->raster_.reset();  // the next new letter makes it again
   }
   bool drawsImages() const override { return true; }
+  const uint8_t* map(uint32_t offset, uint32_t len, uint32_t key) override {
+    const uint32_t style = (offset >> kStyleShift) - 1;
+    if (style >= kStyles) return nullptr;
+    const StyleHead& h = f_->head_.styles[style];
+    const uint32_t at = (offset & ((1u << kStyleShift) - 1)) - kShapingAt - kShapingHead;
+    return at < h.shapingBytes && len <= h.shapingBytes - at ? f_->storage_->map(*f_->index_, h.shapingAt + at, len, key) : nullptr;
+  }
+  void unmap(const uint8_t* data) override { f_->storage_->unmap(data); }
 
   int32_t readAt(uint32_t offset, void* dst, uint32_t len) override {
     auto* out = static_cast<uint8_t*>(dst);
@@ -918,6 +1161,7 @@ class TtfFamily::Size final : public FontFileSource {
     if (style >= kStyles || f_->head_.styles[style].sources == 0) return -1;
     const uint32_t from = offset & ((1u << kStyleShift) - 1);
     const uint32_t images = placesOf(style).images;
+    if (from >= kShapingAt) return shaping(style, from - kShapingAt, out, len);
     if (from >= images) return openImages() ? file_->readAt(from - images, out, len) : -1;
     for (uint32_t done = 0; done < len;) {
       const uint32_t n = part(style, from + done, out + done, len - done);
@@ -1083,6 +1327,8 @@ class TtfFamily::Size final : public FontFileSource {
     return false;
   }
   static constexpr uint32_t kHeadBytes = 32 + kStyles * 32;
+  static constexpr uint32_t kShapingHead = 20;
+  static constexpr uint32_t kShapingAt = 1u << 26;  // of a style: behind each image file, which has at most 32 MB
 
   // Where the parts of a style are, from its start. The ranges are at 0.
   struct Places {
@@ -1096,7 +1342,7 @@ class TtfFamily::Size final : public FontFileSource {
     p.right = p.left + h.left * 3u;
     p.matrix = p.right + h.right * 3u;
     p.ligatures = p.matrix + static_cast<uint32_t>(h.leftClasses) * h.rightClasses;
-    p.images = p.ligatures + h.ligatures * 8u;
+    p.images = p.ligatures + h.ligatures * 8u;  // directly behind them: CpFamily expects it
     return p;
   }
 
@@ -1124,6 +1370,7 @@ class TtfFamily::Size final : public FontFileSource {
       t[22] = h.rightClasses;
       t[23] = h.ligatures;
       put32(t + 24, (s + 1) << kStyleShift);
+      if (h.shapingBytes > 0) put32(t + 28, ((s + 1) << kStyleShift) + kShapingAt);
     }
   }
 
@@ -1192,6 +1439,21 @@ class TtfFamily::Size final : public FontFileSource {
     if (s == nullptr) return false;
     memcpy(record, s->data + index % kRecords * 16, 16);
     return get16(record + 14) == check(style, index, record) && get32(record + 8) + get16(record + 2) <= std::max(file_->size(), directoryEnd_);
+  }
+
+  // The layout tables for the shaper, with their header.
+  int32_t shaping(uint32_t style, uint32_t at, uint8_t* out, uint32_t len) {
+    const StyleHead& h = f_->head_.styles[style];
+    if (h.shapingBytes == 0 || at > kShapingHead + h.shapingBytes || len > kShapingHead + h.shapingBytes - at) return -1;
+    uint8_t head[kShapingHead] = {'C', 'P', 'S', 'H', 2};
+    put32(head + 8, ppemOf(pt_));
+    put32(head + 12, h.shapingBytes);
+    put32(head + 16, h.shapingKey);
+    const uint32_t first = at < kShapingHead ? std::min(len, kShapingHead - at) : 0;
+    memcpy(out, head + std::min(at, kShapingHead), first);
+    if (first == len) return static_cast<int32_t>(len);
+    const auto rest = static_cast<int32_t>(len - first);
+    return f_->index_->readAt(h.shapingAt + at + first - kShapingHead, out + first, len - first) == rest ? static_cast<int32_t>(len) : -1;
   }
 
   // The next bytes of the tables, at most to the end of an item. 0: no such place.

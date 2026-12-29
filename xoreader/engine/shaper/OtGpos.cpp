@@ -19,11 +19,12 @@ constexpr uint16_t VF_X_PLACEMENT = 0x0001, VF_Y_PLACEMENT = 0x0002, VF_X_ADVANC
 
 unsigned valueLength(const uint16_t format) { return static_cast<unsigned>(__builtin_popcount(format)); }
 
-// Device table correction in scaled units (hinting deltas only: variation
-// indices contribute nothing without variation coordinates).
-int32_t deviceDelta(const Table& device, const unsigned ppem, const int32_t scale) {
-  if (!ppem) return 0;
+// Device table correction in scaled units: a hinting delta, or the change of a
+// variable font (`multf`: font units to scaled units).
+int32_t deviceDelta(const Face& face, const Table& device, const unsigned ppem, const int32_t scale, const float multf) {
   const uint16_t f = device.u16(4);
+  if (f == 0x8000) return hbRound(face.variation(device.u16(0), device.u16(2)) * multf);
+  if (!ppem) return 0;
   if (f < 1 || f > 3) return 0;
   const uint16_t startSize = device.u16(0);
   const uint16_t endSize = device.u16(2);
@@ -36,6 +37,12 @@ int32_t deviceDelta(const Table& device, const unsigned ppem, const int32_t scal
   if (static_cast<unsigned>(delta) >= ((mask + 1) >> 1)) delta -= static_cast<int>(mask + 1);
   if (!delta) return 0;
   return static_cast<int32_t>(static_cast<int64_t>(delta) * scale / static_cast<int64_t>(ppem));
+}
+
+// Of an anchor: the change of a variable font is not rounded before the sum.
+float anchorDelta(const Face& face, const Table& device, const unsigned ppem, const int32_t scale, const float multf) {
+  if (device.u16(4) == 0x8000) return face.variation(device.u16(0), device.u16(2)) * multf;
+  return static_cast<float>(deviceDelta(face, device, ppem, scale, multf));
 }
 
 // ValueFormat::apply_value() for horizontal text. `base` is the table value
@@ -62,15 +69,15 @@ void applyValue(const ApplyContext* c, const uint16_t format, const Table& base,
   const bool useY = s.yPpem != 0;
   if (!useX && !useY) return;
   if (format & VF_X_PLA_DEVICE) {
-    if (useX) pos.xOffset = satAdd(pos.xOffset, deviceDelta(base.at(values.u16(o)), s.xPpem, s.xScale));
+    if (useX) pos.xOffset = satAdd(pos.xOffset, deviceDelta(c->face, base.at(values.u16(o)), s.xPpem, s.xScale, s.xMultf));
     o += 2;
   }
   if (format & VF_Y_PLA_DEVICE) {
-    if (useY) pos.yOffset = satAdd(pos.yOffset, deviceDelta(base.at(values.u16(o)), s.yPpem, s.yScale));
+    if (useY) pos.yOffset = satAdd(pos.yOffset, deviceDelta(c->face, base.at(values.u16(o)), s.yPpem, s.yScale, s.yMultf));
     o += 2;
   }
   if (format & VF_X_ADV_DEVICE) {
-    if (useX) pos.xAdvance = satAdd(pos.xAdvance, deviceDelta(base.at(values.u16(o)), s.xPpem, s.xScale));
+    if (useX) pos.xAdvance = satAdd(pos.xAdvance, deviceDelta(c->face, base.at(values.u16(o)), s.xPpem, s.xScale, s.xMultf));
     o += 2;
   }
 }
@@ -87,8 +94,8 @@ void anchorPoint(const ApplyContext* c, const Table& anchor, float* x, float* y)
     case 3:
       *x = s.emFscaleX(anchor.s16(2));
       *y = s.emFscaleY(anchor.s16(4));
-      if (s.xPpem) *x += static_cast<float>(deviceDelta(anchor.offset16(6), s.xPpem, s.xScale));
-      if (s.yPpem) *y += static_cast<float>(deviceDelta(anchor.offset16(8), s.yPpem, s.yScale));
+      *x += anchorDelta(c->face, anchor.offset16(6), s.xPpem, s.xScale, s.xMultf);
+      *y += anchorDelta(c->face, anchor.offset16(8), s.yPpem, s.yScale, s.yMultf);
       break;
     default:
       break;

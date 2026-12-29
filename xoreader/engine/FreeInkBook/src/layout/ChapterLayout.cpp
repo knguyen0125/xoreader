@@ -5151,7 +5151,7 @@ class LayoutEngine : public XmlHandler {
           steps[stepCount * 2 + 1] = static_cast<uint8_t>(part);
           missing -= part;
         }
-        const uint32_t letters = cp2 >= 0xFB00 && cp2 <= 0xFB06 ? (cp2 == 0xFB03 || cp2 == 0xFB04 ? 3 : 2) : 1;
+        const uint32_t letters = letterKinds::lettersIn(cp2);
         if (joined > 0 && stepCount < kMaxRunSteps && shown < 256) {
           steps[stepCount * 2] = static_cast<uint8_t>(shown);
           steps[stepCount * 2 + 1] = static_cast<uint8_t>(kWideLetter + (joined < 4 ? joined : 4));

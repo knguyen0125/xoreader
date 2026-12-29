@@ -20,7 +20,7 @@ namespace {
 constexpr const char* kFolder = "/.crosspoint/xo";
 constexpr const char* kChoiceFile = "/.crosspoint/xo-script-fonts.txt";  // "khmer=NotoSerifKhmer"
 constexpr const char* kCoverFile = "/.crosspoint/xo/covers.bin";
-constexpr uint32_t kCoverVersion = 1;
+constexpr uint32_t kCoverVersion = 2;
 
 uint32_t hashOf(const std::string& s, uint32_t h = 2166136261u) {
   for (const char c : s) h = (h ^ static_cast<uint8_t>(c)) * 16777619u;
@@ -82,9 +82,18 @@ uint32_t kindsOfCpfont(HalFile& f) {
 }
 
 uint32_t kindsOfTtf(HalFile& f) {
-  uint32_t all = 0;
-  for (const Probe& p : kProbes) {
-    if (xoTtf::hasLetters(f, p.letters, 3)) all |= 1u << p.kind;
+  constexpr int kScripts = freeink::book::indicText::kScripts;
+  uint32_t letters[kScripts + 3 * std::size(kProbes)];
+  static_assert(std::size(letters) <= 32, "a bit for each letter");
+  for (int s = 0; s < kScripts; ++s) letters[s] = kinds::probe(s);
+  for (size_t p = 0; p < std::size(kProbes); ++p) std::copy_n(kProbes[p].letters, 3, letters + kScripts + 3 * p);
+  bool shapes = false;
+  const uint32_t found = xoTtf::letters(f, letters, std::size(letters), &shapes);
+  uint32_t all = shapes ? found & ((1u << kScripts) - 1) : 0;
+  for (size_t p = 0; p < std::size(kProbes); ++p) {
+    bool has = true;
+    for (int l = 0; l < 3; ++l) has = has && (kProbes[p].letters[l] == 0 || (found >> (kScripts + 3 * p + l) & 1) != 0);
+    if (has) all |= 1u << kProbes[p].kind;
   }
   return all;
 }

@@ -72,6 +72,16 @@ bool loadTtfDir(CpFamily& family, const std::string& dir, const std::string& cac
   }
   closedir(d);
   if (sources.empty()) return false;
+  {  // the letters for code, as on the X4
+    TtfSource mono;
+    mono.path = std::string(__FILE__).substr(0, std::string(__FILE__).rfind('/')) + "/../../fonts/builtin/NotoSansMono.ttf";
+    mono.mono = true;
+    struct stat st;
+    if (stat(mono.path.c_str(), &st) == 0) {
+      mono.size = static_cast<uint32_t>(st.st_size);
+      sources.push_back(std::move(mono));
+    }
+  }
   for (size_t at = 1; at <= cacheDir.size(); ++at) {
     if (at == cacheDir.size() || cacheDir[at] == '/') mkdir(cacheDir.substr(0, at).c_str(), 0755);
   }
@@ -88,6 +98,7 @@ bool loadTtfDir(CpFamily& family, const std::string& dir, const std::string& cac
   if (const char* w = getenv("XO_TTF_BOLD")) weights.bold = static_cast<uint16_t>(atoi(w));
   const auto ttf = TtfFamily::open(std::make_shared<HostTtfStorage>(cacheDir), std::move(sources), memory, weights, error);
   if (ttf == nullptr || ttf->addTo(family, readingPt) == 0) return false;
+  family.addWordLists(dir);
   if (getenv("XO_TTF_TRACE") != nullptr) fprintf(stderr, "ttf: index made in %u ms, %u reads\n", ttf->stats().indexMs, HostFile::reads);
   return family.finish(error);
 }

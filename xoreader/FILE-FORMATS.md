@@ -240,8 +240,11 @@ A family of TTF or OTF files (ADR 0010, `engine/ttf`). `<folder>` is the hash of
 **Index.** The header has one sector: `XOTI`, `u32` version, `u32` hash of the names, sizes and times of the font files, `u32` bytes, the weights, the units of an em for each font file, a part for each style (`StyleHead` in `TtfFamily.h`), and a check sum. Then for each style:
 
 1. Letters: `u16` glyph, `u16` width in font units, in the sequence of the characters.
-2. Ranges of characters, as in a `.cpfont`, and one byte for each: from which font file (bits 0-3), or a capital in the size of a small capital (bit 7). Then one bit for each 64 letters: all of them are 1 em wide, so a layout does not read their widths.
-3. Ligatures and kerning classes, as in a `.cpfont`. The kerning values are `i16` in font units.
+2. Ranges of characters, as in a `.cpfont`, and one byte for each: from which font file (bits 0-3), or a capital in the size of a small capital (bit 7), or glyphs of the shaper, which get no made italic (bit 6). The glyphs of the shaper are the last range: U+F0000 and following, one for each glyph of the font, only for a font with letters of a script that needs shaping. Then one bit for each 64 letters: all of them are 1 em wide, so a layout does not read their widths.
+3. For such a font: a small OpenType font for the shaper, as behind `CPSH` in a `.cpfont`. It has copies of `GDEF`, `GPOS`, `GSUB`, `cmap`, `head`, `hhea` and `maxp`, and `hmtx` with the widths at the weight. `CPac` has the filters of the lookups (`docs/file-formats.md`). `XOvr` is only for a variable font: `u16` version (1), `u16` number of regions in the variation store of `GDEF`, and for each region how much of it is in effect at the weight (`i32`, 16.16, big-endian).
+4. Ligatures and kerning classes, as in a `.cpfont`. The kerning values are `i16` in font units.
+
+The letters for code (U+EC00 and following) come from a further source, `NotoSansMono.ttf` of the firmware.
 
 **Letters of a size.** A header sector (`XOTI`, version, hash of font and weight, end of the lists). Then for each style a list of `u16`: the sector with the records of 32 letters each, 0: none. A record has 16 bytes: `u8` width, `u8` height, `u16` bytes, `i16` left, `i16` top, `u32` place of the image, `u16` width of the letter in font units, `u16` check sum. The images follow, 2 bits for a pixel, as in a `.cpfont`. An image is written before its record, and a record whose image is behind the end of the file does not count. So a loss of power costs only the last letters.
 
@@ -250,7 +253,7 @@ A family of TTF or OTF files (ADR 0010, `engine/ttf`). `<folder>` is the hash of
 | File | Content |
 |---|---|
 | `/.crosspoint/xo-script-fonts.txt` | The choice of the reader, one line for each kind: `khmer=NotoSerifKhmer`. A kind without a line is automatic. **Not a cache: the X4 cannot make it again.** |
-| `covers.bin` | `u32` version (1), `u32` number of families. For each: `u32` hash of its folder, `u32` bytes of the font file that was looked at, `u32` the kinds that it has. |
+| `covers.bin` | `u32` version (2), `u32` number of families. For each: `u32` hash of its folder, `u32` bytes of the font file that was looked at, `u32` the kinds that it has. |
 
 ## Word list
 

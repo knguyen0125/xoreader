@@ -80,7 +80,11 @@ namespace {
 
 constexpr uint32_t kMagic = 0x32465043;  // "CPF2": 128 KB slots (a "CPFB" directory had 64 KB slots)
 constexpr uint32_t kSlotSize = MAX_BLOB_BYTES;
+#if XO_ENGINE
+constexpr uint32_t kSlots = 24;  // the partition of the X4 has 26; the first 8 entries are where CrossPoint has them
+#else
 constexpr uint32_t kSlots = 8;  // at most this many slots; the directory always has this many entries
+#endif
 // ComplexShaper keeps two faces live (regular and bold) without PSRAM; fewer
 // slots would rewrite flash on every style change.
 constexpr uint32_t kMinSlots = 2;
@@ -98,6 +102,7 @@ struct Mapping {
   const uint8_t* data;
   uint32_t handle;
   uint8_t slot;
+  uint8_t slots;  // more than one: XOReader, a large blob
 };
 
 Mapping gMappings[kSlots] = {};
@@ -145,9 +150,11 @@ bool usable() {
 
 uint32_t contentKey(const uint8_t* data, const uint32_t length) { return fnv1a::hash(data, length) | 1u; }
 
+uint32_t slotsOf(const uint32_t length) { return length <= kSlotSize ? 1 : (length + kSlotSize - 1) / kSlotSize; }
+
 bool slotMapped(const uint32_t slot) {
   for (uint8_t i = 0; i < gMappingCount; i++) {
-    if (gMappings[i].slot == slot) return true;
+    if (slot >= gMappings[i].slot && slot < static_cast<uint32_t>(gMappings[i].slot) + gMappings[i].slots) return true;
   }
   return false;
 }
@@ -162,13 +169,13 @@ const uint8_t* mapVerified(const uint32_t slot, const uint32_t key, const uint32
     backend::unmap(handle);
     return nullptr;
   }
-  gMappings[gMappingCount++] = Mapping{data, handle, static_cast<uint8_t>(slot)};
+  gMappings[gMappingCount++] = Mapping{data, handle, static_cast<uint8_t>(slot), static_cast<uint8_t>(slotsOf(length))};
   return data;
 }
 
 // `chunk` holds kCopyChunk bytes.
 bool copyIn(const uint32_t slot, const uint32_t length, const Reader read, void* ctx, uint8_t* chunk) {
-  if (!backend::erase(slotOffset(slot), kSlotSize)) return false;
+  if (!backend::erase(slotOffset(slot), slotsOf(length) * kSlotSize)) return false;
   for (uint32_t done = 0; done < length;) {
     const uint32_t n = length - done < kCopyChunk ? length - done : kCopyChunk;
     if (!read(ctx, done, chunk, n) || !backend::write(slotOffset(slot) + done, chunk, n)) return false;
@@ -176,6 +183,25 @@ bool copyIn(const uint32_t slot, const uint32_t length, const Reader read, void*
   }
   return true;
 }
+
+#if XO_ENGINE
+// Where a blob of `span` places goes: the first free row of places, else the one
+// whose newest content is the oldest. -1: all are in use.
+int32_t placeFor(const DirEntry* dir, const uint32_t span) {
+  int32_t best = -1;
+  uint32_t bestAge = 0;
+  for (uint32_t first = 0; first + span <= gSlotCount; first++) {
+    uint32_t age = 0;
+    bool idle = true;
+    for (uint32_t k = first; k < first + span && idle; k++) idle = !slotMapped(k);
+    for (uint32_t k = 0; k < first + span && idle; k++) {
+      if (dir[k].magic == kMagic && k + slotsOf(dir[k].length) > first && dir[k].sequence > age) age = dir[k].sequence;
+    }
+    if (idle && (best < 0 || age < bestAge)) best = static_cast<int32_t>(first), bestAge = age;
+  }
+  return best;
+}
+#endif
 
 }  // namespace
 
@@ -192,12 +218,16 @@ const uint8_t* acquire(const uint32_t key, const uint32_t length, const Reader r
   for (uint32_t slot = 0; slot < gSlotCount; slot++) {
     if (dir[slot].magic != kMagic) continue;
     if (dir[slot].sequence > newest) newest = dir[slot].sequence;
-    if (dir[slot].key == key && dir[slot].length == length && !slotMapped(slot)) {
+    if (dir[slot].key == key && dir[slot].length == length && slot + slotsOf(length) <= gSlotCount && !slotMapped(slot)) {
       if (const uint8_t* data = mapVerified(slot, key, length)) return data;
     }
   }
 
   // Not cached (or the copy went bad): recycle an empty slot, else the oldest idle one.
+#if XO_ENGINE
+  const uint32_t span = slotsOf(length);
+  const int32_t victim = placeFor(dir, span);
+#else
   int32_t victim = -1;
   for (uint32_t slot = 0; slot < gSlotCount; slot++) {
     if (slotMapped(slot)) continue;
@@ -207,6 +237,7 @@ const uint8_t* acquire(const uint32_t key, const uint32_t length, const Reader r
     }
     if (victim < 0 || dir[slot].sequence < dir[victim].sequence) victim = static_cast<int32_t>(slot);
   }
+#endif
   if (victim < 0) return nullptr;
 
   const std::unique_ptr<uint8_t[]> chunk(new (std::nothrow) uint8_t[kCopyChunk]);
@@ -230,6 +261,11 @@ const uint8_t* acquire(const uint32_t key, const uint32_t length, const Reader r
   }
   // The entry is recorded only after the data verified, so an interrupted
   // copy leaves the slot unlisted and it is simply rewritten next time.
+#if XO_ENGINE
+  for (uint32_t k = 0; k < slot + span; k++) {  // what was there before
+    if (dir[k].magic == kMagic && k + slotsOf(dir[k].length) > slot) dir[k].magic = 0;
+  }
+#endif
   dir[slot] = DirEntry{kMagic, key, length, newest + 1};
   if (!backend::erase(0, kDirSector) || !backend::write(0, dir, sizeof(dir))) {
     LOG_ERR("FBC", "Flash directory update failed");
@@ -241,7 +277,12 @@ bool canHold(const uint32_t key, const uint32_t length) {
 #if XO_ENGINE
   std::lock_guard<std::recursive_mutex> guard(storeMutex());
 #endif
-  return key != 0 && length != 0 && length <= kSlotSize && !isRejected(key) && usable();
+#if XO_ENGINE
+  constexpr uint32_t kMost = MAX_SPAN_BYTES;
+#else
+  constexpr uint32_t kMost = kSlotSize;
+#endif
+  return key != 0 && length != 0 && length <= kMost && !isRejected(key) && usable();
 }
 
 void release(void* data) {

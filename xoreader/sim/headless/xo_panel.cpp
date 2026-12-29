@@ -7,7 +7,9 @@
 //   xo-panel --show C P [--out DIR] BOOK     page P of chapter C (from 0): its words, its notes as PNG
 //   xo-panel --text FILE.xhtml [--out DIR] BOOK   lay a text out as a dictionary definition would be
 //
-// Options: --cpfont DIR, --limit N (chapters), --note N (with --show: which link)
+//   xo-panel --boxes BOOK.epub               the same, and where each word is on its page (tests/ttf/parity.py)
+//
+// Options: --size PT, --cpfont DIR, --limit N (chapters), --note N (with --show: which link)
 #include "../core/reader.h"
 
 #include <algorithm>
@@ -74,13 +76,15 @@ bool drawPanel(xo::Reader& r, uint32_t n, Frame& f, Place place, Under under) {
 int main(int argc, char** argv) {
   xo::Options options;
   std::string outDir = "out/panel", book, textFile;
-  bool notes = false, anchors = false, placesOf = false, clip = false;
+  bool notes = false, anchors = false, placesOf = false, boxes = false, clip = false;
   int chapter = -1, page = 0, limit = -1, which = -1;
   for (int a = 1; a < argc; ++a) {
     const std::string arg = argv[a];
     if (arg == "--notes") notes = true;
     else if (arg == "--anchors") anchors = true;
     else if (arg == "--places") placesOf = true;
+    else if (arg == "--boxes") placesOf = boxes = true;
+    else if (arg == "--size" && a + 1 < argc) options.sizePt = static_cast<uint16_t>(atoi(argv[++a]));
     else if (arg == "--clip") clip = true;
     else if (arg == "--show" && a + 2 < argc) { chapter = atoi(argv[++a]); page = atoi(argv[++a]); }
     else if (arg == "--text" && a + 1 < argc) textFile = argv[++a];
@@ -215,6 +219,7 @@ int main(int argc, char** argv) {
         reader.openPageWords(&words);
         for (const auto& w : words) {
           printf("W %u %u %d %s\n", w.from, w.to, w.hyphen ? 1 : 0, reader.openPageWordText(w).c_str());
+          if (boxes) printf("B %d %d %d %d\n", w.x, w.baselineY, w.width, w.sizePx);
         }
         // What the reader sees, also characters that the book does not have.
         const freeink::book::Page& shown = reader.openPageData();

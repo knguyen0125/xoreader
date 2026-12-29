@@ -2013,6 +2013,16 @@ class HostFontFile : public FontFileSource {
 };
 }  // namespace
 
+void CpFamily::addWordLists(const std::string& dir) {
+  DIR* d = opendir(dir.c_str());
+  while (dirent* e = d != nullptr ? readdir(d) : nullptr) {
+    const std::string n = e->d_name;
+    if (n.size() <= 6 || n.compare(n.size() - 6, 6, ".words") != 0) continue;
+    if (FILE* fp = fopen((dir + "/" + n).c_str(), "rb")) addWords(std::make_unique<HostFontFile>(fp));
+  }
+  if (d != nullptr) closedir(d);
+}
+
 bool CpFamily::loadDir(const std::string& dir, std::string* error) {
   DIR* d = opendir(dir.c_str());
   if (d == nullptr) {
@@ -2023,11 +2033,9 @@ bool CpFamily::loadDir(const std::string& dir, std::string* error) {
   while (dirent* e = readdir(d)) {
     const std::string n = e->d_name;
     if (n.size() > 7 && n.compare(n.size() - 7, 7, ".cpfont") == 0) names.push_back(n);
-    if (n.size() > 6 && n.compare(n.size() - 6, 6, ".words") == 0) {
-      if (FILE* fp = fopen((dir + "/" + n).c_str(), "rb")) addWords(std::make_unique<HostFontFile>(fp));
-    }
   }
   closedir(d);
+  addWordLists(dir);
   std::sort(names.begin(), names.end());
   for (const auto& n : names) {
     FILE* fp = fopen((dir + "/" + n).c_str(), "rb");

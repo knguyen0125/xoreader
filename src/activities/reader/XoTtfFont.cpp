@@ -4,6 +4,7 @@
 
 #include <Arduino.h>
 #include <BuildScratch.h>
+#include <FlashBlobCache.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <I18n.h>
@@ -72,12 +73,29 @@ extern const uint8_t kNotoSans[] asm("_binary_xoreader_fonts_builtin_NotoSans_tt
 extern const uint8_t kNotoSansEnd[] asm("_binary_xoreader_fonts_builtin_NotoSans_ttf_end");
 extern const uint8_t kNotoSansItalic[] asm("_binary_xoreader_fonts_builtin_NotoSans_Italic_ttf_start");
 extern const uint8_t kNotoSansItalicEnd[] asm("_binary_xoreader_fonts_builtin_NotoSans_Italic_ttf_end");
+extern const uint8_t kNotoSansMono[] asm("_binary_xoreader_fonts_builtin_NotoSansMono_ttf_start");
+extern const uint8_t kNotoSansMonoEnd[] asm("_binary_xoreader_fonts_builtin_NotoSansMono_ttf_end");
 }
 struct BuiltIn {
   const char* name;
   const uint8_t *data, *end;
+  bool mono = false;
 };
-const BuiltIn kBuiltIns[] = {{"flash:NotoSans-Regular.ttf", kNotoSans, kNotoSansEnd}, {"flash:NotoSans-Italic.ttf", kNotoSansItalic, kNotoSansItalicEnd}};
+const BuiltIn kBuiltIns[] = {{"flash:NotoSans-Regular.ttf", kNotoSans, kNotoSansEnd}, {"flash:NotoSans-Italic.ttf", kNotoSansItalic, kNotoSansItalicEnd},
+                             {"flash:NotoSansMono.ttf", kNotoSansMono, kNotoSansMonoEnd, true}};
+
+// The fonts of the firmware: Noto Sans, or its letters for code.
+void addBuiltIn(std::vector<xo::TtfSource>& sources, const bool mono) {
+  for (const BuiltIn& font : kBuiltIns) {
+    if (font.mono != mono) continue;
+    xo::TtfSource s;
+    xo::TtfFamily::describe(font.name + strlen(xoTtf::kBuiltIn), &s);
+    s.path = font.name;
+    s.size = static_cast<uint32_t>(font.end - font.data);
+    s.mono = mono;
+    sources.push_back(std::move(s));
+  }
+}
 
 class FlashTtfFile final : public xo::TtfFile {
  public:
@@ -122,6 +140,21 @@ class SdTtfStorage final : public xo::TtfStorage {
   void progress(const uint32_t percent) override {
     if (percent == 0 && !quiet) GUI.drawPopup(renderer_, tr(STR_LOADING_POPUP));
   }
+  // The layout tables of a font for the shaper: a copy in flash.
+  const uint8_t* map(xo::TtfFile& file, uint32_t offset, uint32_t len, uint32_t key) override {
+    struct From {
+      xo::TtfFile* file;
+      uint32_t offset;
+    } from{&file, offset};
+    return FlashBlobCache::acquire(
+        key, len,
+        [](void* ctx, uint32_t at, uint8_t* buf, uint32_t n) {
+          const From& f = *static_cast<From*>(ctx);
+          return f.file->readAt(f.offset + at, buf, n) == static_cast<int32_t>(n);
+        },
+        &from);
+  }
+  void unmap(const uint8_t* data) override { FlashBlobCache::release(const_cast<uint8_t*>(data)); }
   bool quiet = false;  // the frame buffer is lent
 
  private:
@@ -150,13 +183,8 @@ std::vector<xo::TtfSource> fontsIn(const std::string& fontDir) {
   std::vector<xo::TtfSource> sources;
   if (fontDir.empty()) return sources;
   if (fontDir == kBuiltIn) {
-    for (const BuiltIn& font : kBuiltIns) {
-      xo::TtfSource s;
-      xo::TtfFamily::describe(font.name + strlen(kBuiltIn), &s);
-      s.path = font.name;
-      s.size = static_cast<uint32_t>(font.end - font.data);
-      sources.push_back(std::move(s));
-    }
+    addBuiltIn(sources, false);
+    addBuiltIn(sources, true);
     return sources;
   }
   HalFile dir = Storage.open(fontDir.c_str(), O_RDONLY);
@@ -171,6 +199,7 @@ std::vector<xo::TtfSource> fontsIn(const std::string& fontDir) {
     s.stamp = f.modificationTime();
     sources.push_back(std::move(s));
   }
+  if (!sources.empty()) addBuiltIn(sources, true);
   return sources;
 }
 }  // namespace
@@ -211,9 +240,10 @@ bool ready(const std::string& fontDir, const xo::TtfFamily::Weights& weights, Gf
   return !sources.empty() && xo::TtfFamily::ready(std::make_shared<SdTtfStorage>(folderOf(fontDir), renderer), std::move(sources), weights);
 }
 
-bool hasLetters(HalFile& file, const uint32_t* letters, const int count) { return xo::ttfHasLetters(
-    [&file](uint32_t at, void* dst, uint32_t len) { return file.seekSet(at) && file.read(dst, len) == static_cast<int>(len); },
-    static_cast<uint32_t>(file.fileSize()), letters, count); }
+uint32_t letters(HalFile& file, const uint32_t* letters, const int count, bool* shapes) {
+  return xo::ttfLetters([&file](uint32_t at, void* dst, uint32_t len) { return file.seekSet(at) && file.read(dst, len) == static_cast<int>(len); },
+                        static_cast<uint32_t>(file.fileSize()), letters, count, shapes);
+}
 
 void makeIndexIfNew(const std::string& fontDir, const xo::TtfFamily::Weights& weights, GfxRenderer& renderer) {
   if (fontsIn(fontDir).empty() || ready(fontDir, weights, renderer)) return;

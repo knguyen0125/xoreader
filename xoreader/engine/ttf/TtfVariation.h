@@ -94,6 +94,8 @@ class TtfChanges {
     return true;
   }
   bool ready() const { return at_ != 0; }
+  uint32_t regions() const { return at_ != 0 ? count_ : 0; }
+  int32_t part(uint32_t region) const { return parts_[region]; }  // how much of it is in effect, 16.16
   // The change in font units, rounded.
   int32_t of(uint32_t outer, uint32_t inner) {
     if (at_ == 0 || outer >= data_) return 0;

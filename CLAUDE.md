@@ -160,7 +160,10 @@ Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the no
 | Letters | 3 ms for a new Latin letter, 5 ms in a variable font, 12 ms for WenKai, 30 ms for Noto CJK (CFF). `lettersAhead` draws those of the next 4 pages in the background. |
 | Weights | "Text Weight" (300-700) and "Bold Weight" (500-900) in Text Settings, Style, for variable fonts. Italic goes with the text, bold italic with bold. Each pair of weights has its own files. |
 | Memory while a page shows | 101-105 KB free (XO-Bitter: 105 KB). |
-| Not done | Monospace letters for a TTF family, scripts with shaping, fonts inside a book, optical sizes. |
+| Scripts with shaping (2026-12-30) | The index has the layout tables as a `CPSH` part (`LayoutFont` in `TtfFamily.cpp`), so `CpFamily::shape` is the same for both formats. The flash store takes up to 512 KB for one font (`FlashBlobCache`, 24 places). Variable fonts: `Face::variation` in the shaper. The word lists (`khmer.words`) stay files next to the font. |
+| Letters for code (2026-12-30) | `NotoSansMono.ttf` in the firmware is a source of each family (`TtfSource::mono`). Its weight is 50 less than the text, 450 to 650, bold 700. |
+| Tests | `tests/ttf/run.sh` (tables, damaged fonts), `tests/ttf/parity.sh` (the same pages as with `.cpfont`), `tests/ttf/filters.py`, `tests/indic/compare.py` and `strange.py --ttf` with `out/ttf-families` (`tests/ttf/families.sh --get`, once), `../test/xo_flash_blobs/run.sh`. All in `test.sh`. |
+| Not done | Fonts inside a book, optical sizes. |
 
 **A font for each script (2026-12-29, ADR 0011).** The reading font comes first, then the font of the kind of a letter (`text/LetterKinds.h`: 16 scripts, Chinese, Japanese, Korean, all others).
 
@@ -171,7 +174,7 @@ Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the no
 | A font without an index | `KindFont::Later`: the layout ends, `wantsFonts()` is true, and the caller closes the book and opens it again. `readyKinds` makes the index first, in the lent frame buffer (`TtfFamily::Memory::block`): 7-16 s, with 96 KB free and 20 KB in one piece. |
 | Old pages | The page file has its kinds and a number of their fonts (`kindsPrint`). Only chapters with such letters are laid out again. |
 | One place decides | `CpFamily::memberFor`. Its answer must depend only on the letter and the fonts, not on what was asked before. |
-| Limits | 7 backup fonts in one book. The scripts of the shaper need a `.cpfont` family. |
+| Limits | 7 backup fonts in one book. A font with more than 512 KB of layout tables is not used for the scripts of the shaper. |
 | Test | `tests/indic/strange.py --mixed` (in `test.sh`, stress), host: `XO_BACKUP="khmer=DIR:chinese!=DIR"`, X4: `CMD:BACKUP khmer=Family`. |
 
 | Measured on the X4, 14 pt | Free while a page shows | Lowest | Draw of a page |
@@ -509,6 +512,7 @@ These numbers come from the "spike", with another memory set-up. Section 2 has t
 94. **A press during a refresh must not get lost in a selection.** `XoPanelActivity` dropped each press until the refresh ended (0.5 s): 6 fast presses moved the selection 2 words, and Human had to press twice (found by Human, 2026-12-29). Moves wait in `moves_` now, and all of them make one drawing. Back and Confirm are still dropped, and moves too while a note or a definition opens. The slow test keys did not show it.
 95. **A test run without its font looks fast.** The index of a font did not fit into memory, the X4 used Noto Sans without a word, and each number was too good. A summary of a test must stop at "not enough memory" and "0 sizes". And count the card reads of a page, not only its time: known letters were looked up twice, and a Chinese page with more than 12 KB of data (a run for each character) went the slow way without a block for its letters (1.3-4 s).
 96. **What loads on demand is missing in the first question.** The layout asked for the word list of Thai before it asked for a letter, so the first Thai paragraph of a book had no word list, and other line ends after the next opening. `strange.py --mixed` found it by comparing the pictures of two openings. The sequence of the fonts counts too (`CpFamily::Asked`): there is room for 7. And a danda that stands alone took any Indic font in use: a box on the first page, the sign after the next opening. An answer of `memberFor` must never look at the fonts in use.
+100. **A test of places does not see wrong pictures.** The layout tables of a TTF moved the place of the images, and each word was at its place to the pixel, with garbage as letters. The first screenshot of the X4 showed it. `parity.py` compares the ink now. Look at a picture before the word "works".
 98. **`XoReaderBook::get` runs at each page turn.** A question about the fonts on the card took 14 ms there (28 families, 20 kinds), and the `drawn in` time does not show it. The log line `N ms before the drawing` does. Human felt it before Claude measured it (2026-12-30).
 99. **Text Settings saves each change at once, also a change by a test key.** On 2026-12-30 a test left 22 pt, so the next keys went over the end of the list and changed another setting of Human. Write down the settings before a test, look at the screen before each `CONFIRM`, and restore them.
 97. **Do not build into a folder while a test runs from it.** The test then mixes two programs. Give a long test a copy (`--bin`).

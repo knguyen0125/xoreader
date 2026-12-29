@@ -154,6 +154,13 @@ bool Face::init(const FaceTables& tables) {
     markGlyphSetCount_ = markGlyphSets_.u16(0) == 1 ? markGlyphSets_.u16(2) : 0;
   }
 
+  const Table& parts = tables[FaceTables::XOVR];
+  variationStore_ = regionParts_ = Table();
+  if (gdef.u32(0) >= 0x00010003 && parts.u16(0) == 1 && parts.length() >= 4u + 4u * parts.u16(2)) {
+    variationStore_ = gdef.offset32(14);
+    regionParts_ = parts;
+  }
+
   const Table& gsub = tables[FaceTables::GSUB_TABLE];
   const Table& gpos = tables[FaceTables::GPOS_TABLE];
   gsub_ = gsub.u16(0) == 1 ? gsub : Table();
@@ -195,6 +202,31 @@ void Face::initFilters(const Table& cpac) {
   }
   filters_[GSUB] = found[GSUB];
   filters_[GPOS] = found[GPOS];
+}
+
+float Face::variation(const uint32_t outer, const uint32_t inner) const {
+  const Table& store = variationStore_;
+  if (store.empty() || store.u16(0) != 1 || outer >= store.u16(6)) return 0;
+  const Table data = store.offset32(8 + 4 * outer);
+  const uint32_t items = data.u16(0), words = data.u16(2), regions = data.u16(4);
+  const bool large = (words & 0x8000) != 0;
+  const uint32_t wide = words & 0x7FFF;
+  if (inner >= items || wide > regions) return 0;
+  uint32_t at = 6 + 2 * regions + inner * (large ? 2 * (wide + regions) : wide + regions);
+  int64_t sum = 0;
+  for (uint32_t k = 0; k < regions; k++) {
+    int32_t v;
+    if (k < wide) {
+      v = large ? static_cast<int32_t>(data.u32(at)) : data.s16(at);
+      at += large ? 4 : 2;
+    } else {
+      v = large ? data.s16(at) : static_cast<int8_t>(data.u8(at));
+      at += large ? 2 : 1;
+    }
+    const uint32_t region = data.u16(6 + 2 * k);
+    if (region < regionParts_.u16(2)) sum += static_cast<int64_t>(v) * static_cast<int32_t>(regionParts_.u32(4 + 4 * region));
+  }
+  return static_cast<float>(sum) / 65536.0f;
 }
 
 bool Face::nominalGlyph(const uint32_t cp, uint32_t* glyph) const {

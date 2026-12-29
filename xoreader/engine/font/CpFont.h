@@ -142,6 +142,7 @@ class CpFamily {
   bool addWords(std::unique_ptr<FontFileSource> file);
   // Host helper: adds every *.cpfont file in `dir`, then finish().
   bool loadDir(const std::string& dir, std::string* error);
+  void addWordLists(const std::string& dir);
   // Call after the last addFile. False when no file loaded.
   bool finish(std::string* error);
 

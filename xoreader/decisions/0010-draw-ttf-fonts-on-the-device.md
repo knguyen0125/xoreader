@@ -53,10 +53,13 @@ Chosen option: **3** (Human's idea, 2026-12-29).
 * Any TTF or OTF font works, in every size, with its own small capitals and kerning.
 * The kerning is the one of HarfBuzz for each pair (`tests/ttf/compare.py`). The font builder had 3,599 wrong pairs in XO-Bitter (repaired on 2026-12-29).
 
+* Since 2026-12-30, the scripts with shaping work too (Arabic, Hindi, Thai, Khmer and 13 others), also with variable fonts. Each word is as in HarfBuzz, and the pages are the ones of the `.cpfont` families, to the pixel (`tests/ttf/parity.sh`).
+* Code has monospace letters: Noto Sans Mono in the firmware (25 KB) is a source of each family.
+
 ### Negative Consequences
 
 * 102 KB more flash (99 % in use).
 * At 10 pt, marks on Vietnamese letters are less clear than in a `.cpfont`.
 * The first page with new CJK letters takes 1 to 5 s when the reader jumps there.
-* Scripts with shaping (Arabic, Hindi, Thai...) still need `.cpfont` files.
-* Code has no monospace letters. Missing letters come from another font since [ADR 0011](0011-one-font-for-each-script.md).
+* A font with shaping needs a copy of its layout tables in flash (one to four places of 128 KB, once).
+* Missing letters come from another font since [ADR 0011](0011-one-font-for-each-script.md).

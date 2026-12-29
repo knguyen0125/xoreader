@@ -15,9 +15,9 @@ constexpr int GPOS = 1;
 // HarfBuzz). CPac and CPpl hold the lookup filters and shaping plans the
 // .cpfont converter precomputes (docs/file-formats.md); other fonts have none.
 struct FaceTables {
-  enum Index { HEAD, HHEA, MAXP, HMTX, CMAP, GDEF, GSUB_TABLE, GPOS_TABLE, CPAC, CPPL, COUNT };
+  enum Index { HEAD, HHEA, MAXP, HMTX, CMAP, GDEF, GSUB_TABLE, GPOS_TABLE, CPAC, CPPL, XOVR, COUNT };
   static constexpr uint32_t TAGS[COUNT] = {tag("head"), tag("hhea"), tag("maxp"), tag("hmtx"), tag("cmap"),
-                                           tag("GDEF"), tag("GSUB"), tag("GPOS"), tag("CPac"), tag("CPpl")};
+                                           tag("GDEF"), tag("GSUB"), tag("GPOS"), tag("CPac"), tag("CPpl"), tag("XOvr")};
   Table tables[COUNT];
 
   const Table& operator[](const Index i) const { return tables[i]; }
@@ -113,6 +113,10 @@ class Face {
   const FilterRecords* filters(const int table) const {
     return filters_[table].lookupDigests ? &filters_[table] : nullptr;
   }
+  // XOReader: a variable font at one weight. XOvr (engine/ttf): u16 version (1),
+  // u16 regions of the variation store in GDEF, and for each one how much of it
+  // is in effect (i32, 16.16). The change in font units; 0 for other fonts.
+  float variation(uint32_t outer, uint32_t inner) const;
   // Precompiled shaping plans (the CPpl table); empty when the font has none.
   const Table& compiledPlans() const { return compiledPlans_; }
 
@@ -131,6 +135,8 @@ class Face {
   Table markAttachClassDef_;
   Table markGlyphSets_;
   uint16_t markGlyphSetCount_ = 0;
+  Table variationStore_;
+  Table regionParts_;
 
   Table gsub_;
   Table gpos_;

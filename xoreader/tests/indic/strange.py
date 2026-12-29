@@ -29,7 +29,10 @@ a.add_argument("--keep", default=os.path.join(ROOT, "out", "indic-strange"))
 a.add_argument("--bin", default=os.path.join(ROOT, "build", "asan", "bin"))
 a.add_argument("--fonts", default=os.path.join(ROOT, "out", "indic-fonts"))
 a.add_argument("--mixed", action="store_true")
+a.add_argument("--ttf", help="a folder with families of TTF fonts, in place of --fonts")
 o = a.parse_args()
+if o.ttf:
+    o.fonts = os.path.abspath(o.ttf)
 LETTERS = [Letters(k) for k in range(len(NAMES))]
 
 
@@ -91,6 +94,26 @@ def damaged(R, family, d):
     """A copy of one font file with wrong bytes in the shaping data."""
     os.makedirs(d)
     name = os.path.basename(family)
+    vector = glob.glob(os.path.join(family, "*.ttf"))
+    if vector:  # wrong bytes in the layout tables: the index takes them, with a hash that fits
+        for file in vector:
+            b = bytearray(open(file, "rb").read())
+            for k in range(b[5]):
+                tag, _, at, n = struct.unpack_from(">4sIII", b, 12 + 16 * k)
+                if tag in (b"GSUB", b"GPOS", b"GDEF", b"cmap", b"HVAR", b"fvar", b"avar") and R.random() < 0.5:
+                    for _ in range(R.choice([1, 5, 50, 2000])):
+                        b[at + int(n * R.random() ** R.choice([1, 1, 4]))] = R.choice([0, 255, R.randrange(256)])  # often near the start: the numbers of all parts
+                if tag in (b"GSUB", b"GPOS") and R.random() < 0.15:
+                    b[12 + 16 * k] = ord("X")  # a font without this table
+                if tag in (b"GSUB", b"GPOS", b"GDEF") and R.random() < 0.1:
+                    struct.pack_into(">I", b, 12 + 16 * k + 12, R.choice([0, 1, 9, 10, 17, n // 2, 0xFFFFFFFF]))
+            open(os.path.join(d, os.path.basename(file)), "wb").write(b)
+    else:
+        damaged_cpfont(R, family, d, name)
+    damaged_words(R, family, d)
+
+
+def damaged_cpfont(R, family, d, name):
     b = bytearray(open(os.path.join(family, name + "_14.cpfont"), "rb").read())
     at = struct.unpack_from("<I", b, 32 + 28)[0]
     kind = R.randrange(4)
@@ -108,6 +131,9 @@ def damaged(R, family, d):
                 h = (h ^ v) * 16777619 & 0xFFFFFFFF
             struct.pack_into("<I", b, at + 16, h)
     open(os.path.join(d, name + "_14.cpfont"), "wb").write(b)
+
+
+def damaged_words(R, family, d):
     for file in glob.glob(os.path.join(family, "*.words")):
         w = bytearray(open(file, "rb").read())
         kind = R.randrange(5)
@@ -139,7 +165,11 @@ def run(name, args, env=None):
     if m or p.returncode < 0:
         at = re.search(rb"#\d+ \S+ in (?!__|abort|raise|operator|std::)(\S+)[^\n]*?([\w.]+:\d+)", p.stderr)
         return "", "crash (%s): %s %s" % (name, m[1].decode()[:110] if m else -p.returncode, at[2].decode() if at else "")
-    return p.stdout.decode("utf8", "replace"), None
+    refused = re.search(rb"not a font that can be drawn|not a TTF or OTF|the kerning of .* cannot be read|the index of the font cannot be written", p.stderr)
+    return p.stdout.decode("utf8", "replace") + (REFUSED if refused else ""), None
+
+
+REFUSED = "\nrefused: the font is damaged"  # the X4 then takes its own font
 
 
 KINDS = [n.lower() for n in NAMES] + ["chinese", "japanese", "korean", "other"]
@@ -170,7 +200,7 @@ def fonts_of(R, d):
             backup[k] = os.path.join(o.fonts, "NotoNaskhArabic" if k == "arabic" else "NotoSerif" + k.capitalize())
         if R.random() < 0.1:
             backup[k] = R.choice([os.path.join(d, "no-such-folder"), os.path.join(o.fonts, "NotoSerifThai"), main])
-        elif R.random() < 0.1 and "indic-fonts" in backup[k]:
+        elif R.random() < 0.1 and backup[k].startswith(o.fonts):
             damaged(R, backup[k], os.path.join(d, "bad-" + k))
             backup[k] = os.path.join(d, "bad-" + k)
     text = ":".join("%s%s=%s" % (k, "!" if R.random() < 0.2 else "", v) for k, v in backup.items())
@@ -214,6 +244,8 @@ def one(seed):
     try:
         name = NAMES[k if R.random() < 0.9 else R.randrange(len(NAMES))]
         family = os.path.join(o.fonts, R.choice(["NotoNaskhArabic", "NotoNastaliqUrdu"]) if name == "Arabic" else "NotoSerif" + name)
+        if not os.path.isdir(family):
+            family = R.choice(sorted(glob.glob(o.fonts + "/Noto*")))
         broken = R.random() < o.damage
         if broken:
             damaged(R, family, d + "/font")
@@ -239,7 +271,7 @@ def one(seed):
         size = str(R.choice([8, 10, 14, 14, 20, 38]))
         font = ["--cpfont", family, "--tracking", str(seed % 11 - 5)]  # all steps of the setting
         n1, e = run("xo-render", font + ["--size", size, "--no-png", "--out", d + "/r", "--cache", d + "/c", book], env)
-        faults += [e] if e else [] if "0 failed" in n1 else ["does not open"]
+        faults += [e] if e else [] if "0 failed" in n1 or (broken and REFUSED in n1) else ["does not open"]
         n2, e = run("xo-render", font + ["--crosspoint", "--interrupt", str(seed), "--no-png", "--size", size, "--out", d + "/i", "--cache", d + "/ic", book], {**env, "XO_LENT": "48000"})
         faults += [e] if e else []
         p1, p2 = (re.search(r"\), (\d+) pages", n) for n in (n1, n2))
@@ -251,7 +283,7 @@ def one(seed):
         faults += [e] if e else []
         if o.mixed and not faults:
             faults += again(R, font, size, book, d, env, bodies)
-        if not e:
+        if not e and not (broken and REFUSED in out):
             for i, part in enumerate(re.split(r"^C .*$\n?", out, flags=re.M)[1:]):
                 text = source_text(bodies[i])
                 hidden = "\u00ad\u200b\u200c\u200d"

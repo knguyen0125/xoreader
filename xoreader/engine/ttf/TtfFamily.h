@@ -26,6 +26,7 @@ struct TtfSource {
   std::string path;
   uint8_t style = 0;      // 0 regular, 1 bold, 2 italic, 3 bold italic
   bool fallback = false;  // only for characters that the family does not have
+  bool mono = false;      // its ASCII letters are the ones for code (text/MonoBlock.h)
   uint32_t size = 0;
   uint32_t stamp = 0;     // the time of the last change, or 0
 };
@@ -38,10 +39,19 @@ class TtfStorage {
   virtual std::unique_ptr<TtfFile> open(const std::string& name, bool create) = 0;
   virtual bool rename(const std::string& from, const std::string& to) = 0;
   virtual void progress(uint32_t percent) { (void)percent; }  // while the index is made
+  // As FontFileSource::map, for a part of a file of the family.
+  virtual const uint8_t* map(TtfFile& file, uint32_t offset, uint32_t len, uint32_t key) {
+    (void)file, (void)offset, (void)len, (void)key;
+    return nullptr;
+  }
+  virtual void unmap(const uint8_t* data) { (void)data; }
 };
 
-// A font file has all these letters (0: none). It needs about 5 KB of memory for a moment.
-bool ttfHasLetters(const std::function<bool(uint32_t at, void* dst, uint32_t len)>& read, uint32_t size, const uint32_t* letters, int count);
+// Which of these letters (at most 32) a font file has: a bit for each. It needs
+// about 5 KB of memory for a moment. `shapes`: its layout tables can be used.
+uint32_t ttfLetters(const std::function<bool(uint32_t at, void* dst, uint32_t len)>& read, uint32_t size, const uint32_t* letters, int count, bool* shapes);
+// The most bytes of layout tables that a font may have: four places of the X4's flash.
+constexpr uint32_t kMostShaping = 512 * 1024;
 
 class TtfFamily : public std::enable_shared_from_this<TtfFamily> {
  public:
@@ -96,6 +106,7 @@ class TtfFamily : public std::enable_shared_from_this<TtfFamily> {
   struct Raster;
   struct StyleHead {
     uint32_t entriesAt, rangesAt, originAt, leftAt, rightAt, matrixAt, ligaturesAt, sameAt;
+    uint32_t shapingAt, shapingBytes, shapingKey;  // a small font with the layout tables; 0 bytes: none
     uint32_t glyphs;
     uint16_t ranges, left, right;
     uint8_t leftClasses, rightClasses, ligatures;
@@ -113,7 +124,7 @@ class TtfFamily : public std::enable_shared_from_this<TtfFamily> {
     uint32_t version, identity, bytes;
     uint16_t least, most;  // weights of a variable font, else 0
     Weights weights;       // which this index is for
-    uint16_t upem[8];
+    uint16_t upem[12];
     StyleHead styles[kStyles];
     uint32_t hash;  // of everything before
   };
@@ -121,10 +132,13 @@ class TtfFamily : public std::enable_shared_from_this<TtfFamily> {
     uint32_t first;
     uint8_t source;
     bool scaled;
+    bool upright;  // a glyph of the shaper: no made italic
+    static Run of(uint32_t first, uint8_t origin) { return {first, static_cast<uint8_t>(origin & 0x0F), (origin & 0x80) != 0, (origin & 0x40) != 0}; }
   };
 
   TtfFamily(std::shared_ptr<TtfStorage> storage, std::vector<TtfSource> sources, const Memory& memory, const Weights& weights);
   static void order(std::vector<TtfSource>& sources);
+  uint32_t weightOf(const TtfSource& s, bool bold) const;
   // `whole`: also what the family keeps in memory.
   bool readIndex(bool whole);
   bool readIndex(const std::string& name, bool whole);

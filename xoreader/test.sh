@@ -45,6 +45,7 @@ START="$(date +%s)"
 groups_of() {
   case "$1" in
     *.md | docs/* | xoreader/decisions/* | xoreader/scripts/x4-* | xoreader/scripts/stage-x4-sd.sh | .claude/* | .github/*) ;;
+    test/xo_flash_blobs/* | lib/EpdFont/FlashBlobCache.*) echo card ;;
     xoreader/fonts/* | xoreader/scripts/build-builtin-font.sh | lib/EpdFont/*) echo fonts ;;
     xoreader/engine/font/*) echo engine fonts ;;
     lib/XoLibrary/* | lib/LibraryIndex/* | test/xo_library/* | test/library_builder/* | test/xo_release/* | src/network/XoRelease.h) echo library ;;
@@ -243,6 +244,10 @@ if on card && [ -d "$ROOT/../.pio/libdeps/xoreader/SdFat" ]; then
   echo "== SD card library"
   "$ROOT/../test/xo_sdfat/run.sh" "" "1 2 3" || fail=1
 fi
+if on card && [ -x "$ROOT/../test/xo_flash_blobs/run.sh" ]; then
+  echo "== flash store for layout tables"
+  "$ROOT/../test/xo_flash_blobs/run.sh" "$ROOT/out/flash-blobs" || fail=1
+fi
 if on library && [ -x "$ROOT/../test/xo_release/run.sh" ]; then
   echo "== updates"
   "$ROOT/../test/xo_release/run.sh" || fail=1
@@ -264,9 +269,18 @@ if on stress; then
 if [ -d out/indic-fonts/NotoSerifSinhala ] && [ -f out/indic-fonts/NotoSerifKhmer/khmer.words ] && [ -d out/indic-fonts/NotoNaskhArabic ]; then
   for t in shape word_ends; do
     c++ -std=c++17 -O1 -Iengine/FreeInkBook/include -Iengine/font -Iengine/shaper -I../freeink-sdk/libs/font/FreeInkFont/include "tests/indic/$t.cpp" \
-      build/xo/obj/*.o -o "build/xo/bin/indic-$(echo "$t" | sed 's/word_ends/words/')" || fail=1
+      -Isim/core $(ls build/xo/obj/*.o | grep -v -E 'xo_|reader.o|panel.o') -o "build/xo/bin/indic-$(echo "$t" | sed 's/word_ends/words/')" || fail=1
   done
   out/font-venv/bin/python tests/indic/compare.py --count 1500 out/indic-fonts/Noto* || fail=1
+  # The same scripts with TTF fonts: each word as HarfBuzz has it, and the same pages as with the .cpfont families.
+  tests/ttf/families.sh
+  V=$(ls -d out/ttf-families/variable/Noto* 2>/dev/null) || echo "   NOT TESTED: variable fonts. Once: tests/ttf/families.sh --get"
+  out/font-venv/bin/python tests/indic/compare.py --count 700 out/ttf-families/fixed/Noto* || fail=1
+  [ -z "$V" ] || out/font-venv/bin/python tests/indic/compare.py --count 400 --weights 400,700 $V || fail=1
+  [ -z "$V" ] || out/font-venv/bin/python tests/indic/compare.py --count 400 --weights 330,560 $V || fail=1
+  out/font-venv/bin/python tests/ttf/filters.py build/xo/bin/indic-shape out/ttf-families/fixed/Noto* $V || fail=1
+  tests/ttf/parity.sh || fail=1
+  tests/ttf/run.sh || fail=1
   python3 tests/indic/word_ends.py out/indic-fonts/NotoSerifThai out/indic-fonts/NotoSerifLao out/indic-fonts/NotoSerifKhmer out/indic-fonts/NotoSerifMyanmar || fail=1
 else
   echo "   NOT TESTED: no fonts. Build them once: scripts/build-indic-fonts.sh"
@@ -413,6 +427,12 @@ grep -v ": page: " "$OUT/marks-strange.txt"
 if [ -d out/indic-fonts/NotoSerifSinhala ]; then
   python3 -I tests/indic/strange.py --count 84 --keep "$OUT/indic-strange" >"$OUT/indic-strange.txt" 2>&1 || fail=1
   tail -8 "$OUT/indic-strange.txt"
+  python3 -I tests/indic/strange.py --ttf out/ttf-families/fixed --first 1000 --count 60 --damage 0.3 --keep "$OUT/indic-ttf" >"$OUT/indic-ttf.txt" 2>&1 || fail=1
+  tail -8 "$OUT/indic-ttf.txt"
+  if [ -d out/ttf-families/variable/NotoSerifKhmer ]; then
+    python3 -I tests/indic/strange.py --ttf out/ttf-families/variable --first 500 --count 60 --damage 0.5 --keep "$OUT/indic-var" >"$OUT/indic-var.txt" 2>&1 || fail=1
+    tail -8 "$OUT/indic-var.txt"
+  fi
   # Many scripts in one book, with backup fonts: missing, damaged, wrong ones.
   if [ -f out/font-sources/wenkai-regular.ttf ] && [ -f out/font-sources/NotoSerifCJKtc-Medium.otf ]; then
     python3 -I tests/indic/strange.py --mixed --count 60 --keep "$OUT/mixed-strange" >"$OUT/mixed-strange.txt" 2>&1 || fail=1

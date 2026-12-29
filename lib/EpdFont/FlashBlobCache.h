@@ -21,6 +21,9 @@ namespace FlashBlobCache {
 
 // Largest blob a slot holds: Noto Devanagari's layout font is ~77 KB.
 constexpr uint32_t MAX_BLOB_BYTES = 128 * 1024;
+#if XO_ENGINE
+constexpr uint32_t MAX_SPAN_BYTES = 4 * MAX_BLOB_BYTES;  // XOReader: a blob can take up to four places in a row
+#endif
 
 // Fills buf with `length` bytes of the blob starting at `offset`.
 using Reader = bool (*)(void* ctx, uint32_t offset, uint8_t* buf, uint32_t length);

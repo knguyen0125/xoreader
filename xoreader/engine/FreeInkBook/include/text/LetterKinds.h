@@ -85,6 +85,11 @@ constexpr bool hasPicture(uint32_t cp) {
          !(cp >= 0xE000 && cp <= 0xF8FF) && !(cp >= 0xFE00 && cp <= 0xFE0F) && cp != 0xFEFF && !(cp >= 0xFFF0 && cp <= 0xFFFF) && cp < 0xE0000;
 }
 
+// The letters of the book in one drawn character: "ffi" has three, a joined lam and alef two.
+constexpr uint32_t lettersIn(uint32_t cp) {
+  return cp >= 0xFB00 && cp <= 0xFB06 ? (cp == 0xFB03 || cp == 0xFB04 ? 3 : 2) : cp >= 0xFEF5 && cp <= 0xFEFC ? 2 : 1;
+}
+
 // A letter that each font of a script has (0 to 15), to see if a font is for it.
 constexpr uint32_t probe(int script) {
   constexpr uint16_t kKa[] = {0x0915, 0x0995, 0x0A15, 0x0A95, 0x0B15, 0x0B95, 0x0C15, 0x0C95, 0x0D15, 0x0D9A, 0x0E01, 0x0E81, 0x1780, 0x1000, 0x05D0, 0x0627};

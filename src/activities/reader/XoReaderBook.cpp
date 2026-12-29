@@ -477,6 +477,7 @@ xo::CpFamily::KindFont XoReaderBook::addKind(const int kind, GfxRenderer& render
   if (font.vector) {
     if (auto family = xoTtf::open(font.dir, {}, renderer)) {
       added = family->addTo(*fonts_, layout_.sizePt);
+      addFontFiles(font.dir, layout_.sizePt);  // the word list
       backups_.push_back(std::move(family));
     }
   } else {
