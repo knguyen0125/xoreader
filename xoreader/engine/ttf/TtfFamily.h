@@ -1,0 +1,169 @@
+// A family of TTF or OTF files as fonts for the engine. Each size looks like a
+// .cpfont file (FontFileSource). Two kinds of files make that fast:
+//
+//   index   one for the family, made once: the characters, their glyphs and
+//           widths, kerning classes, small capitals, figures, ligatures
+//   images  one for each size: it grows. A letter is drawn when a page needs it
+//           for the first time, then it is read from here, as from a .cpfont.
+//
+// The drawing is in raster/ (from Witch Reader: a small TrueType and CFF
+// loader, a stem fitter, and FreeType's rasterizer). FILE-FORMATS.md has the files.
+#pragma once
+
+#include <CpFont.h>
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "TtfTables.h"
+
+namespace xo {
+
+struct TtfSource {
+  std::string path;
+  uint8_t style = 0;      // 0 regular, 1 bold, 2 italic, 3 bold italic
+  bool fallback = false;  // only for characters that the family does not have
+  uint32_t size = 0;
+  uint32_t stamp = 0;     // the time of the last change, or 0
+};
+
+class TtfStorage {
+ public:
+  virtual ~TtfStorage() = default;
+  virtual std::unique_ptr<TtfFile> openFont(const std::string& path) = 0;
+  // The files of the family. `create`: an empty one.
+  virtual std::unique_ptr<TtfFile> open(const std::string& name, bool create) = 0;
+  virtual bool rename(const std::string& from, const std::string& to) = 0;
+  virtual void progress(uint32_t percent) { (void)percent; }  // while the index is made
+};
+
+// A font file has all these letters (0: none). It needs about 5 KB of memory for a moment.
+bool ttfHasLetters(const std::function<bool(uint32_t at, void* dst, uint32_t len)>& read, uint32_t size, const uint32_t* letters, int count);
+
+class TtfFamily : public std::enable_shared_from_this<TtfFamily> {
+ public:
+  // Fills in the style of a file from its name (Bitter-BoldItalic.ttf). False: no TTF or OTF font.
+  static bool describe(const std::string& fileName, TtfSource* out);
+
+  struct Memory {
+    size_t (*left)() = nullptr;     // free bytes; nullptr: enough
+    size_t (*largest)() = nullptr;  // the largest free piece
+    uint32_t (*clockUs)() = nullptr;
+    // While the index is made: a block for the pages of the font (the frame buffer
+    // of the X4). Without it they take up to 52 KB of the heap.
+    uint8_t* block = nullptr;
+    uint32_t blockBytes = 0;
+  };
+  // For a variable font: the weight of the text and of bold, 100 to 1000.
+  struct Weights {
+    uint16_t text = 400, bold = 700;
+    bool operator==(const Weights& o) const { return text == o.text && bold == o.bold; }
+  };
+  // The index of these fonts exists and fits: open() will not make it.
+  static bool ready(std::shared_ptr<TtfStorage> storage, std::vector<TtfSource> sources, const Weights& weights);
+  // Reads the index, or makes it.
+  static std::shared_ptr<TtfFamily> open(std::shared_ptr<TtfStorage> storage, std::vector<TtfSource> sources, const Memory& memory,
+                                         const Weights& weights, std::string* error);
+  ~TtfFamily();
+  // Adds the sizes for a text size: the text, notes, headings, drop caps. The number of sizes.
+  int addTo(CpFamily& family, int readingPt);
+
+  // Asked before each new letter: true ends the work, and the letters that are
+  // left stay unknown. For letters that nobody waits for.
+  void setInterrupt(std::function<bool()> stop) { stop_ = std::move(stop); }
+
+  struct Stats {
+    uint32_t drawn = 0, failed = 0;  // letters
+    uint32_t drawUs = 0, storeUs = 0;
+    uint32_t indexMs = 0;            // 0: the index was there
+  };
+  const Stats& stats() const { return stats_; }
+  // The weights of a variable font; false: its weight is fixed.
+  bool range(uint32_t* least, uint32_t* most) const {
+    *least = head_.least;
+    *most = head_.most;
+    return head_.most > head_.least;
+  }
+
+  static constexpr uint32_t kStyles = 4;
+  static constexpr uint32_t kSourcesOfStyle = 4;
+
+ private:
+  class Size;
+  struct Raster;
+  struct StyleHead {
+    uint32_t entriesAt, rangesAt, originAt, leftAt, rightAt, matrixAt, ligaturesAt, sameAt;
+    uint32_t glyphs;
+    uint16_t ranges, left, right;
+    uint8_t leftClasses, rightClasses, ligatures;
+    uint8_t sources;                     // 0: the family has no such style
+    uint8_t file[kSourcesOfStyle];
+    uint8_t made[kSourcesOfStyle];       // 1: bold made from the regular font, 2: italic
+    uint16_t weight[kSourcesOfStyle];    // of a variable font, else 0
+    uint16_t smallScale;                 // of capitals as small capitals, 1/16384
+    int16_t ascender, descender, height;
+    uint16_t capHeight;
+    uint16_t flags;                      // of the .cpfont: small capitals, figures
+  };
+  struct IndexHead {
+    char magic[4];
+    uint32_t version, identity, bytes;
+    uint16_t least, most;  // weights of a variable font, else 0
+    Weights weights;       // which this index is for
+    uint16_t upem[8];
+    StyleHead styles[kStyles];
+    uint32_t hash;  // of everything before
+  };
+  struct Run {  // glyphs that come from the same source
+    uint32_t first;
+    uint8_t source;
+    bool scaled;
+  };
+
+  TtfFamily(std::shared_ptr<TtfStorage> storage, std::vector<TtfSource> sources, const Memory& memory, const Weights& weights);
+  static void order(std::vector<TtfSource>& sources);
+  // `whole`: also what the family keeps in memory.
+  bool readIndex(bool whole);
+  bool readIndex(const std::string& name, bool whole);
+  std::string fileName(const char* name) const;  // each weight has its own files
+  bool makeIndex(std::string* error);
+  // `ready`: the four styles; the ones before `style` are complete.
+  bool makeStyle(TtfFile& out, uint32_t* at, uint32_t style, StyleHead* ready, std::string* error);
+  static uint32_t ppemOf(int pt) { return (static_cast<uint32_t>(pt) * 64 * 150 + 36) / 72; }
+  uint32_t ppem(const StyleHead& s, int pt, bool scaled) const;
+  const Run& runOf(uint32_t style, uint32_t index) const;
+  uint32_t advance(const StyleHead& s, const Run& run, uint32_t units, int pt) const;
+
+  bool beginDraw();
+  void endDraw();
+  void closeFont();  // the file stays open from page to page
+  bool draw(uint32_t style, const Run& run, uint16_t glyph, int pt, uint8_t* record, const uint8_t** image);
+
+  std::shared_ptr<TtfStorage> storage_;
+  std::vector<TtfSource> sources_;
+  Memory memory_;
+  Weights weights_;
+  uint32_t identity_ = 0;  // of the font files
+  uint32_t images() const;  // of the pictures: the font and the weight
+  IndexHead head_{};
+  std::unique_ptr<TtfFile> index_;
+  std::vector<Run> runs_[kStyles];
+  // One bit for each kSame glyphs: all of them are 1 em wide. So the layout of
+  // a Chinese or Japanese text reads no widths from the card.
+  static constexpr uint32_t kSame = 64;
+  std::vector<uint8_t> same_[kStyles];
+  bool allSame(uint32_t style, uint32_t first, uint32_t count) const {
+    for (uint32_t k = first / kSame; k <= (first + count - 1) / kSame; ++k) {
+      if (k / 8 >= same_[style].size() || (same_[style][k / 8] >> k % 8 & 1) == 0) return false;
+    }
+    return count > 0;
+  }
+  std::unique_ptr<Raster> raster_;
+  std::function<bool()> stop_;
+  Stats stats_;
+};
+
+}  // namespace xo

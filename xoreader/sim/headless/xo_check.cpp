@@ -260,11 +260,12 @@ class Checker {
       }
     }
     ShapedGlyph g;
+    const uint32_t base = run.letterSpacingQ == kShapedRun ? letterKinds::shapedBase(run.text, run.len) : 0;
     for (uint32_t i = 0; run.letterSpacingQ == kShapedRun && readShaped(run.text, run.len, i, &g);) {
-      const Ink& ink = inkOf(kGlyphBase + g.glyph, run.sizePx, run.styleFlags);
+      const Ink& ink = inkOf(base + g.glyph, run.sizePx, run.styleFlags);
       any = any || !ink.pixels.empty();
       paint(ink, ((pen16 + 8) >> 4) + ink.x + g.dx, run.baselineY + ink.y + g.dy, id, page, line);
-      if (!printLines) line.letters.push_back({kGlyphBase + g.glyph, pen16, pen16 + g.advance16});
+      if (!printLines) line.letters.push_back({base + g.glyph, pen16, pen16 + g.advance16});
       pen16 += g.advance16;
     }
     if (printLines && run.letterSpacingQ == kShapedRun) {  // the letters of the book, where they are about

@@ -1,5 +1,9 @@
 #include "reader.h"
 
+#if !defined(ARDUINO)
+#include "host_ttf.h"
+#endif
+
 #include "epub/XmlSax.h"
 
 #include <render/ImageRenderer.h>
@@ -274,9 +278,12 @@ void Reader::initLayoutArena() {
 }
 
 namespace {
+// Pages with letters of a backup font: only while that is still the same font.
 BookStatus openCacheReader(PageCacheReader& r, CacheStorage& store, const char* name, uint32_t generation,
-                           Arena& arena, bool lazy) {
-  return r.open(store, name, generation, arena, lazy);
+                           Arena& arena, bool lazy, const CpFamily* family) {
+  const BookStatus status = r.open(store, name, generation, arena, lazy);
+  if (status == BookStatus::Ok && r.kinds() != 0 && family != nullptr && family->kindsPrint(r.kinds()) != r.kindsPrint()) return BookStatus::Stale;
+  return status;
 }
 }  // namespace
 
@@ -385,6 +392,7 @@ bool Reader::openWith(BookSource& source, CacheStorage& cache, const Options& op
   params_.fine = family_->fine();
   language_ = book_.language()[0] != '\0' ? book_.language() : "en";
   params_.language = language_.c_str();
+  family_->setLanguage(language_.c_str());
   if (options_.hyphenate) loadHyphenation();
   params_.hyphenator = hyphenator_.ready() ? &hyphenator_ : nullptr;
 
@@ -420,6 +428,7 @@ constexpr uint32_t kSaveAfterGlyphs = 24;
 
 void Reader::loadLayoutFonts() {
   family_->setMemoryLeft(memoryLeft_);
+  if (memoryBelow(100 * 1024)) family_->releaseFiles();
   family_->beginLayout();
   if (store_->exists(kLayoutFontsFile)) {
     family_->loadLayoutCaches([this](uint32_t at, void* dst, uint32_t len) {
@@ -648,6 +657,47 @@ int Reader::measure(const std::string& text, uint16_t sizePx, uint8_t styleFlags
   return (width + 8) >> 4;  // 1/16 px
 }
 
+#if !defined(ARDUINO)
+namespace {
+// XO_BACKUP="khmer=DIR:chinese=DIR:other=DIR": the backup fonts. With "!" behind
+// the name ("chinese!=DIR"), also for letters that the main font has.
+void hostBackups(CpFamily& family, const std::string& cacheDir, int sizePt) {
+  namespace kinds = freeink::book::letterKinds;
+  const char* all = getenv("XO_BACKUP");
+  if (all == nullptr) return;
+  auto dirs = std::make_shared<std::vector<std::string>>(kinds::kKinds);
+  std::string item;
+  for (const char* c = all;; ++c) {
+    if (*c != ':' && *c != '\0') {
+      item += *c;
+      continue;
+    }
+    const size_t is = item.find('=');
+    for (int k = 0; is != std::string::npos && k < kinds::kKinds; ++k) {
+      const std::string name = item.substr(0, is);
+      if (name != kinds::kNames[k] && name != std::string(kinds::kNames[k]) + "!") continue;
+      (*dirs)[static_cast<size_t>(k)] = item.substr(is + 1);
+      family.setKindFont(k, static_cast<uint32_t>(std::hash<std::string>{}(item.substr(is + 1))) | 1u, name.back() == '!');
+    }
+    item.clear();
+    if (*c == '\0') break;
+  }
+  family.onKind = [&family, cacheDir, sizePt, dirs](int kind) {
+    const std::string dir = (*dirs)[static_cast<size_t>(kind)];
+    if (dir.empty() || !family.beginBackup()) return CpFamily::KindFont::None;
+    std::string error;
+    const std::string cache = cacheDir + "/ttf-" + dir.substr(dir.find_last_of('/') + 1);
+    const bool ok = loadTtfDir(family, dir, cache, sizePt, &error) || family.loadDir(dir, &error);
+    uint32_t bits = 0;
+    for (int k = 0; k < kinds::kKinds; ++k) bits |= (*dirs)[static_cast<size_t>(k)] == dir ? 1u << k : 0u;
+    family.endBackup(ok ? bits : 0);
+    if (!ok) fprintf(stderr, "backup font %s: %s\n", dir.c_str(), error.c_str());
+    return ok ? CpFamily::KindFont::Added : CpFamily::KindFont::None;
+  };
+}
+}  // namespace
+#endif
+
 bool Reader::loadFonts(std::string* error) {
   {
     if (family_ == nullptr) {
@@ -656,7 +706,14 @@ bool Reader::loadFonts(std::string* error) {
       } else {
 #if !defined(ARDUINO)
         cpfont_ = std::make_unique<CpFamily>();
-        if (!cpfont_->loadDir(options_.cpfontDir, error)) return false;
+        // A folder with TTF or OTF files is a family too (engine/ttf).
+        std::string ttfError;
+        if (!loadTtfDir(*cpfont_, options_.cpfontDir, options_.cacheDir + "/ttf", options_.sizePt, &ttfError) &&
+            !cpfont_->loadDir(options_.cpfontDir, error)) {
+          if (!ttfError.empty()) *error = ttfError;
+          return false;
+        }
+        hostBackups(*cpfont_, options_.cacheDir, options_.sizePt);
         family_ = cpfont_.get();
 #else
         *error = "no font family";
@@ -690,7 +747,7 @@ const ChapterInfo& Reader::findChapter(size_t index) {
     PageCacheReader existing;
     indexArena_.reset();
     if (store_->exists(name.c_str()) &&
-        openCacheReader(existing, *store_, name.c_str(), generation_, indexArena_, lazyIndex()) == BookStatus::Ok &&
+        openCacheReader(existing, *store_, name.c_str(), generation_, indexArena_, lazyIndex(), family_) == BookStatus::Ok &&
         existing.pageCount() >= (info.laidOut ? info.pages : 0)) {
       info.secondFile = second;
       info.pages = existing.pageCount();
@@ -757,7 +814,7 @@ Reader::Prepared Reader::prepareChapter(size_t index, const std::function<bool()
 }
 
 namespace {
-constexpr const char* kReadyFile = "ready.bin";  // the generation hash, then the bits
+constexpr const char* kReadyFile = "ready.bin";  // the generation hash, the number of the backup fonts, then the bits
 constexpr const char* kGenerationsFile = "gens.bin";
 constexpr size_t kMaxGenerations = 32;
 }
@@ -811,28 +868,61 @@ bool Reader::removeOldPages(const std::function<bool()>& stop) {
   return true;
 }
 
+constexpr const char* kKindsFile = "kinds.bin";  // u32 the layout revision, u32 the kinds, then CpFamily::Asked
+
+void Reader::addBookKinds(uint32_t kinds) {
+  kinds |= family_->fontsWanted();
+  kindsChanged_ = kindsChanged_ || (bookKinds_ | kinds) != bookKinds_ || family_->asked().count != keptAsked_;
+  bookKinds_ |= kinds;
+}
+
+void Reader::saveBookKinds() {
+  if (!kindsChanged_ || build_ != nullptr || !store_->beginWrite(kKindsFile)) return;
+  const uint32_t head[2] = {freeink::book::layoutRevision(), bookKinds_};
+  const bool ok = store_->write(head, sizeof(head)) && store_->write(&family_->asked(), sizeof(CpFamily::Asked));
+  if (!store_->endWrite() || !ok) store_->remove(kKindsFile);
+  kindsChanged_ = false;
+  keptAsked_ = family_->asked().count;
+}
+
 void Reader::loadReadyFile() {
   loadGenerations();
+  // The backup fonts that this book needs, while the most memory is free.
+  bookKinds_ = 0;
+  kindsChanged_ = false;
+  CpFamily::Asked asked;
+  uint32_t head[2] = {};
+  if (store_->fileSize(kKindsFile) == static_cast<int64_t>(sizeof(head) + sizeof(asked)) &&
+      store_->readAt(kKindsFile, 0, head, sizeof(head)) == static_cast<int32_t>(sizeof(head)) && head[0] == freeink::book::layoutRevision() &&
+      store_->readAt(kKindsFile, sizeof(head), &asked, sizeof(asked)) == static_cast<int32_t>(sizeof(asked))) {
+    bookKinds_ = head[1];
+    family_->loadKinds(asked);
+  }
+  keptAsked_ = family_->asked().count;
   readyChanged_ = false;
   readyBits_.assign((chapters_.size() + 7) / 8, 0);
-  uint32_t generation = 0;
-  if (store_->fileSize(kReadyFile) != static_cast<int64_t>(sizeof(generation) + readyBits_.size()) ||
-      store_->readAt(kReadyFile, 0, &generation, sizeof(generation)) != static_cast<int32_t>(sizeof(generation))) {
+  uint32_t ready[2] = {};
+  if (store_->fileSize(kReadyFile) != static_cast<int64_t>(sizeof(ready) + readyBits_.size()) ||
+      store_->readAt(kReadyFile, 0, ready, sizeof(ready)) != static_cast<int32_t>(sizeof(ready))) {
     return;
   }
+  const uint32_t generation = ready[0];
   if (generation != generation_) {  // other settings
     addGeneration(generation);
     return;
   }
+  // Other backup fonts for this book: look at each page file again.
+  if (ready[1] != family_->kindsPrint(bookKinds_)) return;
   const auto n = static_cast<uint32_t>(readyBits_.size());
-  if (store_->readAt(kReadyFile, sizeof(generation), readyBits_.data(), n) != static_cast<int32_t>(n)) {
+  if (store_->readAt(kReadyFile, sizeof(ready), readyBits_.data(), n) != static_cast<int32_t>(n)) {
     readyBits_.assign(n, 0);
   }
 }
 
 void Reader::saveReadyFile() {
   if (!readyChanged_ || build_ != nullptr || !store_->beginWrite(kReadyFile)) return;
-  const bool ok = store_->write(&generation_, sizeof(generation_)) &&
+  const uint32_t head[2] = {generation_, family_->kindsPrint(bookKinds_)};
+  const bool ok = store_->write(head, sizeof(head)) &&
                   store_->write(readyBits_.data(), static_cast<uint32_t>(readyBits_.size()));
   if (!store_->endWrite() || !ok) store_->remove(kReadyFile);
   readyChanged_ = false;
@@ -912,6 +1002,7 @@ struct Reader::Build {
   uint8_t* scratch = nullptr;
   size_t scratchSize = 0;
   uint32_t scratchUsed = 0;
+  uint32_t kinds = 0;     // of letters so far (CpFamily::usedKinds)
   // The page file being written, for a page reader.
   struct Pages : public CacheStorage {
     CacheStorage* store = nullptr;
@@ -1027,6 +1118,7 @@ bool Reader::startBuild(size_t index) {
     return fail(BookStatus::IoError);
   }
   b.writer.setMetrics(params_.fine);
+  family_->setUsedKinds(0);
   // With layout scratch (CrossPoint's lent frame buffer) there are two set-ups:
   // - lean: the layout engine's fixed buffers (26.5 KB on the X4) are in the
   //   scratch too; the work block holds the page index and the XML parser.
@@ -1074,6 +1166,7 @@ void Reader::runBuild(uint32_t untilPages, const std::function<bool()>& stop) {
   while (status == BookStatus::Ok && !b.session.done()) {
     status = b.session.step(1);
     if (family_->tablesMissing()) status = BookStatus::OutOfMemory;  // text without kerning: not kept
+    if (family_->fontsWanted() != 0) status = BookStatus::OutOfMemory;  // the host must make a font ready first
     if (status != BookStatus::Ok || b.session.done()) break;
     if (b.session.pagesEmitted() >= untilPages && stop && stop()) {
       stopped = true;
@@ -1110,6 +1203,9 @@ void Reader::finishBuild(BookStatus status, bool stopped) {
   Build& b = *build_;
   ChapterInfo& info = chapters_[b.index];
   const uint32_t built = b.session.pagesEmitted();
+  b.kinds = family_->usedKinds();
+  b.writer.setKinds(b.kinds, family_->kindsPrint(b.kinds));
+  addBookKinds(b.kinds);
   // While paused, info.pages can be the pages of this same build.
   const uint32_t before = info.laidOut && !b.shown ? info.pages : 0;
   bool saved = false;
@@ -1163,6 +1259,7 @@ void Reader::finishBuild(BookStatus status, bool stopped) {
   build_.reset();
   layoutArena_.reset();
   if (layoutScratch_ != nullptr) initRenderArena(false);
+  saveBookKinds();
 }
 
 // The page file gets the end of a partial one and stays open; the layout's
@@ -1176,6 +1273,9 @@ bool Reader::pauseBuild() {
   ChapterInfo& info = chapters_[b.index];
   const uint32_t built = b.session.pagesEmitted();
   b.writer.setTotalChars(0);
+  b.kinds = family_->usedKinds();
+  b.writer.setKinds(b.kinds, family_->kindsPrint(b.kinds));
+  addBookKinds(b.kinds);
   const bool better = !info.laidOut || b.shown || built > info.pages;
   const auto workUsed = static_cast<uint32_t>(b.workUsed);
   b.scratchUsed = static_cast<uint32_t>(layoutArena_.mark());
@@ -1189,6 +1289,7 @@ bool Reader::pauseBuild() {
     return false;
   }
   b.session.park();
+  if (family_ != nullptr) family_->pauseLayout();
   b.layoutArena = layoutArena_;
   b.scratch = layoutScratch_;
   b.scratchSize = layoutScratchSize_;
@@ -1224,6 +1325,8 @@ bool Reader::resumeBuild() {
     loadLayoutFonts();
     leanFonts_ = true;
   }
+  // Drawing pages opened font files and the drawing of letters: 3 to 5 KB for each TTF font.
+  if (memoryBelow(kDecodeMemory)) family_->releaseFiles();
   ahead_.owner = nullptr;
   if (!ahead_.data) ahead_.data.reset(new (std::nothrow) uint8_t[ReadAhead::kSize]);
   initRenderArena(true);
@@ -1234,6 +1337,7 @@ bool Reader::resumeBuild() {
     dropBuild();
     return false;
   }
+  family_->setUsedKinds(b.kinds);  // pages were drawn meanwhile
   // The end of the file goes last: until here the file is a good partial one.
   if (!b.writer.resume()) {
     b.session.unpark();
@@ -1267,6 +1371,7 @@ void Reader::dropBuild() {
   build_.reset();
   layoutArena_.reset();
   initRenderArena(false);
+  saveBookKinds();
 }
 
 void Reader::dropPaused() {
@@ -1282,7 +1387,7 @@ BookStatus Reader::openChapterFile(PageCacheReader& pages, size_t index) {
   CacheStorage* store = store_;
   if (build_ != nullptr && build_->index == index && build_->paused && build_->shown) store = &build_->pages;
   return openCacheReader(pages, *store, cacheName(index, chapters_[index].secondFile).c_str(), generation_, indexArena_,
-                         lazyIndex());
+                         lazyIndex(), family_);
 }
 
 bool Reader::openPage(size_t chapterIndex, uint32_t pageIndex, Page* page, size_t* mark) {
@@ -1515,10 +1620,15 @@ bool Reader::beginPage(size_t chapterIndex, uint32_t pageIndex, bool decode) {
   if (options_.keptGlyphStore > 0) initRenderArena(false);
   bool opened = openPage(chapterIndex, pageIndex, &openPage_, &openMark_);
   bool wholeBlock = false;
-  if (!opened && workFront() < layoutBuf_.size() && layoutScratch_ != nullptr && fits(2 * workFront()) &&
-      pageBuf_.allocate(2 * workFront())) {
-    // A page larger than the front of the block gets a block of its own, so
-    // the kept glyphs stay (without them, a page takes 0.5 s more on the X4).
+  // A page larger than the front of the block gets a block of its own, so
+  // the kept glyphs stay (without them, a page takes 0.5 s more on the X4). A
+  // justified Chinese page has a run for each character: up to 20 KB. In the
+  // whole block it had 8 KB for its letters, and took 1.3 s.
+  for (size_t bytes = 2 * workFront(); !opened && bytes <= 4 * workFront(); bytes += workFront()) {
+    if (workFront() >= layoutBuf_.size() || layoutScratch_ == nullptr || !fits(bytes) ||
+        (bytes > 2 * workFront() && memoryBelow(bytes + kLargePageMemory)) || !pageBuf_.allocate(bytes)) {
+      break;
+    }
     renderArena_.init(pageBuf_.data(), pageBuf_.size());
     opened = openPage(chapterIndex, pageIndex, &openPage_, &openMark_);
     if (!opened) pageBuf_.release();
@@ -1581,6 +1691,13 @@ bool Reader::beginPage(size_t chapterIndex, uint32_t pageIndex, bool decode) {
     family_->beginPageGlyphs(layoutBuf_.data() + workFront(), layoutBuf_.size() - workFront(), true, wants,
                              wants != nullptr ? kWants : 0);
     family_->prewarmPage(openPage_);
+    if (decode && family_->lettersMissing() && build_ != nullptr && build_->paused) {
+      // No memory for new letters: the waiting layout gives it up (its pages stay).
+      const Arena page = renderArena_;  // the open page is in it
+      dropPaused();
+      renderArena_ = page;
+      family_->prewarmPage(openPage_);
+    }
     // Draw the packed images from the store: no unpacking.
     drawList_.packed = true;
     drawList_.user = family_;

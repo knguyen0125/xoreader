@@ -56,6 +56,8 @@
 #include "activities/ActivityManager.h"
 #if XO_ENGINE
 #include "activities/reader/XoReaderBook.h"
+#include "activities/reader/XoScriptFonts.h"
+#include <text/LetterKinds.h>
 #endif
 #include "activities/settings/SdFirmwareUpdateActivity.h"
 #include "components/UITheme.h"
@@ -1116,6 +1118,32 @@ void loop() {
                         (dir.length() == 0 || Storage.ensureDirectoryExists(dir.c_str())) &&
                         Storage.rename(from.c_str(), to.c_str());
         logSerial.printf("MV_%s %s\n", ok ? "OK" : "FAILED", to.c_str());
+      } else if (cmd.startsWith("FONT")) {
+        // CMD:FONT family|pt[|weight]: the reading font until the restart (not saved). "FONT |14": the one of the firmware.
+        logSerial.printf("FONT was '%s'|%u\n", SETTINGS.sdFontFamilyName, SETTINGS.fontPointSize);
+        const int bar = cmd.indexOf('|');
+        if (bar > 0) {
+          String name = cmd.substring(4, bar);
+          name.trim();
+          strlcpy(SETTINGS.sdFontFamilyName, name.c_str(), sizeof(SETTINGS.sdFontFamilyName));
+          SETTINGS.fontPointSize = static_cast<uint8_t>(cmd.substring(bar + 1).toInt());
+          const int second = cmd.indexOf('|', bar + 1);
+          if (second > 0) SETTINGS.fontWeight = static_cast<uint8_t>(cmd.substring(second + 1).toInt() / 10);
+        }
+      } else if (cmd.startsWith("BACKUP ")) {
+        // CMD:BACKUP khmer=Family: the font for a kind of letters, saved. "khmer=": automatic.
+        const int is = cmd.indexOf('=');
+        for (int k = 0; is > 0 && k < freeink::book::letterKinds::kKinds; ++k) {
+          if (cmd.substring(7, is) != freeink::book::letterKinds::kNames[k]) continue;
+          xoScripts::choose(k, cmd.substring(is + 1).c_str());
+          logSerial.printf("BACKUP_OK %s\n", xoScripts::fontFor(k, "").name.c_str());
+        }
+      } else if (cmd.startsWith("BOOK ")) {
+        // CMD:BOOK path: opens a book.
+        const String path = cmd.substring(5);
+        const bool ok = Storage.exists(path.c_str());
+        logSerial.print(ok ? "BOOK_OK\n" : "BOOK_ERR\n");
+        if (ok) activityManager.goToReader(path.c_str());
       } else if (cmd.startsWith("LS ")) {
         // CMD:LS path: the names and sizes in a folder.
         const String path = cmd.substring(3);

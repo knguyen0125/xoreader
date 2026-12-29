@@ -1,0 +1,42 @@
+#pragma once
+
+// XOReader: the backup fonts. A letter that the reading font does not have comes
+// from the font of its kind (Khmer, Chinese, Japanese..., all others). The
+// reader can choose a font for each kind; "automatic" takes a good one from the
+// card. The engine asks for a font only when a book has such a letter.
+
+#if XO_ENGINE
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace xoScripts {
+
+struct Font {
+  std::string name;     // of the family; empty: the kind has no font
+  std::string dir;
+  bool vector = false;  // TTF or OTF
+  bool chosen = false;  // by the reader: it goes before the reading font
+  uint32_t print = 0;   // changes with the font; 0: none
+};
+// The font for a kind (freeink::book::letterKinds) next to the reading font `mainDir`.
+Font fontFor(int kind, const std::string& mainDir);
+// A number that changes with each of these fonts. It is asked at each page turn,
+// so the last answer stays until the choice changes. `again`: look at the fonts on
+// the card (no book is open, so there can be new ones).
+uint32_t print(const std::string& mainDir, bool again = false);
+
+// For the settings: the kinds that a font on the card has, the families for a
+// kind, and the choice of the reader ("": automatic).
+uint32_t kindsOnCard();
+std::vector<std::string> familiesFor(int kind);
+std::string choice(int kind);
+void choose(int kind, const std::string& family);
+
+// A font that cannot be used: until the next start nobody asks for it again.
+void giveUp(const std::string& dir);
+
+}  // namespace xoScripts
+
+#endif  // XO_ENGINE

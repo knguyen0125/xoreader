@@ -1,0 +1,282 @@
+#include "XoScriptFonts.h"
+
+#if XO_ENGINE
+
+#include <HalStorage.h>
+#include <Logging.h>
+#include <text/LetterKinds.h>
+
+#include <algorithm>
+#include <cstring>
+
+#include "SdCardFontSystem.h"
+#include "XoTtfFont.h"
+
+namespace kinds = freeink::book::letterKinds;
+
+namespace xoScripts {
+namespace {
+
+constexpr const char* kFolder = "/.crosspoint/xo";
+constexpr const char* kChoiceFile = "/.crosspoint/xo-script-fonts.txt";  // "khmer=NotoSerifKhmer"
+constexpr const char* kCoverFile = "/.crosspoint/xo/covers.bin";
+constexpr uint32_t kCoverVersion = 1;
+
+uint32_t hashOf(const std::string& s, uint32_t h = 2166136261u) {
+  for (const char c : s) h = (h ^ static_cast<uint8_t>(c)) * 16777619u;
+  return h;
+}
+
+// Which kinds the families on the card have. It is read from the fonts once.
+struct Cover {
+  uint32_t name;   // hash of the folder
+  uint32_t bytes;  // of the file that was looked at
+  uint32_t kinds;
+};
+std::vector<Cover> gCovers;
+std::string gChoice[kinds::kKinds];
+bool gRead = false;
+std::vector<std::string> gGivenUp;
+bool gPrintKnown = false;  // print()
+
+std::string dirOf(const SdCardFontFamilyInfo& family) { return std::string(family.root) + "/" + family.name; }
+
+uint32_t rd32(const uint8_t* p) { return p[0] | p[1] << 8 | p[2] << 16 | static_cast<uint32_t>(p[3]) << 24; }
+
+// The letters that tell what a font is for.
+struct Probe {
+  uint8_t kind;
+  uint32_t letters[3];  // it needs all of them (0: no more)
+};
+constexpr Probe kProbes[] = {{kinds::kChinese, {0x7684, 0x4EBA, 0x3002}},
+                             {kinds::kJapanese, {0x3042, 0x30A2, 0x4EBA}},
+                             {kinds::kKorean, {0xAC00, 0xD55C, 0}},
+                             {kinds::kOther, {0x61, 0x3B1, 0x436}}};
+
+// A .cpfont: its list of characters. The scripts of the shaper need its tables too.
+uint32_t kindsOfCpfont(HalFile& f) {
+  uint8_t head[64];
+  if (!f.seekSet(0) || f.read(head, sizeof(head)) != static_cast<int>(sizeof(head)) || memcmp(head, "CPFONT\0\0", 8) != 0) return 0;
+  const uint32_t count = rd32(head + 36), at = rd32(head + 56);
+  const bool shapes = rd32(head + 60) != 0;
+  uint32_t scripts = 0;
+  uint8_t has[std::size(kProbes)] = {};
+  uint8_t chunk[504];
+  if (!f.seekSet(at)) return 0;
+  for (uint32_t k = 0; k < count;) {
+    const uint32_t n = std::min<uint32_t>(count - k, sizeof(chunk) / 12);
+    if (f.read(chunk, n * 12) != static_cast<int>(n * 12)) return 0;
+    for (uint32_t i = 0; i < n; ++i) {
+      const uint32_t first = rd32(chunk + i * 12), last = rd32(chunk + i * 12 + 4);
+      const auto in = [&](uint32_t cp) { return cp >= first && cp <= last; };
+      for (int s = 0; s < freeink::book::indicText::kScripts; ++s) scripts |= in(kinds::probe(s)) ? 1u << s : 0u;
+      for (size_t p = 0; p < std::size(kProbes); ++p) {
+        for (int l = 0; l < 3; ++l) has[p] |= kProbes[p].letters[l] == 0 || in(kProbes[p].letters[l]) ? 1u << l : 0u;
+      }
+    }
+    k += n;
+  }
+  uint32_t all = shapes ? scripts : 0;
+  for (size_t p = 0; p < std::size(kProbes); ++p) all |= has[p] == 7 ? 1u << kProbes[p].kind : 0u;
+  return all;
+}
+
+uint32_t kindsOfTtf(HalFile& f) {
+  uint32_t all = 0;
+  for (const Probe& p : kProbes) {
+    if (xoTtf::hasLetters(f, p.letters, 3)) all |= 1u << p.kind;
+  }
+  return all;
+}
+
+// The file of a family that says what it has: the regular font, or any size.
+HalFile firstFile(const SdCardFontFamilyInfo& family) {
+  HalFile dir = Storage.open(dirOf(family).c_str(), O_RDONLY);
+  HalFile best;
+  if (!dir || !dir.isDirectory()) return best;
+  for (HalFile f = dir.openNextFile(); f; f = dir.openNextFile()) {
+    char name[96] = {};
+    f.getName(name, sizeof(name));
+    const size_t n = strlen(name);
+    if (name[0] == '.' || f.isDirectory()) continue;
+    if (!family.vector) {
+      if (n > 7 && strcmp(name + n - 7, ".cpfont") == 0) return f;
+      continue;
+    }
+    xo::TtfSource s;
+    if (xo::TtfFamily::describe(name, &s) && !s.fallback && (s.style == 0 || !best)) {
+      best = std::move(f);
+      if (s.style == 0) return best;
+    }
+  }
+  return best;
+}
+
+void readChoice() {
+  HalFile f = Storage.open(kChoiceFile, O_RDONLY);
+  if (!f) return;
+  std::string text(std::min<size_t>(f.fileSize(), 4096), 0);
+  if (f.read(text.data(), text.size()) != static_cast<int>(text.size())) return;
+  for (size_t at = 0; at < text.size();) {
+    const size_t end = std::min(text.find('\n', at), text.size()), is = text.find('=', at);
+    if (is != std::string::npos && is < end) {
+      for (int k = 0; k < kinds::kKinds; ++k) {
+        if (text.compare(at, is - at, kinds::kNames[k]) == 0) gChoice[k] = text.substr(is + 1, end - is - 1);
+      }
+    }
+    at = end + 1;
+  }
+}
+
+void read() {
+  const auto& families = sdFontSystem.registry().getFamilies();
+  if (!gRead) {
+    gRead = true;
+    readChoice();
+    HalFile f = Storage.open(kCoverFile, O_RDONLY);
+    uint32_t head[2] = {};
+    if (f && f.read(head, sizeof(head)) == static_cast<int>(sizeof(head)) && head[0] == kCoverVersion && head[1] <= 256) {
+      gCovers.resize(head[1]);
+      const int bytes = static_cast<int>(head[1] * sizeof(Cover));
+      if (f.read(gCovers.data(), bytes) != bytes) gCovers.clear();
+    }
+  }
+  // A new family, or another file with its name.
+  bool changed = false;
+  static uint32_t seen = 0;
+  uint32_t now = static_cast<uint32_t>(families.size()) + 1;
+  for (const auto& family : families) now = hashOf(family.name, now);
+  if (now == seen) return;
+  seen = now;
+  std::vector<Cover> covers;
+  covers.reserve(families.size());
+  for (const auto& family : families) {
+    HalFile f = firstFile(family);
+    if (!f) continue;
+    Cover c{hashOf(dirOf(family)), static_cast<uint32_t>(f.fileSize()), 0};
+    const auto old = std::find_if(gCovers.begin(), gCovers.end(), [&](const Cover& o) { return o.name == c.name && o.bytes == c.bytes; });
+    if (old != gCovers.end()) {
+      c.kinds = old->kinds;
+    } else {
+      c.kinds = family.vector ? kindsOfTtf(f) : kindsOfCpfont(f);
+      changed = true;
+      LOG_INF("XO", "[FONT] %s has the kinds %05x", family.name.c_str(), static_cast<unsigned>(c.kinds));
+    }
+    covers.push_back(c);
+  }
+  changed = changed || covers.size() != gCovers.size();
+  gCovers = std::move(covers);
+  if (!changed) return;
+  Storage.ensureDirectoryExists(kFolder);
+  HalFile f = Storage.open(kCoverFile, O_WRONLY | O_CREAT | O_TRUNC);
+  const uint32_t head[2] = {kCoverVersion, static_cast<uint32_t>(gCovers.size())};
+  if (!f || f.write(head, sizeof(head)) != sizeof(head) || f.write(gCovers.data(), gCovers.size() * sizeof(Cover)) != gCovers.size() * sizeof(Cover)) {
+    LOG_ERR("XO", "[FONT] %s cannot be written", kCoverFile);
+  }
+}
+
+const Cover* coverOf(const std::string& dir) {
+  const uint32_t name = hashOf(dir);
+  for (const Cover& c : gCovers) {
+    if (c.name == name) return &c;
+  }
+  return nullptr;
+}
+
+// Automatic: the first of these names in the name of a family; else any family.
+const char* const* wishes(int kind) {
+  static constexpr const char* kHan[] = {"WenKai", "SerifCJK", "SansCJK", nullptr};
+  static constexpr const char* kKorean[] = {"SerifCJK", "SansCJK", nullptr};
+  static constexpr const char* kLetters[] = {"NotoSerif", "NotoSans", nullptr};
+  static constexpr const char* kScripts[] = {"Naskh", "Serif", nullptr};
+  return kind == kinds::kChinese || kind == kinds::kJapanese ? kHan : kind == kinds::kKorean ? kKorean : kind == kinds::kOther ? kLetters : kScripts;
+}
+
+}  // namespace
+
+std::vector<std::string> familiesFor(const int kind) {
+  read();
+  std::vector<std::string> names;
+  for (const auto& family : sdFontSystem.registry().getFamilies()) {
+    const Cover* c = coverOf(dirOf(family));
+    if (c != nullptr && (c->kinds >> kind & 1) != 0) names.push_back(family.name);
+  }
+  return names;
+}
+
+uint32_t kindsOnCard() {
+  read();
+  uint32_t all = 0;
+  for (const Cover& c : gCovers) all |= c.kinds;
+  return all;
+}
+
+std::string choice(const int kind) {
+  read();
+  return gChoice[kind];
+}
+
+void choose(const int kind, const std::string& family) {
+  read();
+  gPrintKnown = false;
+  gChoice[kind] = family;
+  Storage.ensureDirectoryExists(kFolder);
+  std::string text;
+  for (int k = 0; k < kinds::kKinds; ++k) {
+    if (!gChoice[k].empty()) text += std::string(kinds::kNames[k]) + "=" + gChoice[k] + "\n";
+  }
+  HalFile f = Storage.open(kChoiceFile, O_WRONLY | O_CREAT | O_TRUNC);
+  if (!f || f.write(text.data(), text.size()) != text.size()) LOG_ERR("XO", "[FONT] %s cannot be written", kChoiceFile);
+}
+
+void giveUp(const std::string& dir) {
+  gPrintKnown = false;
+  if (std::find(gGivenUp.begin(), gGivenUp.end(), dir) == gGivenUp.end()) gGivenUp.push_back(dir);
+}
+
+Font fontFor(const int kind, const std::string& mainDir) {
+  const std::vector<std::string> names = familiesFor(kind);
+  const auto made = [&](const std::string& name, bool chosen) {
+    Font font;
+    const auto* family = sdFontSystem.registry().findFamily(name);
+    if (family == nullptr) return font;
+    font.dir = dirOf(*family);
+    // The reading font has its letters itself.
+    if (font.dir == mainDir || std::find(gGivenUp.begin(), gGivenUp.end(), font.dir) != gGivenUp.end()) return Font{};
+    font.name = name;
+    font.vector = family->vector;
+    font.chosen = chosen;
+    const Cover* c = coverOf(font.dir);
+    font.print = hashOf(font.dir, 2166136261u ^ (c != nullptr ? c->bytes : 0)) | 1u;
+    return font;
+  };
+  if (!gChoice[kind].empty() && std::find(names.begin(), names.end(), gChoice[kind]) != names.end()) return made(gChoice[kind], kind != kinds::kOther);
+  for (const char* const* wish = wishes(kind); *wish != nullptr; ++wish) {
+    for (const std::string& name : names) {
+      if (kind == kinds::kOther ? name != *wish : name.find(*wish) == std::string::npos) continue;
+      if (Font font = made(name, false); font.print != 0) return font;
+    }
+  }
+  for (const std::string& name : names) {
+    if (Font font = made(name, false); font.print != 0) return font;
+  }
+  return {};
+}
+
+uint32_t print(const std::string& mainDir, const bool again) {
+  static std::string lastDir;
+  static uint32_t last = 0;
+  if (gPrintKnown && !again && lastDir == mainDir) return last;
+  uint32_t h = 2166136261u;
+  for (int k = 0; k < kinds::kKinds; ++k) {
+    const Font font = fontFor(k, mainDir);
+    h = (h ^ font.print ^ (font.chosen ? 1u : 0u)) * 16777619u;
+  }
+  gPrintKnown = true;
+  lastDir = mainDir;
+  return last = h;
+}
+
+}  // namespace xoScripts
+
+#endif  // XO_ENGINE

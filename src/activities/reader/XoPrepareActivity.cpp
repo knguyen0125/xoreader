@@ -165,7 +165,18 @@ void XoPrepareActivity::step() {
   const size_t from = chapter_ > 0 ? epub_->getCumulativeSpineItemSize(chapter_ - 1) : 0;
   const bool large = epub_->getCumulativeSpineItemSize(chapter_) - from > kLargeChapter;
   if (millis() - drawnMs_ > (large ? kDrawEveryMs / 4 : kDrawEveryMs)) draw();
-  if (book_->prepareChapter(renderer, static_cast<size_t>(chapter_), stop, images_)) ++chapter_;
+  const bool done = book_->prepareChapter(renderer, static_cast<size_t>(chapter_), stop, images_);
+  if (book_->wantsFonts()) {  // a backup font needs an index: the open book leaves no memory for it
+    const std::string path = book_->path();
+    int top, right, bottom, left;
+    EpubReaderActivity::pageMargins(renderer, false, &top, &right, &bottom, &left);
+    XoReaderBook::close();
+    book_ = EpubReaderActivity::openBookXo(path, renderer, top, right, bottom, left);
+    if (book_ == nullptr) finished_ = true;
+    draw();
+    return;
+  }
+  if (done) ++chapter_;
 }
 
 void XoPrepareActivity::draw() {

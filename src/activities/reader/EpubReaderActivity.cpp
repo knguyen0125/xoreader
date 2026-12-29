@@ -3953,6 +3953,11 @@ XoReaderBook::Layout EpubReaderActivity::layoutXo(const int marginTop, const int
   layout.hyphenate = SETTINGS.hyphenationEnabled != 0;
   if (const auto* family = sdFontSystem.registry().findFamily(SETTINGS.sdFontFamilyName)) {
     layout.fontDir = std::string(family->root) + "/" + family->name;
+    if (family->vector) {
+      layout.ttf = true;
+      layout.weights.text = SETTINGS.fontWeight * 10;
+      layout.weights.bold = SETTINGS.boldWeight * 10;
+    }
   }
   switch (SETTINGS.paragraphAlignment) {
     case CrossPointSettings::JUSTIFIED:
@@ -4007,8 +4012,15 @@ XoReaderBook* EpubReaderActivity::openBookXo(const std::string& path, GfxRendere
   return XoReaderBook::get(path, layout, renderer);
 }
 
+// A backup font is not ready: XoReaderBook::get makes it, then the page comes.
+void EpubReaderActivity::reopenForFontsXo() {
+  XoReaderBook::close();
+  requestUpdate();
+}
+
 void EpubReaderActivity::renderBookXo(const int marginTop, const int marginRight, const int marginBottom,
                                       const int marginLeft) {
+  const unsigned long startedMs = millis();
   XoReaderBook* book = openBookXo(epub->getPath(), renderer, marginTop, marginRight, marginBottom, marginLeft);
   if (book == nullptr) {
     renderer.clearScreen();
@@ -4017,7 +4029,12 @@ void EpubReaderActivity::renderBookXo(const int marginTop, const int marginRight
     return;
   }
   if (xoDrawnSerial != book->serial()) xoPreparedSpine = -1;  // another book, or other settings
-  if (!openChapterXo(*book)) {
+  const bool opened = openChapterXo(*book);
+  if (book->wantsFonts()) {
+    reopenForFontsXo();
+    return;
+  }
+  if (!opened) {
     requestUpdate();  // the page after the last one: the end of the book
     return;
   }
@@ -4035,7 +4052,12 @@ void EpubReaderActivity::renderBookXo(const int marginTop, const int marginRight
   xoDrawnSerial = book->serial();
   xoDrawnSpine = currentSpineIndex;
   xoDrawnPage = section->currentPage;
+  LOG_DBG("XO", "[PAGE] %u ms before the drawing", static_cast<unsigned>(millis() - startedMs));
   redrawPageXo(*book, true, true);
+  if (book->wantsFonts()) {
+    reopenForFontsXo();
+    return;
+  }
   currentPageVisibleOffset.reset();
   if (xoKeptText.has_value() && xoDrawnSpine == xoKeptSpine && xoDrawnPage == xoKeptPage) {
     currentPageVisibleOffset = xoKeptText;
@@ -4132,6 +4154,7 @@ bool EpubReaderActivity::openChapterXo(XoReaderBook& book) {
       book.openChapter(renderer, spine, want, 0);
     }
     if (renderer.frameBufferLoanCount() != loans) pageBufferStale = true;
+    if (book.wantsFonts()) return true;  // renderBookXo opens the book again
 
     if (opening) section = std::unique_ptr<Section>(new Section(epub, currentSpineIndex, renderer));
     setPagesXo(book);
@@ -4238,7 +4261,10 @@ void EpubReaderActivity::prepareTickXo() {
       xoPrepareRequested.load() || isAtEndOfBook() || bleturner::holdsHeap()) {
     return;
   }
-  if (xoPreparedSpine == currentSpineIndex && xoPreparedAhead == SETTINGS.prepareAhead && !section->xoMoreToCome() && !pageBufferStale) return;
+  if (xoPreparedSpine == currentSpineIndex && xoPreparedAhead == SETTINGS.prepareAhead && !section->xoMoreToCome() && !pageBufferStale) {
+    const XoReaderBook* book = XoReaderBook::current();
+    if (book == nullptr || !book->wantsLetters(static_cast<size_t>(currentSpineIndex), static_cast<uint32_t>(section->currentPage))) return;
+  }
   const unsigned long now = millis();
   if (now - lastRenderCompleteMs < kXoIdleMs || now - xoStoppedMs.load() < kXoIdleMs) return;
   if (buttonContactClosed() || anyButtonPressed() || pendingManualTurn != 0 || RenderLock::peek()) return;
@@ -4277,6 +4303,12 @@ bool EpubReaderActivity::prepareXo() {
     xoPreparedAhead = SETTINGS.prepareAhead;
   } else {
     xoStoppedMs = millis();
+  }
+  if (book->wantsFonts()) {
+    xoPreparing = false;
+    pageBufferStale = true;
+    reopenForFontsXo();
+    return true;
   }
   if (usedScreen) pageBufferStale = true;
   // The page goes back into the frame buffer, for what is painted over it

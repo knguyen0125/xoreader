@@ -1,0 +1,208 @@
+#include "XoTtfFont.h"
+
+#if XO_ENGINE
+
+#include <Arduino.h>
+#include <BuildScratch.h>
+#include <GfxRenderer.h>
+#include <HalStorage.h>
+#include <I18n.h>
+#include <Logging.h>
+#include <esp_heap_caps.h>
+
+#include <algorithm>
+#include <new>
+#include <utility>
+#include <vector>
+
+#include "components/UITheme.h"
+
+namespace {
+
+struct Access {
+  uint32_t reads = 0, readUs = 0, writes = 0, writeUs = 0;
+};
+Access gAccess;
+
+class SdTtfFile final : public xo::TtfFile {
+ public:
+  explicit SdTtfFile(HalFile file) : file_(std::move(file)), size_(static_cast<uint32_t>(file_.fileSize())) {}
+  int32_t readAt(uint32_t offset, void* dst, uint32_t len) override {
+    const uint32_t t0 = micros();
+    const int32_t n = file_.seekSet(offset) ? file_.read(dst, len) : -1;
+    ++gAccess.reads;
+    gAccess.readUs += micros() - t0;
+    return n;
+  }
+  bool writeAt(uint32_t offset, const void* src, uint32_t len) override {
+    const uint32_t t0 = micros();
+    bool ok = true;
+    if (offset > size_) {  // SdFat does not go behind the end
+      static constexpr uint8_t kZero[64] = {};
+      ok = file_.seekSet(size_);
+      while (ok && size_ < offset) {
+        const uint32_t n = std::min<uint32_t>(sizeof(kZero), offset - size_);
+        ok = file_.write(kZero, n) == n;
+        size_ += n;
+      }
+    }
+    ok = ok && file_.seekSet(offset) && file_.write(src, len) == len;
+    if (ok) size_ = std::max(size_, offset + len);
+    ++gAccess.writes;
+    gAccess.writeUs += micros() - t0;
+    return ok;
+  }
+  uint32_t size() override { return size_; }
+  bool sync() override {
+    const uint32_t t0 = micros();
+    file_.flush();
+    gAccess.writeUs += micros() - t0;
+    return true;
+  }
+
+ private:
+  HalFile file_;
+  uint32_t size_;
+};
+
+class SdTtfStorage final : public xo::TtfStorage {
+ public:
+  SdTtfStorage(std::string dir, GfxRenderer& renderer) : dir_(std::move(dir)), renderer_(renderer) {}
+  std::unique_ptr<xo::TtfFile> openFont(const std::string& path) override {
+    HalFile f = Storage.open(path.c_str(), O_RDONLY);
+    if (!f) return nullptr;
+    f.markContiguous();
+    return made(std::move(f));
+  }
+  std::unique_ptr<xo::TtfFile> open(const std::string& name, const bool create) override {
+    const std::string path = dir_ + "/" + name;
+    if (create) Storage.ensureDirectoryExists(dir_.c_str());
+    return made(Storage.open(path.c_str(), create ? O_RDWR | O_CREAT | O_TRUNC : O_RDWR));
+  }
+  bool rename(const std::string& from, const std::string& to) override {
+    const std::string target = dir_ + "/" + to;
+    Storage.remove(target.c_str());
+    return Storage.rename((dir_ + "/" + from).c_str(), target.c_str());
+  }
+  void progress(const uint32_t percent) override {
+    if (percent == 0 && !quiet) GUI.drawPopup(renderer_, tr(STR_LOADING_POPUP));
+  }
+  bool quiet = false;  // the frame buffer is lent
+
+ private:
+  static std::unique_ptr<xo::TtfFile> made(HalFile f) {
+    if (!f) return nullptr;
+    return std::unique_ptr<xo::TtfFile>(new (std::nothrow) SdTtfFile(std::move(f)));
+  }
+  std::string dir_;
+  GfxRenderer& renderer_;
+};
+
+std::string folderOf(const std::string& fontDir) {
+  uint32_t h = 2166136261u;
+  for (const char c : fontDir) h = (h ^ static_cast<uint8_t>(c)) * 16777619u;
+  char name[16];
+  snprintf(name, sizeof(name), "%08x", static_cast<unsigned>(h));
+  return std::string("/.crosspoint/xo/ttf/") + name;
+}
+
+}  // namespace
+
+namespace xoTtf {
+
+namespace {
+std::vector<xo::TtfSource> fontsIn(const std::string& fontDir) {
+  std::vector<xo::TtfSource> sources;
+  if (fontDir.empty()) return sources;
+  HalFile dir = Storage.open(fontDir.c_str(), O_RDONLY);
+  if (!dir || !dir.isDirectory()) return sources;
+  for (HalFile f = dir.openNextFile(); f; f = dir.openNextFile()) {
+    char name[96] = {};
+    f.getName(name, sizeof(name));
+    xo::TtfSource s;
+    if (f.isDirectory() || !xo::TtfFamily::describe(name, &s)) continue;
+    s.path = fontDir + "/" + name;
+    s.size = static_cast<uint32_t>(f.fileSize());
+    s.stamp = f.modificationTime();
+    sources.push_back(std::move(s));
+  }
+  return sources;
+}
+}  // namespace
+
+static std::shared_ptr<xo::TtfFamily> openWith(const std::string& fontDir, const xo::TtfFamily::Weights& weights, GfxRenderer& renderer, uint8_t* block,
+                                               const size_t blockBytes) {
+  std::vector<xo::TtfSource> sources = fontsIn(fontDir);
+  if (sources.empty()) return nullptr;
+  xo::TtfFamily::Memory memory;
+  memory.left = []() -> size_t { return heap_caps_get_free_size(MALLOC_CAP_INTERNAL); };
+  memory.largest = []() -> size_t { return heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL); };
+  memory.clockUs = []() -> uint32_t { return micros(); };
+  memory.block = block;
+  memory.blockBytes = static_cast<uint32_t>(blockBytes);
+  auto storage = std::make_shared<SdTtfStorage>(folderOf(fontDir), renderer);
+  storage->quiet = block != nullptr;
+  const Access before = gAccess;
+  const size_t free = memory.left();
+  std::string error;
+  auto family = xo::TtfFamily::open(std::move(storage), std::move(sources), memory, weights, &error);
+  if (!family) {
+    LOG_ERR("XO", "[TTF] %s: %s", fontDir.c_str(), error.c_str());
+    return nullptr;
+  }
+  LOG_INF("XO", "[TTF] %s: index %s %u ms, %u reads %u ms, %u writes %u ms, keeps %u B", fontDir.c_str(),
+          family->stats().indexMs > 0 ? "made in" : "read,", static_cast<unsigned>(family->stats().indexMs), gAccess.reads - before.reads,
+          (gAccess.readUs - before.readUs) / 1000, gAccess.writes - before.writes, (gAccess.writeUs - before.writeUs) / 1000,
+          static_cast<unsigned>(free - memory.left()));
+  return family;
+}
+
+std::shared_ptr<xo::TtfFamily> open(const std::string& fontDir, const xo::TtfFamily::Weights& weights, GfxRenderer& renderer) {
+  return openWith(fontDir, weights, renderer, nullptr, 0);
+}
+
+bool ready(const std::string& fontDir, const xo::TtfFamily::Weights& weights, GfxRenderer& renderer) {
+  std::vector<xo::TtfSource> sources = fontsIn(fontDir);
+  return !sources.empty() && xo::TtfFamily::ready(std::make_shared<SdTtfStorage>(folderOf(fontDir), renderer), std::move(sources), weights);
+}
+
+bool hasLetters(HalFile& file, const uint32_t* letters, const int count) { return xo::ttfHasLetters(
+    [&file](uint32_t at, void* dst, uint32_t len) { return file.seekSet(at) && file.read(dst, len) == static_cast<int>(len); },
+    static_cast<uint32_t>(file.fileSize()), letters, count); }
+
+void makeIndexIfNew(const std::string& fontDir, const xo::TtfFamily::Weights& weights, GfxRenderer& renderer) {
+  if (fontsIn(fontDir).empty() || ready(fontDir, weights, renderer)) return;
+  GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
+  // The panel keeps the message: the frame buffer holds the pages of the font.
+  GfxRenderer::FrameBufferLoan loan(renderer);
+  size_t size = 0;
+  uint8_t* block = buildscratch::claim(32 * 1024, &size);
+  const auto family = openWith(fontDir, weights, renderer, block, size);
+  if (block != nullptr) buildscratch::release(block);
+  loan.end();
+}
+
+void log(const xo::TtfFamily* family, const char* what) {
+  static uint32_t drawn = 0, failed = 0, drawUs = 0, storeUs = 0;
+  static Access before;
+  if (family == nullptr) return;
+  const auto& s = family->stats();
+  if (s.drawn == drawn && gAccess.reads - before.reads > 20) {
+    LOG_INF("XO", "[TTF] %s: known letters, %u reads %u ms", what, gAccess.reads - before.reads, (gAccess.readUs - before.readUs) / 1000);
+  }
+  if (s.drawn < drawn) drawn = failed = drawUs = storeUs = 0;  // another family
+  if (s.drawn != drawn) {
+    LOG_INF("XO", "[TTF] %s: %u letters drawn (%u not possible) in %u ms, stored in %u ms; %u reads %u ms, %u writes %u ms", what,
+            s.drawn - drawn, s.failed - failed, (s.drawUs - drawUs) / 1000, (s.storeUs - storeUs) / 1000, gAccess.reads - before.reads,
+            (gAccess.readUs - before.readUs) / 1000, gAccess.writes - before.writes, (gAccess.writeUs - before.writeUs) / 1000);
+  }
+  drawn = s.drawn;
+  failed = s.failed;
+  drawUs = s.drawUs;
+  storeUs = s.storeUs;
+  before = gAccess;
+}
+
+}  // namespace xoTtf
+
+#endif  // XO_ENGINE

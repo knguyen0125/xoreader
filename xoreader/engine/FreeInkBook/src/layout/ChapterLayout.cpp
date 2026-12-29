@@ -848,6 +848,7 @@ class LayoutEngine : public XmlHandler {
     root.letterSpacingPct = 0;
     root.vertShift = 0;
     root.noHyphens = root.noQuotes = root.mono = false;
+    root.han = kHanUnset;
     hasMono_ = params_.font->covers(monoBlock::BASE + 1);
     root.whiteSpace = 0;
     root.orphans = root.widows = 0;
@@ -971,8 +972,8 @@ class LayoutEngine : public XmlHandler {
     }
     if (decl.hidden()) decl.displayNone = 1;
     // Words of another language ("je ne sais quoi"): no hyphens of this one.
+    const char* lang = attrLocal(atts, "lang");
     if (params_.hyphenator != nullptr && params_.language != nullptr) {
-      const char* lang = attrLocal(atts, "lang");
       if (lang != nullptr && lang[0] != 0 && !sameLanguage(lang, params_.language)) decl.hyphens = 0;
     }
     if (mathCount_ > 0 || strcmp(local, "math") == 0) mathBefore(local, atts, decl, tracked);
@@ -992,6 +993,7 @@ class LayoutEngine : public XmlHandler {
     pushState(decl, block);
     narrowBlock_ = false;
     if (dirHere != kDirUnset && decl.direction < 0) stack_[stackTop_].dir = dirHere;
+    if (lang != nullptr) stack_[stackTop_].han = hanOf(lang);
     if (!block) openDirection(local, atts, decl);
     if (block) {
       listStart(local, atts);
@@ -1456,7 +1458,7 @@ class LayoutEngine : public XmlHandler {
       if (spanCount_ > 1 && spans_[spanCount_ - 1].start == parLen_) {
         const Span &a = spans_[spanCount_ - 2], &b = spans_[spanCount_ - 1];
         if (a.flags == b.flags && a.sizePct == b.sizePct && a.link == b.link && a.vertShift == b.vertShift && a.letterSpacingPct == b.letterSpacingPct &&
-            a.noWrap == b.noWrap && a.lineThrough == b.lineThrough && a.noHyphens == b.noHyphens && b.marginBeforeRootPct == 0) {
+            a.noWrap == b.noWrap && a.lineThrough == b.lineThrough && a.noHyphens == b.noHyphens && a.han == b.han && b.marginBeforeRootPct == 0) {
           --spanCount_;
         }
       }
@@ -2106,6 +2108,14 @@ class LayoutEngine : public XmlHandler {
   bool outOfMemory() const { return failed_; }
 
  private:
+  // Chinese characters: the forms of which language? The mark in the book says it,
+  // else the kana of the paragraph, else the language of the book.
+  enum Han : uint8_t { kHanUnset = 0, kHanChinese, kHanJapanese };
+  static uint8_t hanOf(const char* language) {
+    if (language == nullptr || language[0] == 0 || language[1] == 0 || (language[2] != 0 && language[2] != '-' && language[2] != '_')) return kHanUnset;
+    const char a = static_cast<char>(language[0] | 0x20), b = static_cast<char>(language[1] | 0x20);
+    return a == 'j' && b == 'a' ? kHanJapanese : a == 'z' && b == 'h' ? kHanChinese : kHanUnset;
+  }
   struct Span {
     uint16_t start;
     uint8_t flags;
@@ -2113,10 +2123,11 @@ class LayoutEngine : public XmlHandler {
     uint16_t marginBeforeRootPct;
     uint8_t link;  // 0 = none, else 1-based index into parLinks_
     int8_t letterSpacingPct = 0;   // XOReader: % of em after each character
-    bool noWrap = false;           // XOReader: white-space: nowrap
-    bool lineThrough = false;
+    bool noWrap : 1;               // XOReader: white-space: nowrap
+    bool lineThrough : 1;
+    bool noHyphens : 1;            // XOReader: hyphens: none
+    uint8_t han : 2;               // XOReader: the language of Chinese characters
     int8_t vertShift = 0;          // XOReader: vertical-align as a length, % of em upwards; 0: as sup and sub
-    bool noHyphens = false;        // XOReader: hyphens: none
   };
 
   struct LineRec {
@@ -2149,8 +2160,9 @@ class LayoutEngine : public XmlHandler {
     bool mono;                 // XOReader: font-family: monospace, when the font has such letters (inherited)
     uint16_t lineHeightPct;    // XOReader: CSS line-height in % of the font size; 0 = normal (inherited)
     uint8_t whiteSpace;        // XOReader: CssDecl::whiteSpace (inherited)
-    bool lineThrough;
-    bool listInside;           // XOReader: list-style-position: inside (inherited)
+    bool lineThrough : 1;
+    bool listInside : 1;       // XOReader: list-style-position: inside (inherited)
+    uint8_t han : 2;           // XOReader: Han (inherited)
     uint8_t orphans;           // XOReader: 0: LayoutParams (inherited)
     uint8_t widows;
     uint16_t spaceAfterRootPct;  // XOReader: right margin and padding of a span, % of the base size
@@ -2361,6 +2373,26 @@ class LayoutEngine : public XmlHandler {
     return static_cast<uint8_t>((s.flags & ~(kStyleSmallCaps | kStyleAllSmallCaps)) | (s.mono ? kStyleMono : 0));
   }
   bool hasMono_ = false;  // the font has monospace letters
+  // For the font: the bit of a subscript says there that Chinese characters are Japanese.
+  static uint8_t fontFlags(const Span& s) {
+    return static_cast<uint8_t>((s.flags & ~StyleSubscript) | (s.han == kHanJapanese ? kStyleJapanese : 0));
+  }
+  // The spans without a mark get the language of the paragraph.
+  void resolveHan() {
+    bool han = false, kana = false;
+    for (uint32_t i = 0; i < parLen_ && !kana; ++i) {
+      if (static_cast<uint8_t>(parText_[i]) < 0xE2) continue;
+      uint32_t at = i;
+      const uint32_t cp = decodeAt(at);
+      han = han || letterKinds::isHan(cp);
+      kana = letterKinds::isKana(cp);
+    }
+    if (!han && !kana) return;
+    const uint8_t here = kana ? static_cast<uint8_t>(kHanJapanese) : hanOf(params_.language);
+    for (uint16_t k = 0; k < spanCount_; ++k) {
+      if (spans_[k].han == kHanUnset) spans_[k].han = here;
+    }
+  }
   uint16_t currentSizePct() const { return stack_[stackTop_].sizePct; }
 
   uint16_t currentPendingMarginRootPct() const {
@@ -2380,9 +2412,10 @@ class LayoutEngine : public XmlHandler {
     const bool noHyphens = stack_[stackTop_].noHyphens || stack_[stackTop_].mono;
     const bool noWrap = stack_[stackTop_].whiteSpace == kNoWrap;
     const bool lineThrough = stack_[stackTop_].lineThrough;
+    const uint8_t han = stack_[stackTop_].han;
     if (last.flags == flags && last.sizePct == sizePct && last.link == currentLink_ &&
         last.letterSpacingPct == spacing && last.noWrap == noWrap && last.lineThrough == lineThrough &&
-        last.vertShift == vertShift && last.noHyphens == noHyphens &&
+        last.vertShift == vertShift && last.noHyphens == noHyphens && last.han == han &&
         marginBeforeRootPct == 0) {
       return;
     }
@@ -2394,6 +2427,7 @@ class LayoutEngine : public XmlHandler {
       last.lineThrough = lineThrough;
       last.vertShift = vertShift;
       last.noHyphens = noHyphens;
+      last.han = han;
       last.link = currentLink_;
       last.marginBeforeRootPct = static_cast<uint16_t>(
           last.marginBeforeRootPct + marginBeforeRootPct > 65535u
@@ -2406,7 +2440,7 @@ class LayoutEngine : public XmlHandler {
         if (spanCount_ == 0 || spanCount_ == kMaxSpans) return;  // the next text starts with this style
       }
       spans_[spanCount_++] = {static_cast<uint16_t>(parLen_), flags, sizePct,
-                              marginBeforeRootPct, currentLink_, spacing, noWrap, lineThrough, vertShift, noHyphens};
+                              marginBeforeRootPct, currentLink_, spacing, noWrap, lineThrough, noHyphens, han, vertShift};
       pendingMarginRootPct_ = 0;
     }
   }
@@ -2590,7 +2624,7 @@ class LayoutEngine : public XmlHandler {
       spans_[spanCount_++] = {0, spanFlags(), currentSizePct(),
                               currentPendingMarginRootPct(), currentLink_, stack_[stackTop_].letterSpacingPct,
                               stack_[stackTop_].whiteSpace == kNoWrap, stack_[stackTop_].lineThrough,
-                              stack_[stackTop_].vertShift, stack_[stackTop_].noHyphens || stack_[stackTop_].mono};
+                              stack_[stackTop_].noHyphens || stack_[stackTop_].mono, stack_[stackTop_].han, stack_[stackTop_].vertShift};
       pendingMarginRootPct_ = 0;
     }
     if (lead) notePlace();
@@ -2897,7 +2931,7 @@ class LayoutEngine : public XmlHandler {
         const Span& span = spanAt(i);
         const uint32_t cp = decodeUtf8(parText_, lines_[k].end, i);
         int16_t above = 0, below = 0;
-        if (cp <= ' ' || inlineFor(cp) != nullptr || !params_.fine->glyphExtent(cp, spanSizePx(span), span.flags, &above, &below)) continue;
+        if (cp <= ' ' || inlineFor(cp) != nullptr || !params_.fine->glyphExtent(cp, spanSizePx(span), fontFlags(span), &above, &below)) continue;
         if (above > lineAbove) lineAbove = above;
         if (below > lineBelow) lineBelow = below;
       }
@@ -2906,6 +2940,33 @@ class LayoutEngine : public XmlHandler {
     }
     const int32_t pct = (least * 100 + gridPx_ - 1) / gridPx_;
     return static_cast<uint16_t>(pct > 125 ? 125 : pct);
+  }
+  // Khmer or Hindi from a backup font: its signs go higher and lower than the
+  // letters of the main font. All lines of the paragraph get the same height.
+  void roomForScripts(int32_t lineHeight) {
+    if (!hasIndic_ || params_.fine == nullptr) return;
+    int16_t above = 0, below = 0;
+    const Span* lastSpan = nullptr;
+    int lastScript = -1;
+    for (uint32_t i = 0; i < parLen_;) {
+      const Span& span = spanAt(i);
+      const uint32_t cp = decodeUtf8(parText_, parLen_, i);
+      const int script = indicText::scriptOf(cp);
+      if (script < 0 || (script == lastScript && &span == lastSpan)) continue;
+      lastScript = script;
+      lastSpan = &span;
+      int16_t a = 0, b = 0;
+      if (!params_.fine->otherMetrics(cp, spanSizePx(span), fontFlags(span), &a, &b)) continue;
+      above = a > above ? a : above;
+      below = b > below ? b : below;
+    }
+    const int32_t base = baselineOffset(gridPx_);
+    above = static_cast<int16_t>(above > base ? above - base : 0);
+    below = static_cast<int16_t>(below > lineHeight - base ? below - (lineHeight - base) : 0);
+    for (uint32_t k = 0; k < lineCount_ && (above > 0 || below > 0); ++k) {
+      if (lines_[k].above < above) lines_[k].above = above;
+      if (lines_[k].below < below) lines_[k].below = below;
+    }
   }
   int16_t lineHeightFor(uint16_t sizePx) const {
     // XOReader: a CSS line-height (book or reader stylesheet) wins over the
@@ -3316,7 +3377,7 @@ class LayoutEngine : public XmlHandler {
     uint32_t from = w.from, to = w.to;
     for (uint8_t k = 0; k < w.before; ++k) from = lastLetter(from);
     for (uint8_t k = 0; k < w.after; ++k) decodeUtf8(parText_, parLen_, to);
-    return params_.fine->shape(parText_ + from, to - from, w.before, w.after, params_.language, spanSizePx(span), span.flags, indic_->glyphs,
+    return params_.fine->shape(parText_ + from, to - from, w.before, w.after, params_.language, spanSizePx(span), fontFlags(span), indic_->glyphs,
                                sizeof(indic_->glyphs) / sizeof(indic_->glyphs[0]));
   }
   bool addShaped(Indic::Word w, const Span& span) {
@@ -3567,7 +3628,7 @@ class LayoutEngine : public XmlHandler {
     if (cp == '\n' || cp == 0xAD || cp == 0x200B || cp == 0x2060 || cp == 0xFEFF) return 0;
     if (const Inline* image = inlineFor(cp)) return image->w * 16;
     const uint16_t sizePx = spanSizePx(span);
-    const uint8_t flags = static_cast<uint8_t>(span.flags | extraFlags);
+    const uint8_t flags = static_cast<uint8_t>(fontFlags(span) | extraFlags);
     FineMetrics* fine = params_.fine;
     int32_t adv = fine != nullptr ? fine->advance16(cp, sizePx, flags)
                                   : params_.font->advance(cp, sizePx, flags) * 16;
@@ -3809,7 +3870,7 @@ class LayoutEngine : public XmlHandler {
     // Only for a font with the joined letters as characters (CrossPoint makes such
     // files), and without the tables for the shaper.
     for (uint32_t i = 0; i < parLen_ && !hasForms_; ++i) hasForms_ = static_cast<uint8_t>(parText_[i]) - 0xD8u < 6;  // U+0600 to U+077F
-    hasForms_ = hasForms_ && params_.font->covers(0xFE8E) && !params_.font->covers(kGlyphBase);
+    hasForms_ = hasForms_ && params_.font->covers(0xFE8E) && !params_.font->covers(letterKinds::shapedFonts(indicText::kArabic));
     const int most = levelMask();
     uint64_t used[2] = {};
     for (uint32_t i = 0; i < parLen_; ++i) used[levels_[i] >> 6 & 1] |= 1ull << (levels_[i] & 63);
@@ -3846,6 +3907,7 @@ class LayoutEngine : public XmlHandler {
     set_linebreaks_utf8(reinterpret_cast<const utf8_t*>(parText_), parLen_, params_.language,
                         breaks_);
     resolveDirection();
+    resolveHan();
     if (params_.focusReading) markFocusWords(parText_, parLen_, levels_);
     if (hasIndic_ && params_.fine != nullptr && indicReady()) findWords();
 
@@ -4421,6 +4483,7 @@ class LayoutEngine : public XmlHandler {
       lineHeight = lineHeightFor(gridPx_);
       if (float_[0].w > 0 || float_[1].w > 0) measureParagraphLines();  // their lines are at other heights
     }
+    roomForScripts(lineHeight);
     if (lineCount_ > 0 && lines_[0].above < capAbove) lines_[0].above = capAbove;
     dropCapBottomY_ = -1;
     uint32_t keepFrom = parLen_;
@@ -4985,7 +5048,7 @@ class LayoutEngine : public XmlHandler {
     }
     int32_t segWidth = 0;
     const int shaped = (levels_[sg.start] & kShapedWord) != 0 ? shapedAt(sg.start) : -1;
-    const uint8_t runFlags = static_cast<uint8_t>(((sg.span->flags | sg.extraFlags) & ~kStyleLineThrough) |
+    const uint8_t runFlags = static_cast<uint8_t>(((fontFlags(*sg.span) | sg.extraFlags) & ~kStyleLineThrough) |
                                                   (sg.span->lineThrough ? kStyleLineThrough : 0));
     const uint32_t segLen = sg.end - sg.start;
     // 2x: plain-text input is not validated UTF-8, and a stray continuation

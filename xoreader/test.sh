@@ -419,6 +419,13 @@ grep -v ": page: " "$OUT/marks-strange.txt"
 if [ -d out/indic-fonts/NotoSerifSinhala ]; then
   python3 -I tests/indic/strange.py --count 84 --keep "$OUT/indic-strange" >"$OUT/indic-strange.txt" 2>&1 || fail=1
   tail -8 "$OUT/indic-strange.txt"
+  # Many scripts in one book, with backup fonts: missing, damaged, wrong ones.
+  if [ -f out/font-sources/wenkai-regular.ttf ] && [ -f out/font-sources/NotoSerifCJKtc-Medium.otf ]; then
+    python3 -I tests/indic/strange.py --mixed --count 60 --keep "$OUT/mixed-strange" >"$OUT/mixed-strange.txt" 2>&1 || fail=1
+    tail -8 "$OUT/mixed-strange.txt"
+  else
+    echo "   NOT TESTED: backup fonts. The font builder downloads them: fonts/build.sh XO-Bitter-CJK"
+  fi
 fi
 
 python3 -I tests/bidi/strange.py --count 120 --keep "$OUT/bidi-strange" >"$OUT/bidi-strange.txt" 2>&1 || fail=1
@@ -431,76 +438,76 @@ if [ -d out/indic-fonts/NotoSerifHebrew ] && out/font-venv/bin/python -c "import
 else
   echo "   NOT TESTED: the sequence of the letters. Once: scripts/build-indic-fonts.sh hebrew"
 fi
+fi
 
 # The memory set-up of the CrossPoint firmware must give the same pages.
+if on engine; then
 echo "== CrossPoint set-up"
 rm -rf "$OUT/crosspoint.txt"
 echo "$crossbooks$FEATURE" | tr '\n' '\0' | xargs -0 scripts/check-crosspoint.sh --pages 2 >"$OUT/crosspoint.txt"
 if grep -v '^PASS' "$OUT/crosspoint.txt"; then
   fail=1
-fi
 else
   echo "   $(wc -l <"$OUT/crosspoint.txt" | tr -d ' ') books: every page the same as in the normal set-up"
-if on engine; then
+fi
 fi
 
 # Chapters prepared in the background, with a stop at any moment.
+if on stress; then
 echo "== preparation with random stops"
 echo "$crossbooks$FEATURE" | tr '\n' '\0' | XO_INTERRUPT=5 xargs -0 scripts/check-crosspoint.sh --pages 2 >"$OUT/interrupt5.txt" &
 echo "$FEATURE" | tr '\n' '\0' | XO_NO_SWAP=1 XO_INTERRUPT=6 xargs -0 scripts/check-crosspoint.sh --pages 2 >"$OUT/interrupt6.txt" &
 echo "$FEATURE" | tr '\n' '\0' | XO_LOW_MEMORY=1 XO_INTERRUPT=7 xargs -0 scripts/check-crosspoint.sh --pages 2 >"$OUT/interrupt7.txt" &
 wait
-fi
 cat "$OUT"/interrupt[567].txt >"$OUT/interrupt.txt"
 if grep -v '^PASS' "$OUT/interrupt.txt"; then
-if on stress; then
   fail=1
 else
   echo "   $(wc -l <"$OUT/interrupt.txt" | tr -d ' ') books: every page the same"
 fi
+fi
 
+if on engine; then
+echo "== the X4 held in each way"
 # The X4 held in each way: the 1-bit frame must equal the page.
 for turn in inverted landscape landscape-inverted; do
   build/xo/bin/xo-render --crosspoint --turn $turn --out "$OUT/turn-$turn" --cache "$OUT/turn-$turn/cache" "$FEATURE" >"$OUT/turn-$turn.txt" 2>&1 &
 done
 wait
 if [ "$(cat "$OUT"/turn-*.txt | grep -c '1-bit frames: 0 pixels differ')" = 3 ]; then
-fi
   echo "   landscape and upside down: every frame the same as its page"
-if on engine; then
-echo "== the X4 held in each way"
 else
   echo "   landscape or upside down: frames differ ($OUT/turn-*.txt)"
   fail=1
 fi
+fi
 
 # After a change of the settings, only the page files of the new ones stay.
+if on stress; then
 rm -rf "$OUT/settings"
 for size in 14 16 12; do
   build/xo/bin/xo-render --crosspoint --interrupt 3 --no-png --size $size --out "$OUT/settings/out" \
     --cache "$OUT/settings/cache" "$FEATURE" >"$OUT/settings-$size.txt" 2>&1 || fail=1
 done
-fi
 generations="$(find "$OUT/settings/cache" -name '[0-9]*.p*' | sed -E 's|.*/([0-9a-f]{8})/[^/]*$|\1|' | sort -u | wc -l | tr -d ' ')"
 if [ "$generations" = 1 ]; then
-if on stress; then
   echo "   old settings: their pages are deleted"
 else
   echo "   old settings: page files of $generations settings are left"
   fail=1
 fi
+fi
 
 # Endnotes, page words and definition panels (xo-panel). "text" pages are
 # compared with tests/golden/panel.
+if on engine; then
 echo "== notes and panels"
 P="$OUT/panel"
 mkdir -p "$P"
 printf '%s' "$panelbooks" >"$P/books.txt"
-fi
 echo "$FEATURE" >>"$P/books.txt"
 echo "$CSS21" >>"$P/books.txt"
 n=0
-if on engine; then
 while IFS= read -r book; do
   [ -n "$book" ] || continue
   n=$((n + 1))
@@ -545,19 +552,19 @@ elif ! diff "$GOLD/panel.sha256" "$P/text.sha256" >/dev/null; then
   echo "   definition panels changed: look at $P/html, $P/txt, then UPDATE_PANEL=1 ./test.sh"
   fail=1
 fi
+fi
 
 # A book with many files (tests/many-files): its lists must stay small, its
 # notes must open, large pages must keep the glyph store, and with little
 # memory for font tables the pages are the same or are not made at all.
+if on stress; then
 echo "== book with many files"
 MANY="$OUT/many"
 mkdir -p "$MANY"
-fi
 python3 -I tests/many-files/make.py "$MANY/many-files.epub"
 many() {  # NAME TABLES [options]
   name="$1"
   tables="$2"
-if on stress; then
   shift 2
   XO_PAGE_TRACE=1 XO_FONT_TABLES="$tables" build/xo/bin/xo-render "$@" --size 9 --pages 3 --out "$MANY/$name" \
     --cache "$MANY/$name-cache" "$MANY/many-files.epub" >"$MANY/$name.txt" 2>&1 || true
@@ -622,14 +629,8 @@ done
 echo "   index and stylesheet: 3,500 files, 7 kinds of damage"
 grep -q '(0 ok, 131 failed)' "$MANY/no-table.txt" && [ -z "$(find "$MANY/no-table-cache" -name '[0-9]*.p*')" ] ||
   { echo "   pages without kerning were saved"; fail=1; }
+fi
 
-if [ "$fail" = 0 ]; then
-  echo "== PASS in $(($(date +%s) - START)) s"
-else
-  echo "== FAIL (after an intended change of pages: look at them, then ./test.sh --update)"
-fi
-exit "$fail"
-fi
 [ -z "$BUILD_TOO" ] || echo "Files of the firmware changed: build it too (pio run -e xoreader)."
 skipped=""
 for g in $ALL; do on "$g" || skipped="$skipped $g"; done
@@ -639,3 +640,9 @@ if [ -z "$skipped" ] && [ "$fail" = 0 ]; then
 elif [ "$(cat "$PASSED" 2>/dev/null)" != "$ENGINE_NOW" ]; then
   echo "This engine has not passed the full suite: ./test.sh --full at the end of the work, and before a push."
 fi
+if [ "$fail" = 0 ]; then
+  echo "== PASS in $(($(date +%s) - START)) s"
+else
+  echo "== FAIL (after an intended change of pages: look at them, then ./test.sh --update)"
+fi
+exit "$fail"

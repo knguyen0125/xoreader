@@ -10,15 +10,15 @@ namespace book {
 
 namespace {
 
-constexpr uint16_t kFormatVersion = 6;  // v3: link records + anchor table; v5: anchor blocks between the pages; v6: source positions
+constexpr uint16_t kFormatVersion = 7;  // v3: link records + anchor table; v5: anchor blocks between the pages; v6: source positions; v7: kinds of letters
 // The first entry of the anchor table when there are blocks: this, then the offset of the last block.
 constexpr uint32_t kAnchorBlocks = 0xFFFFFFFFu;
 constexpr uint32_t kHeaderSize = 12;
-constexpr uint32_t kFooterSize = 24;  // v3: + anchors + totalChars
+constexpr uint32_t kFooterSize = 32;  // v3: + anchors + totalChars; v7: + kinds and their fonts
 // Partial (suspended-build) footer: the final footer's five u32 fields plus
 // bytesConsumed + bytesTotal, sealed with "FIBx" instead of "FIBX". Old
 // readers see a magic mismatch and treat the file as Stale — safe.
-constexpr uint32_t kPartialFooterSize = 32;
+constexpr uint32_t kPartialFooterSize = 40;
 constexpr uint32_t kMaxBlobSize = 128 * 1024;  // sanity bound on one page
 
 void putU16(uint8_t* p, uint16_t v) {
@@ -67,7 +67,7 @@ static BookStatus decodePageBlob(const uint8_t* blob, uint32_t blobLen, uint32_t
 // breaking rules, spacing math) — stale caches would otherwise render with
 // mismatched widths after a firmware update.
 // XOReader: 1000+ marks the XOReader engine; bump on every layout behavior change.
-constexpr uint32_t kLayoutRevision = 1063;  // 1001: XOReader CSS cascade, insets, rules, margin carry; 1002: 1/16 px advances; 1003: text-transform, superscript raise; 1004: sup and sub at .75em; 1005: old-style and fraction figures; 1006: right insets, centered blocks, chapter-start top margin; 1007: % top margins; 1008: list markers, table columns; 1009: automatic column widths; 1010: measured column widths; 1011: small-cap widths; 1012: list indent on ol and ul; 1013: table borders; 1014: whole tables, repeated headers; 1015: whole rows; 1016: important declarations stored apart; 1017: built-in sheet from tables; 1018, 1019: none (rebuild caches for cold-layout tests); 1020: visibility, zero-width characters; 1021: missing-glyph boxes; 1022: table and image margins; 1023: image width, max-width, top margin; 1024: collapsed bottom margins; 1025: row fit from the last row; 1026: built-in sheet field order fixed; 1027: letter-spacing, % text-indent, negative margin-left; 1028: line-height, :not(), ^= $= *=; 1029: :has(); 1030: drop caps; 1031: source positions; 1032: pen in 1/16 px on a line; 1033: font file at most 10 % too large, drop caps of two lines; 1034: white-space, pre; 1035: page breaks; 1036: generated text, @media, line-through, borders, padding; 1037: images in lines, floats; 1038: even lines; 1039: all links of a paragraph; 1040: wide words in headings; 1041: smaller parts of long paragraphs; 1042: keys of CSS rules; 1043: headings, side margins; 1044: invisible signs; 1045: drop cap with its quote, equal compounds once; 1046: column widths; 1047: marks and tails of drop caps; 1048: paragraphs of more than 111 lines, spaces at line ends; 1049: wide list numbers; 1050: a heading at the end of a chapter, no empty pages, extreme CSS; 1051: vertical-align lengths, hyphens: none, quotes: none, blocks in the middle of a page, widths of blocks, negative margins and letter-spacing, border styles; 1052: hyphens by language, ruby; 1053: letters with separate marks; 1054: shaped Indic words; 1055: words of Thai, Lao, Khmer and Myanmar; 1056: initial, inherit and unset, paragraphs and quotes as in KOReader, least line height; 1057: kerning between elements; 1058: text from right to left; 1059: Arabic, pages with too many words; 1060, 1061: formulas, a sign for pictures that cannot be shown; 1062: longer generated texts, signs over formulas; 1063: lines of boxes at a page end, no pages with only spaces
+constexpr uint32_t kLayoutRevision = 1064;  // 1001: XOReader CSS cascade, insets, rules, margin carry; 1002: 1/16 px advances; 1003: text-transform, superscript raise; 1004: sup and sub at .75em; 1005: old-style and fraction figures; 1006: right insets, centered blocks, chapter-start top margin; 1007: % top margins; 1008: list markers, table columns; 1009: automatic column widths; 1010: measured column widths; 1011: small-cap widths; 1012: list indent on ol and ul; 1013: table borders; 1014: whole tables, repeated headers; 1015: whole rows; 1016: important declarations stored apart; 1017: built-in sheet from tables; 1018, 1019: none (rebuild caches for cold-layout tests); 1020: visibility, zero-width characters; 1021: missing-glyph boxes; 1022: table and image margins; 1023: image width, max-width, top margin; 1024: collapsed bottom margins; 1025: row fit from the last row; 1026: built-in sheet field order fixed; 1027: letter-spacing, % text-indent, negative margin-left; 1028: line-height, :not(), ^= $= *=; 1029: :has(); 1030: drop caps; 1031: source positions; 1032: pen in 1/16 px on a line; 1033: font file at most 10 % too large, drop caps of two lines; 1034: white-space, pre; 1035: page breaks; 1036: generated text, @media, line-through, borders, padding; 1037: images in lines, floats; 1038: even lines; 1039: all links of a paragraph; 1040: wide words in headings; 1041: smaller parts of long paragraphs; 1042: keys of CSS rules; 1043: headings, side margins; 1044: invisible signs; 1045: drop cap with its quote, equal compounds once; 1046: column widths; 1047: marks and tails of drop caps; 1048: paragraphs of more than 111 lines, spaces at line ends; 1049: wide list numbers; 1050: a heading at the end of a chapter, no empty pages, extreme CSS; 1051: vertical-align lengths, hyphens: none, quotes: none, blocks in the middle of a page, widths of blocks, negative margins and letter-spacing, border styles; 1052: hyphens by language, ruby; 1053: letters with separate marks; 1054: shaped Indic words; 1055: words of Thai, Lao, Khmer and Myanmar; 1056: initial, inherit and unset, paragraphs and quotes as in KOReader, least line height; 1057: kerning between elements; 1058: text from right to left; 1059: Arabic, pages with too many words; 1060, 1061: formulas, a sign for pictures that cannot be shown; 1062: longer generated texts, signs over formulas; 1063: lines of boxes at a page end, no pages with only spaces; 1064: backup fonts, Japanese and Chinese forms
 constexpr uint16_t kSameTarget = 0xFFFF;  // a link to the file of the link before it
                                           // (previously always 0, unlike TtfFont's own check)
                                           // (9: uniform per-paragraph line grid (CrossPoint parity),
@@ -370,10 +370,12 @@ bool PageCacheWriter::finish() {
   putU32(footer + 8, anchorOffset);
   putU32(footer + 12, anchorCount);
   putU32(footer + 16, totalChars_);
-  footer[20] = 'F';
-  footer[21] = 'I';
-  footer[22] = 'B';
-  footer[23] = 'X';
+  putU32(footer + 20, kinds_);
+  putU32(footer + 24, kindsPrint_);
+  footer[28] = 'F';
+  footer[29] = 'I';
+  footer[30] = 'B';
+  footer[31] = 'X';
   writeRaw(footer, sizeof(footer));
 
   const bool committed = flush() && storage_->endWrite();
@@ -439,12 +441,14 @@ bool PageCacheWriter::writePartialEnd(uint32_t bytesConsumed, uint32_t bytesTota
   putU32(footer + 8, anchorOffset);
   putU32(footer + 12, anchorCount);
   putU32(footer + 16, totalChars_);
-  putU32(footer + 20, bytesConsumed);
-  putU32(footer + 24, bytesTotal);
-  footer[28] = 'F';
-  footer[29] = 'I';
-  footer[30] = 'B';
-  footer[31] = 'x';
+  putU32(footer + 20, kinds_);
+  putU32(footer + 24, kindsPrint_);
+  putU32(footer + 28, bytesConsumed);
+  putU32(footer + 32, bytesTotal);
+  footer[36] = 'F';
+  footer[37] = 'I';
+  footer[38] = 'B';
+  footer[39] = 'x';
   writeRaw(footer, sizeof(footer));
 
   return !failed_;
@@ -604,8 +608,8 @@ BookStatus PageCacheReader::open(CacheStorage& storage, const char* name, uint32
   if (getU16(header + 4) != kFormatVersion) return BookStatus::Stale;
   if (getU32(header + 8) != expectedHash) return BookStatus::Stale;
 
-  // The trailing magic tells final ("FIBX", 24-byte footer) from partial
-  // ("FIBx", 32-byte footer with build-progress fields) — see
+  // The trailing magic tells final ("FIBX", 32-byte footer) from partial
+  // ("FIBx", 40-byte footer with build-progress fields) — see
   // PageCacheWriter::suspend(). A torn write matches neither: Stale.
   uint8_t magic[4];
   if (!readFully(storage, name, static_cast<uint32_t>(size) - 4, magic, sizeof(magic))) {
@@ -627,9 +631,11 @@ BookStatus PageCacheReader::open(CacheStorage& storage, const char* name, uint32
   const uint32_t anchorOffset = getU32(footer + 8);
   const uint32_t anchorCount = getU32(footer + 12);
   totalChars_ = getU32(footer + 16);
+  kinds_ = getU32(footer + 20);
+  kindsPrint_ = getU32(footer + 24);
   if (isPartial_) {
-    buildBytesConsumed_ = getU32(footer + 20);
-    buildBytesTotal_ = getU32(footer + 24);
+    buildBytesConsumed_ = getU32(footer + 28);
+    buildBytesTotal_ = getU32(footer + 32);
   }
   if (indexOffset_ < kHeaderSize ||
       static_cast<int64_t>(anchorOffset) + static_cast<int64_t>(anchorCount) * 8 + footerSize != size ||

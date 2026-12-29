@@ -167,6 +167,9 @@ class Reader {
   }
   // Use a font family that the caller loaded (the device reads it from SD).
   void useFonts(CpFamily* family) { externalFonts_ = family; }
+  // A backup font needs work that takes more memory than there is: the host makes
+  // it ready and opens the book again. CpFamily::KindFont::Later.
+  bool wantsFonts() const { return family_ != nullptr && family_->fontsWanted() != 0; }
   // Renders a page into any frame target (the X4 passes use its plane formats).
   BookStatus renderPageTo(size_t chapterIndex, uint32_t pageIndex, const freeink::book::FrameTarget& target);
   // Several passes over one page (the X4's 4-level page): open the page
@@ -288,6 +291,8 @@ class Reader {
   std::string chapterHref(size_t index);  // its file in the book, "" when it is missing
   size_t chapterCount() const { return chapters_.size(); }
   const ChapterInfo& chapter(size_t index) const { return chapters_[index]; }
+  // The pages that exist, without a look at the card.
+  uint32_t pagesOf(size_t index) const { return index < chapters_.size() && chapters_[index].laidOut ? chapters_[index].pages : 0; }
   const LayoutStats& layoutStats() const { return stats_; }
   // Lays out the chapter into the page cache if it is not there yet.
   const ChapterInfo& layoutChapter(size_t index);
@@ -445,6 +450,11 @@ class Reader {
   // ready.bin in the cache folder: a bit for each prepared chapter, so that
   // the next start does not look for images on every page again.
   std::vector<uint8_t> readyBits_;
+  uint32_t bookKinds_ = 0;  // of letters in all chapters so far (kinds.bin)
+  bool kindsChanged_ = false;
+  uint8_t keptAsked_ = 0;   // in kinds.bin
+  void addBookKinds(uint32_t kinds);
+  void saveBookKinds();
   bool readyChanged_ = false;
   void loadGenerations();
   void addGeneration(uint32_t generation);
@@ -534,6 +544,7 @@ class Reader {
   // The PNG decoder takes about 45 KB of heap next to the lent block.
   static constexpr size_t kDecodeMemory = 72 * 1024;
   // What must stay free next to a paused layout, for the page and the screens.
+  static constexpr size_t kLargePageMemory = 24 * 1024;  // left after a page block of more than 12 KB
   static constexpr size_t kPauseMemory = 24 * 1024;
   void releaseSheet();          // until the next loadBook() that needs it
   bool sheetReleased_ = false;

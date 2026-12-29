@@ -27,6 +27,7 @@ XOReader's engine writes its own files. It does not use CrossPoint's `section.bi
 | `panel.fibp` | The pages of the last note or definition, in the format of `<chapter>.p` | Until the next one |
 | `ready.bin` | Which chapters are completely prepared | One generation |
 | `gens.bin` | Generations that have pages here | - |
+| `kinds.bin` | The kinds of letters in the book, and the sequence of their backup fonts | - |
 | `x0` to `x7` / `<hash>.bin` | A file of the EPUB, unzipped | The book file |
 | `x0` to `x7` / `<hash>.idx` | Where the notes of a file start | The book file |
 | `i0` to `i7` / `<hash>.lvl` | An image in 4 gray levels, in the size of the page | The book file |
@@ -52,7 +53,7 @@ A text file (`.txt`, `.md`) becomes a small EPUB in the folder of CrossPoint's c
 
 ## `<chapter>.p`: pages
 
-Version 6 (`kFormatVersion`). The writer does not know the number of pages at the start, so the index and the footer are at the end.
+Version 7 (`kFormatVersion`). The writer does not know the number of pages at the start, so the index and the footer are at the end.
 
 **Header** (12 bytes)
 
@@ -119,9 +120,9 @@ A *place* counts the characters of the XHTML body with all white space, without 
 
 **Anchor table**: pairs (`u32` `fnv` of the id, `u32` place). If the first hash is 4294967295, its second number is the offset of the last anchor block.
 
-**Footer** (24 bytes): `u32` indexOffset, pageCount, anchorOffset, anchorCount, totalChars, then `FIBX`.
+**Footer** (32 bytes): `u32` indexOffset, pageCount, anchorOffset, anchorCount, totalChars, the kinds of letters in the pages (one bit for each, `text/LetterKinds.h`), a number of the backup fonts of these kinds (`CpFamily::kindsPrint`), then `FIBX`. With another number, the file is old.
 
-**Partial file** (32 bytes at the end): the same five numbers, `u32` bytes of the chapter read so far, `u32` bytes of the chapter, then `FIBx` with a small x. The chapter is not complete, but its pages can be read.
+**Partial file** (40 bytes at the end): the same seven numbers, `u32` bytes of the chapter read so far, `u32` bytes of the chapter, then `FIBx` with a small x. The chapter is not complete, but its pages can be read.
 
 ## `zip.bin`
 
@@ -156,8 +157,9 @@ The data: rules, compounds (each different one once), refs (`u16` numbers of com
 
 ## `ready.bin` and `gens.bin`
 
-- `ready.bin`: `u32` generation, then one bit for each chapter, the lowest bit first. 1: text and images are ready.
+- `ready.bin`: `u32` generation, `u32` number of the backup fonts of the book, then one bit for each chapter, the lowest bit first. 1: text and images are ready.
 - `gens.bin`: up to 32 generations as `u32`, the present one first. The pages of the others are deleted in the background.
+- `kinds.bin`: `u32` layout revision, `u32` one bit for each kind (`text/LetterKinds.h`), then 20 bytes: the kinds whose font was asked for, in this sequence, and `u8` their number. The fonts load in this sequence when the book opens.
 
 ## Unzipped files and note indexes
 
@@ -224,6 +226,31 @@ Version 4, the format of CrossPoint. One file has one size and up to 4 styles. T
 | U+EC00-U+EC5E | Monospace letters for ASCII 0x20-0x7E (`MonoBlock.h`). A page file has the ASCII letter and the style 32. |
 
 They occur in page files and fonts, never in a clipping or a search: `Reader::plainText` changes them back.
+
+## TTF and OTF fonts: `/.crosspoint/xo/ttf/<folder>/`
+
+A family of TTF or OTF files (ADR 0010, `engine/ttf`). `<folder>` is the hash of the path of the font folder. The X4 can make all these files again. All numbers are little-endian.
+
+| File | Content |
+|---|---|
+| `index.bin` | A font with a fixed weight: its index. A variable font: only the header, with the weights that it has |
+| `w<text>_<bold>_index.bin` | A variable font: the index for these two weights |
+| `<pt>.bin`, `w<text>_<bold>_<pt>.bin` | The letters of one size that a page needed so far |
+
+**Index.** The header has one sector: `XOTI`, `u32` version, `u32` hash of the names, sizes and times of the font files, `u32` bytes, the weights, the units of an em for each font file, a part for each style (`StyleHead` in `TtfFamily.h`), and a check sum. Then for each style:
+
+1. Letters: `u16` glyph, `u16` width in font units, in the sequence of the characters.
+2. Ranges of characters, as in a `.cpfont`, and one byte for each: from which font file (bits 0-3), or a capital in the size of a small capital (bit 7). Then one bit for each 64 letters: all of them are 1 em wide, so a layout does not read their widths.
+3. Ligatures and kerning classes, as in a `.cpfont`. The kerning values are `i16` in font units.
+
+**Letters of a size.** A header sector (`XOTI`, version, hash of font and weight, end of the lists). Then for each style a list of `u16`: the sector with the records of 32 letters each, 0: none. A record has 16 bytes: `u8` width, `u8` height, `u16` bytes, `i16` left, `i16` top, `u32` place of the image, `u16` width of the letter in font units, `u16` check sum. The images follow, 2 bits for a pixel, as in a `.cpfont`. An image is written before its record, and a record whose image is behind the end of the file does not count. So a loss of power costs only the last letters.
+
+## Backup fonts: `/.crosspoint/xo/`
+
+| File | Content |
+|---|---|
+| `/.crosspoint/xo-script-fonts.txt` | The choice of the reader, one line for each kind: `khmer=NotoSerifKhmer`. A kind without a line is automatic. **Not a cache: the X4 cannot make it again.** |
+| `covers.bin` | `u32` version (1), `u32` number of families. For each: `u32` hash of its folder, `u32` bytes of the font file that was looked at, `u32` the kinds that it has. |
 
 ## Word list
 

@@ -41,6 +41,12 @@ class FineMetrics {
     (void)below;
     return false;
   }
+  // The ascent and descent of the font of a letter, when it is not the main
+  // font. False: it is the main font.
+  virtual bool otherMetrics(uint32_t codepoint, uint16_t sizePx, uint8_t styleFlags, int16_t* above, int16_t* below) {
+    (void)codepoint, (void)sizePx, (void)styleFlags, (void)above, (void)below;
+    return false;
+  }
   // Shapes a word of an Indic script: its glyphs, and how many. The first
   // `before` and the last `after` characters only help: their glyphs are not
   // in the result. -1: the font has no shaping data for it (or there is no

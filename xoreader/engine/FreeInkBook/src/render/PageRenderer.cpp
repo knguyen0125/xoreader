@@ -375,11 +375,12 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
     // The run's stored kerning: the next pair, and the codepoints to skip before it.
     uint16_t kernAt = 0;
     uint32_t kernSkip = run.kernCount > 0 ? run.kerns[0] : UINT32_MAX;
+    const uint32_t shapedBase = run.letterSpacingQ == kShapedRun ? letterKinds::shapedBase(run.text, run.len) : 0;
     while (i < run.len) {
       ShapedGlyph shaped{0, 0, 0, 0};
       const bool isShaped = run.letterSpacingQ == kShapedRun;
       if (isShaped && !readShaped(run.text, run.len, i, &shaped)) break;
-      const uint32_t cp = isShaped ? kGlyphBase + shaped.glyph : decodeUtf8(run.text, run.len, i);
+      const uint32_t cp = isShaped ? shapedBase + shaped.glyph : decodeUtf8(run.text, run.len, i);
       int32_t storedKern = 0;
       if (kernSkip == 0) {
         storedKern = static_cast<int8_t>(run.kerns[kernAt * 2 + 1]);

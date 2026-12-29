@@ -14,6 +14,8 @@
 #include <vector>
 
 #include "prepare_plan.h"
+#include <TtfFamily.h>
+
 #include "reader.h"  // xo::Reader (XoReaderCore)
 
 class GfxRenderer;
@@ -46,6 +48,9 @@ class XoReaderBook {
     int8_t trackingPct = 0;
     int16_t indentPct = -1;
     uint8_t paragraphGapPct = 0;
+    bool ttf = false;                // the folder has TTF or OTF files
+    xo::TtfFamily::Weights weights;  // of a variable one
+    uint32_t backups = 0;            // xoScripts::print: the backup fonts
     bool operator==(const Layout&) const = default;
   };
 
@@ -59,6 +64,9 @@ class XoReaderBook {
   static void freeForOthers();
   // Frees the open book (leaving the reader).
   static void close();
+  // A backup font needs an index first, or more memory than there is now: open
+  // the book again (close, then get), and get() makes the font ready.
+  bool wantsFonts() const { return reader_ != nullptr && reader_->wantsFonts(); }
   // Closes the book and deletes the engine's cache folder for `epubPath`
   // (page layouts, unzipped chapters, CSS and images).
   static void deleteCache(const std::string& epubPath);
@@ -105,6 +113,15 @@ class XoReaderBook {
   // `page`: the one that shows.
   bool prepareAhead(GfxRenderer& renderer, size_t current, uint32_t page, unsigned ahead, const std::function<bool()>& stop,
                     bool* usedScreen);
+  // The weight of the font can be set (a variable TTF font).
+  bool hasWeights() const {
+    uint32_t least = 0, most = 0;
+    return ttf_ != nullptr && ttf_->range(&least, &most);
+  }
+  // A TTF font: new letters of the next pages are not drawn yet.
+  bool wantsLetters(size_t index, uint32_t page) const {
+    return ttf_ != nullptr && (lettersOf_ != index || page + 1 > lettersTo_ || page < lettersFrom_) && page + 1 < reader_->pagesOf(index);
+  }
   // Frees the engine's rebuildable font memory (style tables, open font
   // files); they load again on use. For features that need memory for a
   // while (endnotes, dictionary), and before a layout when memory is low.
@@ -213,6 +230,15 @@ class XoReaderBook {
 
   struct Files;
   std::unique_ptr<Files> files_;
+  // `onlyPt`: the sizes that a text of this size uses; 0: all.
+  int addFontFiles(const std::string& fontDir, int onlyPt = 0);
+  xo::CpFamily::KindFont addKind(int kind, GfxRenderer& renderer);
+  std::vector<std::shared_ptr<xo::TtfFamily>> backups_;
+  std::shared_ptr<xo::TtfFamily> ttf_;  // the font draws its letters itself
+  // Draws the letters of the next pages, so that a page turn finds them. False: stopped.
+  bool lettersAhead(GfxRenderer& renderer, size_t index, uint32_t page, const std::function<bool()>& stop, bool* usedScreen);
+  size_t lettersOf_ = SIZE_MAX;                  // the chapter
+  uint32_t lettersFrom_ = 0, lettersTo_ = 0;     // pages whose letters are drawn
   std::unique_ptr<xo::CpFamily> fonts_;
   // The font files of which nobody knows if they are in one piece, and the ones
   // that are not (slow to read).

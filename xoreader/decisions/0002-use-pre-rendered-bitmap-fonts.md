@@ -1,6 +1,6 @@
 # Use pre-rendered bitmap fonts
 
-* Status: accepted
+* Status: accepted. TTF and OTF fonts are a second way since [ADR 0010](0010-draw-ttf-fonts-on-the-device.md) (trial).
 * Deciders: XOReader project owner
 * Date: 2026-12-20
 

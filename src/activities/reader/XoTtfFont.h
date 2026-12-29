@@ -1,0 +1,34 @@
+#pragma once
+
+// XOReader: a folder with TTF or OTF files as the reading font. The engine
+// (xoreader/engine/ttf) draws each letter once; its files are on the card in
+// /.crosspoint/xo/ttf/<folder>/.
+
+#if XO_ENGINE
+
+#include <HalStorage.h>
+#include <TtfFamily.h>
+
+#include <memory>
+#include <string>
+
+class GfxRenderer;
+
+namespace xoTtf {
+
+// Makes the index of a family that is new, with a message. It takes some
+// seconds, once. To call before the engine takes its memory.
+void makeIndexIfNew(const std::string& fontDir, const xo::TtfFamily::Weights& weights, GfxRenderer& renderer);
+// The index exists: open() needs little memory and time.
+bool ready(const std::string& fontDir, const xo::TtfFamily::Weights& weights, GfxRenderer& renderer);
+// The font file has all these letters (0: none).
+bool hasLetters(HalFile& file, const uint32_t* letters, int count);
+// nullptr: no TTF or OTF font in the folder.
+// `weights`: for a variable font.
+std::shared_ptr<xo::TtfFamily> open(const std::string& fontDir, const xo::TtfFamily::Weights& weights, GfxRenderer& renderer);
+// One log line when letters were drawn since the last one.
+void log(const xo::TtfFamily* family, const char* what);
+
+}  // namespace xoTtf
+
+#endif  // XO_ENGINE

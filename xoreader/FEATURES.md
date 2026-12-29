@@ -59,7 +59,9 @@ The X4 has too little memory for the design tables of a font. So the [font build
 | Drop caps | Letters in their real size, over two lines, with marks as in Ế and tails as in Q | A letter of the text font, enlarged by the device |
 | Notes, headings and drop caps | Each has a font file in its size | The nearest size |
 | Code | Monospace letters | The text font. Fonts of the book only on devices with more memory. |
+| Fonts from the internet (trial) | TTF and OTF files on the X4, in every size, with real small capitals. Variable fonts: the weight is a setting | On the X4 only fonts that a computer converted |
 | Hyphens | 14 languages: also Dutch, Danish and Norwegian | 11 languages |
+| A font for each script | One font for reading, another for Chinese, for Khmer... TTF or `.cpfont`. The X4 finds them on the card, and each one can be chosen | One font for all letters |
 | Thai, Lao, Khmer, Myanmar | Yes, with a font family for the script and its word list | - |
 | Indic scripts | Yes, with CrossPoint's shaper | Yes |
 | Hebrew | Yes, with vowel points, and lists, tables and drop caps from the right. A font family for the card. | Yes. Its lists and tables were not compared. |

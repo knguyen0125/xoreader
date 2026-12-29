@@ -321,6 +321,12 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   static constexpr uint8_t TRACKING_NONE = 100;
   static constexpr uint8_t TRACKING_LIMIT = 5;
   uint8_t tracking = TRACKING_NONE;
+  // The weights of a variable TTF font, in tens: 50 is 500. Italic has the one
+  // of the text, bold italic the one of bold.
+  static constexpr uint8_t FONT_WEIGHT_MIN = 30, FONT_WEIGHT_MAX = 70, FONT_WEIGHT_STEP = 5;
+  uint8_t fontWeight = 50;
+  static constexpr uint8_t BOLD_WEIGHT_MIN = 50, BOLD_WEIGHT_MAX = 90;
+  uint8_t boldWeight = 70;
   int8_t getTrackingPct() const { return static_cast<int8_t>(tracking - TRACKING_NONE); }
 #endif
   static constexpr uint8_t WORD_SPACING_MIN = 50;

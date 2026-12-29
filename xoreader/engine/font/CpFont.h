@@ -16,6 +16,7 @@
 
 #include <Font.h>
 #include <layout/ChapterLayout.h>
+#include <text/LetterKinds.h>
 #include <text/FineMetrics.h>
 
 #include <cstdint>
@@ -42,6 +43,16 @@ class FontFileSource {
   // Optional: free the open file handle; the next readAt opens it again.
   // The family keeps only the most recently read files open.
   virtual void release() {}
+  // For a font that draws its images itself (engine/ttf). Its glyph records
+  // have only the width of the letter, until image() is asked for the complete
+  // one: that draws a new letter. prepare() does it for many letters at once.
+  static constexpr uint32_t kTogether = 64;  // letters for one prepare()
+  virtual bool drawsImages() const { return false; }
+  virtual void prepare(uint8_t style, const uint32_t* index, uint32_t count) { (void)style, (void)index, (void)count; }
+  virtual bool image(uint8_t style, uint32_t index, uint8_t* record) {
+    (void)style, (void)index, (void)record;
+    return false;
+  }
 };
 
 class CpFamily {
@@ -61,6 +72,10 @@ class CpFamily {
   // everything it used.
   void beginLayout();
   void endLayout();
+  // While a layout is paused: frees the shaping plans and the shaped words (about
+  // 12 KB), and with little memory also the caches (12 KB). They come back with the
+  // next words.
+  void pauseLayout();
   // True when a layout since beginLayout() asked for tables that did not fit
   // in memory: its text has no kerning, so its pages must not be kept.
   bool tablesMissing() const { return tablesMissing_; }
@@ -90,6 +105,38 @@ class CpFamily {
   // headings or drop caps, and is no reading size.
   static constexpr uint16_t kSupportSize = 0x0008;
   bool addFile(const std::string& name, std::unique_ptr<FontFileSource> file);
+  // Backup fonts. The first font (the files before finish) is the main one: its
+  // metrics, small capitals, figures and ligatures. A letter that it does not
+  // have comes from the font of its kind (text/LetterKinds.h), then from the one
+  // for all other letters. onKind is asked at the first letter of a kind, also
+  // during a layout: it adds the font between beginBackup() and endBackup(), or
+  // says that there is none. Later: the font needs work first that takes more
+  // memory than there is now (fontsWanted, then the host opens the book again).
+  enum class KindFont : uint8_t { None, Added, Later };
+  std::function<KindFont(int kind)> onKind;
+  static constexpr uint8_t kMembers = 8;
+  bool beginBackup();
+  void endBackup(uint32_t kinds);  // one bit for each kind that it is for
+  // Which font the host has for each kind (0: none), as a number that changes
+  // with the font. `chosen`: also for the letters that the main font has.
+  void setKindFont(int kind, uint32_t print, bool chosen);
+  // Of the book: whose Chinese characters it has (Korean), and which Indic font has
+  // the signs that all these scripts share.
+  void setLanguage(const char* language);
+  uint32_t fontsWanted() const { return wanted_; }
+  // The kinds that were asked for since the last clear: a page file keeps them,
+  // and kindsPrint(kinds) tells if their fonts are still the same.
+  uint32_t usedKinds() const { return used_; }
+  void setUsedKinds(uint32_t kinds) { used_ = kinds; }
+  uint32_t kindsPrint(uint32_t kinds) const;
+  // The kinds whose font was asked for, in this sequence. There is room for kMembers
+  // fonts, so a book keeps the sequence: the same fonts must fit the next time.
+  struct Asked {
+    uint8_t kinds[freeink::book::letterKinds::kKinds];
+    uint8_t count = 0;
+  };
+  const Asked& asked() const { return asked_; }
+  void loadKinds(const Asked& asked);  // before the first letter
   // A word list next to the fonts (khmer.words). Its tables are in use only
   // during a layout that has text of its script.
   bool addWords(std::unique_ptr<FontFileSource> file);
@@ -139,6 +186,8 @@ class CpFamily {
   // Reads the bitmaps of every glyph that `page` draws into the page store,
   // sorted by file offset, joining nearby bitmaps into one read.
   void prewarmPage(const freeink::book::Page& page);
+  // The last prewarmPage() could not draw a letter of a TTF font: too little memory.
+  bool lettersMissing() const { return lettersMissing_; }
   // True when `p` points into the page store (it stays valid until endPageGlyphs).
   size_t pageStoreUsed() const { return pageUsed_; }
   size_t pageStoreCap() const { return pageCap_; }
@@ -161,11 +210,22 @@ class CpFamily {
   struct ClassTables;
   struct Style;
   struct SizeFile;
-  const SizeFile* pick(uint16_t sizePx) const;
+  const SizeFile* pick(uint16_t sizePx, uint8_t member = 0) const;
+  // The font for a letter, and its number there. The main font when none has it.
+  struct Letter {
+    const SizeFile* file;
+    uint32_t cp;
+  };
+  Letter letterFor(uint16_t sizePx, uint8_t style, uint32_t cp);
+  uint8_t memberFor(uint8_t style, uint32_t cp, bool* found);
+  bool memberHas(uint8_t member, uint8_t style, uint32_t cp);
+  int memberOf(int kind);  // 0: the main font (no other one)
   int pickedPx(uint16_t sizePx) const;
 
   // Used by the faces.
   const uint8_t* glyphRecord(const SizeFile& f, uint8_t style, uint32_t cp);
+  // The record with the size and the place of the image.
+  bool imageRecord(const SizeFile& f, uint8_t style, uint32_t cp, uint8_t* record);
   int16_t capHeight(const SizeFile& f, uint8_t style);
   // The advance in 1/16 px; false when the font has no glyph for cp.
   bool advance16(const SizeFile& f, uint8_t style, uint32_t cp, int16_t* out);
@@ -209,18 +269,30 @@ class CpFamily {
   std::vector<std::unique_ptr<SharedTables>> shared_;
   void releaseTables(Style& s);
   // The character tables a face answers from (those of the 28 px file).
-  const SharedTables* faceTables_[4] = {};
-  const SharedTables* loadFaceTables(uint8_t style);
-  const SharedTables* faceTables(uint8_t style) {
-    const SharedTables* t = faceTables_[style & 3];
-    return t != nullptr ? t : loadFaceTables(style);
+  const SharedTables* faceTables_[kMembers][4] = {};
+  uint8_t members_ = 1;
+  static constexpr int8_t kNotAsked = -1;
+  int8_t memberOf_[freeink::book::letterKinds::kKinds];
+  uint32_t kindPrint_[freeink::book::letterKinds::kKinds] = {};
+  Asked asked_;
+  uint32_t chosen_ = 0, used_ = 0, wanted_ = 0;
+  uint8_t adding_ = 0;  // the member that addFile() fills
+  bool hanKorean_ = false;
+  int8_t sharedKind_ = -1;  // the script of an Indic language, or -1
+  bool askingKind_ = false;
+  uint32_t cachePrint() const;  // of all fonts in use, in their sequence: for the files of the caches
+  const SharedTables* loadFaceTables(uint8_t style, uint8_t member);
+  const SharedTables* faceTables(uint8_t style, uint8_t member = 0) {
+    const SharedTables* t = faceTables_[member][style & 3];
+    return t != nullptr ? t : loadFaceTables(style, member);
   }
   uint32_t readClock_ = 0;
   struct Picked {
     uint16_t sizePx = 0;
+    uint8_t member = 0;
     const SizeFile* file = nullptr;
   };
-  mutable Picked picked_[4];  // the last answers of pick()
+  mutable Picked picked_[8];  // the last answers of pick()
   mutable uint8_t nextPicked_ = 0;
   std::vector<std::unique_ptr<Face>> faces_;
   std::unique_ptr<Fine> fine_;
@@ -325,6 +397,20 @@ class CpFamily {
   size_t pageCap_ = 0;
   size_t pageUsed_ = 0;
   size_t pageDataCap_ = 0;
+  // A Chinese or Japanese page needs 35 KB of images, more than the store has.
+  // While it is open, the rest goes into blocks of the heap: offsets from
+  // kMoreFrom on. They are not kept for the next page.
+  static constexpr uint32_t kMoreFrom = 0x10000, kMoreBlock = 8 * 1024, kMoreBlocks = 5;
+  static constexpr size_t kMemoryForMore = 28 * 1024;  // free after a new block
+  static constexpr size_t kMemoryForWords = 44 * 1024;  // with less, a small store of shaped words
+  static constexpr size_t kMemoryForPause = 72 * 1024;  // with less, a paused layout gives up its caches
+  std::unique_ptr<uint8_t[]> more_[kMoreBlocks];
+  size_t moreUsed_ = 0;  // over all blocks
+  uint8_t* stored(uint32_t offset) const {
+    if (offset < kMoreFrom) return pageData_ + offset;
+    return more_[(offset - kMoreFrom) / kMoreBlock].get() + (offset - kMoreFrom) % kMoreBlock;
+  }
+  bool dropMore();
   uint32_t pageKeys_ = 0;
   uint8_t* keptBuf_ = nullptr;  // the store kept from the last page (keep mode)
   size_t keptCap_ = 0;
@@ -340,6 +426,7 @@ class CpFamily {
   int16_t lastAdvance_ = 0;
   std::vector<uint8_t> pixels_;  // one glyph as 8-bit coverage (not in packed mode)
   bool tablesMissing_ = false;
+  bool lettersMissing_ = false;
   bool drawOnly_ = false;        // between endLayout() and beginLayout()
 
   Stats stats_{};

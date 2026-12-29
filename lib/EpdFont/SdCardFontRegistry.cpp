@@ -377,6 +377,9 @@ void SdCardFontRegistry::scanDirectory(const char* dirPath, SdCardFontFamilyInfo
   // bitmap family is the more specific artifact.
   std::vector<SdCardFontFileInfo> cpfontFiles;
   std::vector<SdCardFontFileInfo> vectorFiles;
+#if XO_ENGINE && !CROSSPOINT_VECTOR_FONTS
+  bool ttf = false;  // XOReader draws TTF and OTF fonts itself (XoTtfFont)
+#endif
 
   char nameBuffer[128];
   while (true) {
@@ -439,6 +442,9 @@ void SdCardFontRegistry::scanDirectory(const char* dirPath, SdCardFontFamilyInfo
       }
       vectorFiles.push_back(std::move(info));
     }
+#elif XO_ENGINE
+    const size_t length = strlen(nameBuffer);
+    ttf = ttf || (length > 4 && (strcasecmp(nameBuffer + length - 4, ".ttf") == 0 || strcasecmp(nameBuffer + length - 4, ".otf") == 0));
 #endif
   }
 
@@ -446,6 +452,12 @@ void SdCardFontRegistry::scanDirectory(const char* dirPath, SdCardFontFamilyInfo
     family.vector = false;
     family.files = std::move(cpfontFiles);
   }
+#if XO_ENGINE && !CROSSPOINT_VECTOR_FONTS
+  else if (ttf) {
+    family.vector = true;
+    family.files.emplace_back();  // one entry: the family is not empty
+  }
+#endif
 #if CROSSPOINT_VECTOR_FONTS
   else if (!vectorFiles.empty()) {
     const bool unavailable = refineVectorStyles(dirPath, vectorFiles);

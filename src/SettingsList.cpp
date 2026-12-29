@@ -92,6 +92,16 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
                            CrossPointSettings::TRACKING_NONE + CrossPointSettings::TRACKING_LIMIT, 1},
                           "tracking", StrId::STR_CAT_READER)
            .withTextSettings());
+  emit(SettingInfo::Value(StrId::STR_FONT_WEIGHT, &CrossPointSettings::fontWeight,
+                          {CrossPointSettings::FONT_WEIGHT_MIN, CrossPointSettings::FONT_WEIGHT_MAX,
+                           CrossPointSettings::FONT_WEIGHT_STEP},
+                          "fontWeight", StrId::STR_CAT_READER)
+           .withTextSettings());
+  emit(SettingInfo::Value(StrId::STR_BOLD_WEIGHT, &CrossPointSettings::boldWeight,
+                          {CrossPointSettings::BOLD_WEIGHT_MIN, CrossPointSettings::BOLD_WEIGHT_MAX,
+                           CrossPointSettings::FONT_WEIGHT_STEP},
+                          "boldWeight", StrId::STR_CAT_READER)
+           .withTextSettings());
 #else
   emit(SettingInfo::Enum(StrId::STR_CHARACTER_SPACING, &CrossPointSettings::characterSpacing,
                          {StrId::STR_SPACING_MINUS_2, StrId::STR_SPACING_MINUS_1, StrId::STR_SPACING_ZERO,

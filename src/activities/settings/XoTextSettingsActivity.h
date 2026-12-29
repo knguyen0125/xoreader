@@ -37,6 +37,8 @@ class XoTextSettingsActivity final : public UiTabListActivity {
     Hyphenation,
     WordSpacing,
     LetterSpacing,
+    FontWeight,
+    BoldWeight,
     ScreenMargin,
     DropCaps,
     SmallCaps,
@@ -72,6 +74,12 @@ class XoTextSettingsActivity final : public UiTabListActivity {
   int selectedFamily() const;  // 0: the font of the firmware
   void rebuildRows();
   void showValues(Row row);
+  // The fonts for other scripts: a list of its own in the Font tab. Its first row
+  // opens it, and Back leaves it.
+  bool scripts_ = false;
+  std::vector<int> kinds_;  // freeink::book::letterKinds, the ones that the card has a font for
+  void showScripts(bool on);
+  void chooseScriptFont(int kind);
   std::string valueOf(Row row) const;
   void changed();  // a setting has a new value: save it, draw the sample again
   // The sample needs an open book of the engine: the one of the reader below,

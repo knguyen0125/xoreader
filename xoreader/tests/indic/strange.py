@@ -8,6 +8,10 @@ columns, tables, headings, ruby, drop caps, at sizes from 8 to 38 pt. Some books
 use a font of another script, or a damaged font. The text of all pages together
 must be the text of the book: no letter lost, none twice, each word at its place.
 No crash, no endless work, and the same pages after stops at random moments.
+
+--mixed: many scripts in one book, with backup fonts (XO_BACKUP): some of them
+damaged, missing or for the wrong script. Also: the same pictures of the pages
+when the book opens again, and other pages when another font is chosen.
 """
 import glob, argparse, os, random, re, shutil, struct, subprocess, sys, tempfile, unicodedata, zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -24,6 +28,7 @@ a.add_argument("--damage", type=float, default=0.2, help="part of the books with
 a.add_argument("--keep", default=os.path.join(ROOT, "out", "indic-strange"))
 a.add_argument("--bin", default=os.path.join(ROOT, "build", "asan", "bin"))
 a.add_argument("--fonts", default=os.path.join(ROOT, "out", "indic-fonts"))
+a.add_argument("--mixed", action="store_true")
 o = a.parse_args()
 LETTERS = [Letters(k) for k in range(len(NAMES))]
 
@@ -43,12 +48,16 @@ def body(R, k, rtl):
     for _ in range(R.choice([2, 6, 15])):
         words = []
         for _ in range(R.choice([1, 3, 12, 80, 400])):
-            w = (L if R.random() < 0.9 else R.choice(LETTERS)).word(R)
+            w = (L if R.random() < (0.5 if o.mixed else 0.9) else R.choice(LETTERS)).word(R)
+            if o.mixed and R.random() < 0.4:
+                w = R.choice(["\u8aad\u66f8", "\u6d77\u76f4\u9aa8\u3002", "\u304b\u306a\u30ab\u30ca", "\ud55c\uad6d\uc5b4", "\u203b\u2460\u261e", "\u0416\u0443\u043a", "\u03b1\u03b2", "word", "\ue123", "\U0001f600", "\U00020000", "\u0964", "\u25cc"])
             if R.random() < 0.02:
                 w = "".join(L.word(R) for _ in range(R.choice([5, 20, 60])))  # wider than a line, or than a page
             if R.random() < 0.01:
                 w += R.choice([L.virama, L.signs[0], "\u200d"]) * R.choice([3, 30, 300])
             w = inside(R, w)
+            if o.mixed and R.random() < 0.1:
+                w = R.choice(["<i lang='ja'>\u6d77\u76f4</i>", "<span lang='zh'>\u6d77\ufe14</span>", "<sub>\u76f4</sub>"])
             w = R.choice(["%s"] * 12 + ["%s।", "%s,", "(%s)", "“%s”", "%s-", "%s।।", "%s।" + w, "word%s", "%s123", "\u00a0%s", "%s\u00ad", "é%s", "漢%s字"] + ["א%s", "%s א"] * rtl) % w
             words.append(w)
         # Thai, Lao, Khmer and Myanmar: a space only behind some words.
@@ -124,6 +133,8 @@ def run(name, args, env=None):
         p = subprocess.run(["sh", "-c", 'ulimit -t 120; exec "$0" "$@"', os.path.join(o.bin, name)] + args, capture_output=True, timeout=900, stdin=subprocess.DEVNULL, env={**os.environ, **(env or {})})
     except subprocess.TimeoutExpired:
         return "", "endless work (%s)" % name
+    if p.returncode in (-24, -9):  # the limit counts the time of the processor: a busy computer does not break it
+        return "", "endless work (%s)" % name
     m = re.search(rb"(ERROR: AddressSanitizer: \S+|[\w.]+:\d+:\d+: runtime error: .*)", p.stderr)
     if m or p.returncode < 0:
         at = re.search(rb"#\d+ \S+ in (?!__|abort|raise|operator|std::)(\S+)[^\n]*?([\w.]+:\d+)", p.stderr)
@@ -131,10 +142,73 @@ def run(name, args, env=None):
     return p.stdout.decode("utf8", "replace"), None
 
 
+KINDS = [n.lower() for n in NAMES] + ["chinese", "japanese", "korean", "other"]
+SOURCES = os.path.join(ROOT, "out", "font-sources")
+
+
+def fonts_of(R, d):
+    """The reading font, and XO_BACKUP."""
+    def ttf(name, *files):
+        to = os.path.join(d, name)
+        if not os.path.isdir(to):
+            os.makedirs(to)
+            for style, f in zip(("Regular", "Bold"), files):
+                os.symlink(os.path.join(SOURCES, f), os.path.join(to, "%s-%s.%s" % (name, style, f[-3:])))
+        return to
+    main = R.choice([os.path.join(ROOT, "out", "fonts", "XO-Bitter"), ttf("Bitter", "bitter-wght500.ttf", "bitter-wght700.ttf")] * 3 + [os.path.join(o.fonts, "NotoSerifKhmer")])
+    backup, few = {}, R.choice([0.3, 0.7, 0.8])
+    for k in KINDS:
+        if R.random() < few:
+            continue
+        if k in ("chinese", "japanese"):
+            backup[k] = R.choice([ttf("WenKai", "wenkai-regular.ttf", "wenkai-medium.ttf"), ttf("Serif", "NotoSerifCJKtc-Medium.otf")])
+        elif k == "korean":
+            backup[k] = ttf("Serif", "NotoSerifCJKtc-Medium.otf")
+        elif k == "other":
+            backup[k] = R.choice([os.path.join(ROOT, "out", "fonts", "XO-NotoSans"), ttf("NotoSerif", "noto-serif-wght500.ttf")])
+        else:
+            backup[k] = os.path.join(o.fonts, "NotoNaskhArabic" if k == "arabic" else "NotoSerif" + k.capitalize())
+        if R.random() < 0.1:
+            backup[k] = R.choice([os.path.join(d, "no-such-folder"), os.path.join(o.fonts, "NotoSerifThai"), main])
+        elif R.random() < 0.1 and "indic-fonts" in backup[k]:
+            damaged(R, backup[k], os.path.join(d, "bad-" + k))
+            backup[k] = os.path.join(d, "bad-" + k)
+    text = ":".join("%s%s=%s" % (k, "!" if R.random() < 0.2 else "", v) for k, v in backup.items())
+    return main, text, any("bad-" in v for v in backup.values())
+
+
+def pictures(folder):
+    return {os.path.relpath(f, folder): hash(open(f, "rb").read()) for f in glob.glob(folder + "/**/*.png", recursive=True)}
+
+
+def again(R, font, size, book, d, env, bodies):
+    """The same pictures from the page files, with the fonts that the book needs from its start."""
+    faults, seen = [], []
+    lines = []
+    for n in range(2):
+        out, e = run("xo-render", font + ["--crosspoint", "--size", size, "--out", "%s/a%d" % (d, n), "--cache", d + "/ac", book], env)
+        if e:
+            return [e]
+        lines.append(out)
+        seen.append(pictures("%s/a%d" % (d, n)))
+    if seen[0] != seen[1]:
+        faults.append("other pictures when the book opens again: %d of %d" % (sum(seen[0].get(k) != v for k, v in seen[1].items()), len(seen[1])))
+    # Other fonts: as in a book without page files. Not with more fonts than fit.
+    if len({x.split("=")[1] for x in env["XO_BACKUP"].split(":") if x}) > 7:
+        return faults
+    other = {**env, "XO_BACKUP": ":".join(x for x in env["XO_BACKUP"].split(":") if R.random() < 0.6)}
+    for n, cache in ((2, "/ac"), (3, "/ad")):
+        out, e = run("xo-render", font + ["--crosspoint", "--size", size, "--out", "%s/a%d" % (d, n), "--cache", d + cache, book], other)
+        if e:
+            return [e]
+        seen.append(pictures("%s/a%d" % (d, n)))
+    if seen[2] != seen[3]:
+        faults.append("old pages after a change of the fonts: %d of %d" % (sum(seen[2].get(k) != v for k, v in seen[3].items()), len(seen[3])))
+    return faults
+
+
 def one(seed):
     R = random.Random(seed)
-    if p.returncode in (-24, -9):  # the limit counts the time of the processor: a busy computer does not break it
-        return "", "endless work (%s)" % name
     k = seed % len(NAMES)
     d, faults = tempfile.mkdtemp(prefix="indic"), []
     try:
@@ -144,8 +218,13 @@ def one(seed):
         if broken:
             damaged(R, family, d + "/font")
             family = d + "/font"
+        env = {}
+        if o.mixed:
+            family, env["XO_BACKUP"], broken = fonts_of(R, d + "/fonts")
         rtl = R.random() < 0.15  # with letters from right to left beside the words
         bodies = [body(R, k, rtl) for _ in range(2)]
+        if o.mixed and R.random() < 0.6:
+            bodies = [re.sub("[\u0964\u0965\u25cc]", ".", b) for b in bodies]
         book = os.path.join(d, "b.epub")
         with zipfile.ZipFile(book, "w") as z:
             z.writestr("META-INF/container.xml", '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile '
@@ -159,17 +238,19 @@ def one(seed):
                 z.writestr("c%d.xhtml" % i, '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>t</title><style>%s</style></head><body>%s</body></html>' % (CSS, bodies[i]))
         size = str(R.choice([8, 10, 14, 14, 20, 38]))
         font = ["--cpfont", family, "--tracking", str(seed % 11 - 5)]  # all steps of the setting
-        n1, e = run("xo-render", font + ["--size", size, "--no-png", "--out", d + "/r", "--cache", d + "/c", book])
+        n1, e = run("xo-render", font + ["--size", size, "--no-png", "--out", d + "/r", "--cache", d + "/c", book], env)
         faults += [e] if e else [] if "0 failed" in n1 else ["does not open"]
-        n2, e = run("xo-render", font + ["--crosspoint", "--interrupt", str(seed), "--no-png", "--size", size, "--out", d + "/i", "--cache", d + "/ic", book], {"XO_LENT": "48000"})
+        n2, e = run("xo-render", font + ["--crosspoint", "--interrupt", str(seed), "--no-png", "--size", size, "--out", d + "/i", "--cache", d + "/ic", book], {**env, "XO_LENT": "48000"})
         faults += [e] if e else []
         p1, p2 = (re.search(r"\), (\d+) pages", n) for n in (n1, n2))
         if p1 and p2 and p1[1] != p2[1]:
             faults.append("other pages with stops: %s, %s" % (p1[1], p2[1]))
-        _, e = run("xo-check", font + ["--size", size, "--out", d + "/k", book])  # draws each page
+        _, e = run("xo-check", font + ["--size", size, "--out", d + "/k", book], env)  # draws each page
         faults += [e] if e else []
-        out, e = run("xo-panel", font + ["--places", "--out", d + "/p", book])
+        out, e = run("xo-panel", font + ["--places", "--out", d + "/p", book], env)
         faults += [e] if e else []
+        if o.mixed and not faults:
+            faults += again(R, font, size, book, d, env, bodies)
         if not e:
             for i, part in enumerate(re.split(r"^C .*$\n?", out, flags=re.M)[1:]):
                 text = source_text(bodies[i])
@@ -193,7 +274,9 @@ def one(seed):
         if faults:
             os.makedirs(o.keep, exist_ok=True)
             shutil.copy(book, os.path.join(o.keep, "%d.epub" % seed))
-            if broken:
+            if o.mixed:
+                open(os.path.join(o.keep, "%d.env" % seed), "w").write("%s\n%s\n%s\n" % (family, env["XO_BACKUP"], size))
+            elif broken:
                 shutil.copytree(family, os.path.join(o.keep, "%d-font" % seed), dirs_exist_ok=True)
     finally:
         shutil.rmtree(d, ignore_errors=True)

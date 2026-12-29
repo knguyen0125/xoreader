@@ -36,6 +36,7 @@ This table shows what XOReader does with the CSS of a book. It supports goal 1 i
 | `text-wrap`, `hanging-punctuation` | ❌ | 224 | |
 | `visibility` | ✅ | 28 | `hidden` keeps its space |
 | `color` | – | 380 | Text is black |
+| `lang` (HTML) | ✅ | - | Chinese characters get the Japanese or the Chinese font (`lang="ja"`, `lang="zh"`). No hyphens in words of another language. |
 | `direction`, `unicode-bidi` | ✅ | < 9 | With `dir`, `<bdi>` and `<bdo>`. Without them, the letters of the paragraph and the language of the book decide. |
 
 ## Blocks and pages
@@ -140,7 +141,7 @@ The rules without a good reason were fixed on 2026-12-23: `vertical-align` with 
 
 | Rule | Novels | Reason |
 |---|---|---|
-| `@font-face`, `font-family` | 32 and 121 | The X4 cannot turn an outline into pixels while it reads: one new letter needs 10-23 KB of memory. It would need a conversion on a computer. Monospace works. Most of the 121 only ask for `serif` or `sans-serif`, or are pages that Calibre added. |
+| `@font-face`, `font-family` | 32 and 121 | The X4 can draw the letters of a TTF font since 2026-12-29 (ADR 0010, trial), but fonts inside a book are not connected to it yet. Monospace works. Most of the 121 only ask for `serif` or `sans-serif`, or are pages that Calibre added. |
 | `color`, `background` | 194 and 284 | The screen has black, white and two grays. Colors become black on white, so no text can disappear. 212 of the backgrounds are an SE rule that puts white behind an image, for night mode. |
 | `font-weight` in steps | 3 | A font file has two weights |
 | `position: fixed`, `overflow`, `:hover` | 0-1 | A page has no window and no pointer |

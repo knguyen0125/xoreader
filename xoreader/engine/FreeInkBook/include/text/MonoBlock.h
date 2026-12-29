@@ -8,6 +8,8 @@
 
 #include <stdint.h>
 
+#include "text/LetterKinds.h"
+
 namespace freeink {
 namespace book {
 
@@ -18,9 +20,12 @@ namespace monoBlock {
 
 constexpr uint32_t BASE = 0xEC00;  // + ASCII - 0x20
 
-// The character to draw and measure for `cp`.
+// The number to draw and measure for `cp`: monospace letters, and Chinese
+// characters in their Japanese form.
 constexpr uint32_t glyphFor(uint32_t cp, uint8_t styleFlags) {
-  return (styleFlags & kStyleMono) != 0 && cp >= 0x20 && cp <= 0x7E ? BASE + cp - 0x20 : cp;
+  return (styleFlags & kStyleMono) != 0 && cp >= 0x20 && cp <= 0x7E       ? BASE + cp - 0x20
+         : (styleFlags & kStyleJapanese) != 0 && letterKinds::isHan(cp) ? letterKinds::kInJapanese + cp
+                                                                        : cp;
 }
 
 }  // namespace monoBlock

@@ -61,6 +61,12 @@ class PageCacheWriter : public PageSink {
   // Set before finish(): total extracted characters in the chapter — the
   // denominator for reading-percentage (kosync-style progress).
   void setTotalChars(uint32_t totalChars) { totalChars_ = totalChars; }
+  // XOReader: the kinds of letters in the pages (text/LetterKinds.h), and a number
+  // that changes with their fonts. Set before finish(), suspend() and checkpoint().
+  void setKinds(uint32_t kinds, uint32_t print) {
+    kinds_ = kinds;
+    kindsPrint_ = print;
+  }
   bool failed() const { return failed_; }
   uint32_t pageCount() const { return pageCount_; }
 
@@ -156,6 +162,7 @@ class PageCacheWriter : public PageSink {
   uint32_t* anchorChars_ = nullptr;
   uint32_t anchorCount_ = 0;
   uint32_t totalChars_ = 0;
+  uint32_t kinds_ = 0, kindsPrint_ = 0;
   uint32_t pageCount_ = 0;
   uint32_t writeOffset_ = 0;
   static constexpr uint32_t kMaxSpilled = kMaxPages / IndexChunk::kEntries;
@@ -194,6 +201,10 @@ class PageCacheReader {
   // The page containing `charOffset` — the position-restore primitive.
   uint32_t pageForChar(uint32_t charOffset) const;
 
+  // XOReader: as PageCacheWriter::setKinds().
+  uint32_t kinds() const { return kinds_; }
+  uint32_t kindsPrint() const { return kindsPrint_; }
+
   // Total extracted characters in the chapter (percentage denominator).
   uint32_t totalChars() const { return totalChars_; }
 
@@ -216,6 +227,7 @@ class PageCacheReader {
   uint32_t* anchorChars_ = nullptr;
   uint32_t anchorCount_ = 0;
   uint32_t totalChars_ = 0;
+  uint32_t kinds_ = 0, kindsPrint_ = 0;
   uint32_t pageCount_ = 0;
   uint32_t indexOffset_ = 0;
   bool lazy_ = false;

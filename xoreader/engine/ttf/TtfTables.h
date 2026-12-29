@@ -1,0 +1,125 @@
+// The OpenType tables that a reader needs from a TTF or OTF file: which glyph
+// a character has, small capitals, figures, ligatures and pair kerning. The
+// font builder (fonts/src/core/opentype.ts, kerning.ts) does the same on a computer.
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <vector>
+
+#include "TtfVariation.h"
+
+namespace xo {
+
+// A file of the TTF code: a font, or one of its own files.
+class TtfFile {
+ public:
+  virtual ~TtfFile() = default;
+  virtual int32_t readAt(uint32_t offset, void* dst, uint32_t len) = 0;
+  virtual bool writeAt(uint32_t offset, const void* src, uint32_t len) = 0;
+  virtual uint32_t size() = 0;
+  virtual bool sync() = 0;
+};
+
+// A font file, read in pages of 512 bytes that stay in memory. Numbers are big-endian.
+class TtfPages {
+ public:
+  // `pages`: at most so many; fewer when the file is small.
+  // `block`: memory of the caller for `pages` * kPage bytes, or nullptr.
+  bool open(TtfFile* file, uint32_t pages, uint8_t* block = nullptr);
+  static constexpr uint32_t kPage = 512;
+  uint32_t size() const { return size_; }
+  uint8_t u8(uint32_t at) {
+    const uint8_t* p = page(at);
+    return p != nullptr ? p[at % kPage] : 0;
+  }
+  uint16_t u16(uint32_t at) {
+    if (at % kPage == kPage - 1) return static_cast<uint16_t>(u8(at) << 8 | u8(at + 1));
+    const uint8_t* p = page(at);
+    return p != nullptr ? static_cast<uint16_t>(p[at % kPage] << 8 | p[at % kPage + 1]) : 0;
+  }
+  int16_t i16(uint32_t at) { return static_cast<int16_t>(u16(at)); }
+  uint32_t u32(uint32_t at) { return static_cast<uint32_t>(u16(at)) << 16 | u16(at + 2); }
+  bool failed() const { return failed_; }
+  // The place of a table; 0: the font does not have it.
+  uint32_t table(const char* tag, uint32_t* length = nullptr);
+
+ private:
+  const uint8_t* page(uint32_t at);
+  TtfFile* file_ = nullptr;
+  uint32_t size_ = 0;
+  uint32_t count_ = 0;
+  uint32_t lastTag_ = UINT32_MAX;
+  const uint8_t* last_ = nullptr;
+  std::unique_ptr<uint8_t[]> own_;
+  uint8_t* data_ = nullptr;
+  std::unique_ptr<uint16_t[]> tags_;  // page number + 1
+  bool failed_ = false;
+};
+
+// All characters of a font in ascending order.
+class TtfCharacters {
+ public:
+  explicit TtfCharacters(TtfPages& t);
+  bool next(uint32_t* cp, uint16_t* glyph);
+
+ private:
+  TtfPages& t_;
+  uint32_t at_ = 0, format_ = 0, count_ = 0, k_ = 0, cp_ = 0, end_ = 0, glyph_ = 0;
+  uint32_t range_ = 0, rangeAt_ = 0, start_ = 0, delta_ = 0;
+  uint32_t shift_ = 0;
+  bool in_ = false;
+};
+
+class TtfLayoutTables {
+ public:
+  explicit TtfLayoutTables(TtfPages& t);
+  // The lookups of a feature, sorted, each once.
+  std::vector<uint16_t> lookups(bool gpos, std::initializer_list<const char*> features);
+  // A one-to-one substitution (smcp, onum...); 0: none.
+  uint16_t single(const std::vector<uint16_t>& lookups, uint16_t glyph);
+  struct Ligature {
+    uint16_t parts[4];
+    uint8_t count;
+    uint16_t glyph;
+  };
+  std::vector<Ligature> ligatures(const std::vector<uint16_t>& lookups);
+
+  struct KernChar {
+    uint16_t cp;
+    uint16_t glyph;
+    bool scaled;  // a capital in the size of a small capital
+  };
+  struct Kerning {
+    uint32_t left = 0, right = 0;  // entries
+    uint8_t leftClasses = 0, rightClasses = 0;
+  };
+  // Kerning as classes of characters with equal values, at most 255 on each
+  // side. `put` gets first the left entries (u16 character, u8 class), then
+  // the right ones, then the table: rows of int16 in font units.
+  // For a variable font: the kerning at this place.
+  void setPlace(const TtfPlace& place);
+  // `chars` loses the characters that no rule names.
+  bool kerning(std::vector<KernChar>& chars, uint32_t scale16, uint32_t upem, const std::function<bool(const void*, uint32_t)>& put,
+               Kerning* out, const std::function<void(uint32_t, uint32_t)>& progress);
+
+ private:
+  struct Subtable {
+    uint32_t at;
+    uint16_t type;
+  };
+  uint32_t subtableCount(uint32_t table, uint16_t lookup, uint32_t* list);
+  Subtable subtable(bool gpos, uint32_t lookupAt, uint32_t index);
+  int32_t coverage(uint32_t at, uint16_t glyph);
+  uint16_t classOf(uint32_t at, uint16_t glyph);
+  // Sets the bits of the glyphs with a pair rule. `bits`: 8 KB.
+  void markPairs(uint32_t at, uint32_t valueBytes, uint8_t* bits);
+  TtfPages& t_;
+  uint32_t gsub_ = 0, gpos_ = 0, kern_ = 0;
+  TtfChanges<TtfPages> changes_;
+  // The value at `at`, with its change in the table at `device` + the number there.
+  int16_t value(uint32_t at, uint32_t record, uint32_t deviceAt, uint32_t base);
+};
+
+}  // namespace xo

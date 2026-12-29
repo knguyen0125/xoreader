@@ -31,7 +31,7 @@ case "${PROFILE:-small}" in
 esac
 
 INCLUDES="-I$BOOK/include -I$BOOK/third_party/expat -I$BOOK/third_party/miniz -I$BOOK/third_party/libunibreak \
-  -I$BOOK/third_party/pngle -I$BOOK/third_party/tjpgd -I$BOOK/third_party/stb -I$FONT/include -I$FONT/third_party/stb -I$ROOT/engine/font -I$ROOT/engine/shaper"
+  -I$BOOK/third_party/pngle -I$BOOK/third_party/tjpgd -I$BOOK/third_party/stb -I$FONT/include -I$FONT/third_party/stb -I$ROOT/engine/font -I$ROOT/engine/shaper -I$ROOT/engine/ttf"
 OPT="${OPT:--O2}"
 
 # Vendored C libraries.
@@ -39,12 +39,14 @@ for src in miniz_impl expat_xmlparse expat_xmlrole expat_xmltok unibreak_impl pn
   cc $OPT -std=c99 $INCLUDES -c "$BOOK/src/vendor/$src.c" -o "$BUILD/obj/$src.o"
 done
 
+cc $OPT -std=c99 -w -c "$ROOT/engine/ttf/raster/third_party/freetype/ftgrays.c" -o "$BUILD/obj/ftgrays.o"
+
 # FreeInkBook + FreeInkFont, as the FreeInk host tests build them, plus the simulator core.
 SDK_SRCS="$BOOK/src/FreeInkBook.cpp $BOOK/src/BookCatalog.cpp $BOOK/src/epub/ZipCatalog.cpp $BOOK/src/epub/XmlSax.cpp \
   $BOOK/src/epub/PackageParsers.cpp $BOOK/src/epub/ImageProbe.cpp $BOOK/src/text/EntityFilter.cpp \
   $BOOK/src/text/Hyphenator.cpp $BOOK/src/text/Languages.cpp $BOOK/src/text/Compose.cpp $BOOK/src/text/Bidi.cpp $BOOK/src/css/Css.cpp $BOOK/src/layout/ChapterLayout.cpp \
   $BOOK/src/cache/PageCache.cpp $BOOK/src/render/ImageRenderer.cpp $BOOK/src/render/JpegScans.cpp $FONT/src/TtfFont.cpp $BOOK/src/render/PageRenderer.cpp"
-CORE_SRCS="$ROOT/sim/core/host_storage.cpp $ROOT/sim/core/png.cpp $ROOT/sim/core/reader.cpp $ROOT/sim/core/panel.cpp $ROOT/sim/core/book_index.cpp $ROOT/engine/font/CpFont.cpp $(ls "$ROOT"/engine/shaper/*.cpp)"
+CORE_SRCS="$ROOT/sim/core/host_storage.cpp $ROOT/sim/core/png.cpp $ROOT/sim/core/reader.cpp $ROOT/sim/core/panel.cpp $ROOT/sim/core/book_index.cpp $ROOT/engine/font/CpFont.cpp $ROOT/sim/core/host_ttf.cpp $(ls "$ROOT"/engine/ttf/*.cpp "$ROOT"/engine/ttf/raster/*.cpp) $(ls "$ROOT"/engine/shaper/*.cpp)"
 CXX_FLAGS="$OPT -std=c++17 -Wall -Wextra $PROFILE_FLAG ${XO_EXTRA_FLAGS:-} $INCLUDES"
 
 OBJS=""
@@ -57,7 +59,7 @@ done
 wait
 if [ -f "$BUILD/failed" ]; then exit 1; fi
 C_OBJS="$BUILD/obj/miniz_impl.o $BUILD/obj/expat_xmlparse.o $BUILD/obj/expat_xmlrole.o $BUILD/obj/expat_xmltok.o \
-  $BUILD/obj/unibreak_impl.o $BUILD/obj/pngle_impl.o $BUILD/obj/tjpgd_impl.o"
+  $BUILD/obj/unibreak_impl.o $BUILD/obj/pngle_impl.o $BUILD/obj/tjpgd_impl.o $BUILD/obj/ftgrays.o"
 
 c++ $CXX_FLAGS -Werror "$ROOT/sim/headless/xo_render.cpp" $OBJS $C_OBJS -o "$BUILD/bin/xo-render"
 echo "built $BUILD/bin/xo-render (profile ${PROFILE:-small})"

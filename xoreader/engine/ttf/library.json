@@ -1,0 +1,16 @@
+{
+  "name": "XoTtf",
+  "version": "0.1.0",
+  "description": "TTF and OTF fonts for XOReader: each letter is drawn once and kept on the card. raster/ is from Witch Reader (MIT) with FreeType's ftgrays.c (FTL).",
+  "dependencies": {
+    "XoFont": "*",
+    "FreeInkBook": "*"
+  },
+  "platforms": "*",
+  "frameworks": "*",
+  "build": {
+    "srcDir": ".",
+    "srcFilter": "+<*.cpp> +<raster/*.cpp> +<raster/third_party/freetype/*.c>",
+    "flags": ["-I."]
+  }
+}

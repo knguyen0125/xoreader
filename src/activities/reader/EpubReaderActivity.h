@@ -254,6 +254,7 @@ class EpubReaderActivity final : public ReaderActivity {
                                   int marginBottom, int marginLeft);
   friend class XoPrepareActivity;  // the same margins and settings, thus the same page files
   friend class XoTextSettingsActivity;
+  void reopenForFontsXo();
   void renderBookXo(int marginTop, int marginRight, int marginBottom, int marginLeft);
   // Lays out what the page to show needs, behind the "Indexing" box only when
   // it takes longer than kXoBoxAfterMs. False: the end of the book.

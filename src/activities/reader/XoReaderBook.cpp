@@ -21,7 +21,9 @@
 
 #include "XoFlashFont.h"
 #include "XoOnePiece.h"
+#include "XoScriptFonts.h"
 #include "XoTextBook.h"
+#include "XoTtfFont.h"
 #include "cache_names.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -396,11 +398,19 @@ void setTextOptions(const XoReaderBook::Layout& layout, xo::Options* options) {
 }
 }  // namespace
 
+// A font that does not load: the reader must know why the text looks different.
+static void fontMessage(GfxRenderer& renderer, const std::string& name) {
+  GUI.drawPopup(renderer, (std::string(tr(STR_FONT_NOT_LOADED)) + " " + name).c_str());
+  vTaskDelay(pdMS_TO_TICKS(1500));
+}
+
 XoReaderBook* XoReaderBook::get(const std::string& epubPath, const Layout& layout, GfxRenderer& renderer) {
-  if (gBook && gBook->path_ == epubPath && gBook->layout_ == layout) return gBook.get();
+  Layout wanted = layout;
+  wanted.backups = xoScripts::print(layout.fontDir, gBook == nullptr);
+  if (gBook && gBook->path_ == epubPath && gBook->layout_ == wanted) return gBook.get();
   gBook.reset();  // free the old book first: its blocks are large
   std::unique_ptr<XoReaderBook> book(new (std::nothrow) XoReaderBook());
-  if (!book || !book->open(epubPath, layout, renderer)) return nullptr;
+  if (!book || !book->open(epubPath, wanted, renderer)) return nullptr;
   gBook = std::move(book);
   return gBook.get();
 }
@@ -432,6 +442,87 @@ XoReaderBook::~XoReaderBook() {
   if (!cacheDeleted_) reader_->savePageGlyphs();
 }
 
+// The backup fonts that a book needed so far: an index that is missing is made
+// now, while the most memory is free.
+static void readyKinds(const std::string& bookDir, const std::string& mainDir, GfxRenderer& renderer) {
+  xo::CpFamily::Asked asked;
+  HalFile f = Storage.open((bookDir + "/kinds.bin").c_str(), O_RDONLY);
+  if (!f || !f.seekSet(8) || f.read(&asked, sizeof(asked)) != static_cast<int>(sizeof(asked))) return;
+  f.close();
+  for (uint8_t i = 0; i < asked.count && i < freeink::book::letterKinds::kKinds; ++i) {
+    if (asked.kinds[i] >= freeink::book::letterKinds::kKinds) continue;
+    const xoScripts::Font font = xoScripts::fontFor(asked.kinds[i], mainDir);
+    if (!font.vector || xoTtf::ready(font.dir, {}, renderer)) continue;
+    xoTtf::makeIndexIfNew(font.dir, {}, renderer);
+    if (xoTtf::ready(font.dir, {}, renderer)) continue;
+    LOG_ERR("XO", "[FONT] %s cannot be used", font.dir.c_str());
+    fontMessage(renderer, font.name);
+    xoScripts::giveUp(font.dir);
+  }
+}
+
+// The engine met the first letter of a kind that the reading font does not have.
+// Also during a layout: the page file is open, and memory is short.
+xo::CpFamily::KindFont XoReaderBook::addKind(const int kind, GfxRenderer& renderer) {
+  using KindFont = xo::CpFamily::KindFont;
+  const xoScripts::Font font = xoScripts::fontFor(kind, layout_.fontDir);
+  if (font.print == 0) return KindFont::None;
+  constexpr size_t kLeave = 28 * 1024;
+  const size_t before = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+  if (before < kLeave || (font.vector && !xoTtf::ready(font.dir, {}, renderer))) {
+    LOG_INF("XO", "[FONT] %s for %s: the book must open again", font.name.c_str(), freeink::book::letterKinds::kNames[kind]);
+    return KindFont::Later;
+  }
+  if (!fonts_->beginBackup()) return KindFont::None;
+  int added = 0;
+  if (font.vector) {
+    if (auto family = xoTtf::open(font.dir, {}, renderer)) {
+      added = family->addTo(*fonts_, layout_.sizePt);
+      backups_.push_back(std::move(family));
+    }
+  } else {
+    added = addFontFiles(font.dir, layout_.sizePt);
+  }
+  // One font can be for more than one kind.
+  uint32_t same = 0;
+  for (int k = 0; k < freeink::book::letterKinds::kKinds; ++k) same |= xoScripts::fontFor(k, layout_.fontDir).dir == font.dir ? 1u << k : 0u;
+  fonts_->endBackup(added > 0 ? same : 0);
+  LOG_INF("XO", "[FONT] %s for %s: %d sizes, %u B, free %u", font.name.c_str(), freeink::book::letterKinds::kNames[kind], added,
+          static_cast<unsigned>(before - heap_caps_get_free_size(MALLOC_CAP_INTERNAL)), static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
+  return added > 0 ? KindFont::Added : KindFont::None;
+}
+
+// The .cpfont files and word lists of a folder.
+int XoReaderBook::addFontFiles(const std::string& fontDir, const int onlyPt) {
+  int count = 0;
+  HalFile dir;
+  if (!fontDir.empty()) dir = Storage.open(fontDir.c_str());
+  if (dir && dir.isDirectory()) {
+    for (HalFile f = dir.openNextFile(); f; f = dir.openNextFile()) {
+      char name[96] = {};
+      f.getName(name, sizeof(name));
+      const size_t n = strlen(name);
+      if (name[0] == '.') continue;  // "._name": macOS puts them next to its files
+      if (n > 6 && strcmp(name + n - 6, ".words") == 0) {  // where the lines of Thai, Lao, Khmer or Myanmar end
+        if (!fonts_->addWords(std::unique_ptr<xo::FontFileSource>(new SdFontFile(std::move(f), fontDir + "/" + name)))) {
+          LOG_ERR("XO", "[FONT] %s is not a word list", name);
+        }
+        continue;
+      }
+      if (n < 8 || strcmp(name + n - 7, ".cpfont") != 0) continue;
+      if (onlyPt > 0) {
+        const char* mark = strrchr(name, '_');
+        const int pt = mark != nullptr ? atoi(mark + 1) : 0;
+        if (pt < onlyPt - 4 || pt > onlyPt + 6) continue;
+      }
+      auto* source = new SdFontFile(std::move(f), fontDir + "/" + name);
+      toCheck_.push_back(fontDir + "/" + name);
+      if (fonts_->addFile(name, std::unique_ptr<xo::FontFileSource>(source))) ++count;
+    }
+  }
+  return count;
+}
+
 bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRenderer& renderer) {
   path_ = epubPath;
   layout_ = layout;
@@ -447,6 +538,9 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
   // The work block first, while the heap's large free piece is whole
   // (XOReader CLAUDE.md pitfall 3); then the fonts. Sizes for CrossPoint,
   // which leaves about 149 KB free when a book opens (XOReader spike: 200 KB).
+  if (layout.ttf) xoTtf::makeIndexIfNew(layout.fontDir, layout.weights, renderer);  // while the most memory is free
+  readyKinds(bookFolder(epubPath), layout.fontDir, renderer);
+
   xo::ArenaBudget budget;
   // Book open, layout and image decode run in CrossPoint's lent frame buffer
   // (48 KB). The work block (24 KB) stays: the page data and the glyph store
@@ -478,32 +572,24 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
   if (!reader_->reserveWorkBlock()) return false;
   logHeap("work block");
 
-  int count = 0;
-  HalFile dir;
-  if (!layout.fontDir.empty()) dir = Storage.open(layout.fontDir.c_str());
-  if (dir && dir.isDirectory()) {
-    for (HalFile f = dir.openNextFile(); f; f = dir.openNextFile()) {
-      char name[96] = {};
-      f.getName(name, sizeof(name));
-      const size_t n = strlen(name);
-      if (name[0] == '.') continue;  // "._name": macOS puts them next to its files
-      if (n > 6 && strcmp(name + n - 6, ".words") == 0) {  // where the lines of Thai, Lao, Khmer or Myanmar end
-        if (!fonts_->addWords(std::unique_ptr<xo::FontFileSource>(new SdFontFile(std::move(f), layout.fontDir + "/" + name)))) {
-          LOG_ERR("XO", "[FONT] %s is not a word list", name);
-        }
-        continue;
-      }
-      if (n < 8 || strcmp(name + n - 7, ".cpfont") != 0) continue;
-      auto* source = new SdFontFile(std::move(f), layout.fontDir + "/" + name);
-      toCheck_.push_back(layout.fontDir + "/" + name);
-      if (fonts_->addFile(name, std::unique_ptr<xo::FontFileSource>(source))) ++count;
-    }
+  int count = addFontFiles(layout.fontDir);
+  if (count == 0) {
+    ttf_ = xoTtf::open(layout.fontDir, layout.weights, renderer);
+    if (ttf_) count = ttf_->addTo(*fonts_, layout.sizePt);
   }
   if (count == 0) {
-    if (!layout.fontDir.empty()) LOG_ERR("XO", "no .cpfont family in %s", layout.fontDir.c_str());
+    if (!layout.fontDir.empty()) {
+      LOG_ERR("XO", "no .cpfont family in %s", layout.fontDir.c_str());
+      fontMessage(renderer, layout.fontDir.substr(layout.fontDir.rfind('/') + 1));
+    }
     flashFont_ = true;
     count = addFlashFont(*fonts_, renderer);
   }
+  for (int k = 0; k < freeink::book::letterKinds::kKinds; ++k) {
+    const xoScripts::Font font = xoScripts::fontFor(k, layout.fontDir);
+    fonts_->setKindFont(k, font.print, font.chosen);
+  }
+  fonts_->onKind = [this, &renderer](const int kind) { return addKind(kind, renderer); };
   std::string error;
   if (count == 0 || !fonts_->finish(&error)) {
     LOG_ERR("XO", "no font (%s)", error.c_str());
@@ -664,6 +750,7 @@ bool XoReaderBook::openChapter(GfxRenderer& renderer, const size_t index, const 
   logLayout("LAYOUT", index, t0);
   logHeap("after layout");
   logIo("layout", io0, fs0, fonts_->stats());
+  xoTtf::log(ttf_.get(), "layout");
   return have();
 }
 
@@ -712,6 +799,40 @@ bool XoReaderBook::prepareChapter(GfxRenderer& renderer, const size_t index, con
   return done;
 }
 
+bool XoReaderBook::lettersAhead(GfxRenderer& renderer, const size_t index, const uint32_t page, const std::function<bool()>& stop,
+                                bool* usedScreen) {
+  if (!wantsLetters(index, page)) return true;
+  constexpr uint32_t kPagesAhead = 4;
+  const uint32_t pages = reader_->pagesOf(index), t0 = millis();
+  if (lettersOf_ != index || page < lettersFrom_ || page > lettersTo_) {
+    lettersOf_ = index;
+    lettersFrom_ = lettersTo_ = page;
+  }
+  bool done = true;
+  ttf_->setInterrupt(stop);
+  for (auto& b : backups_) b->setInterrupt(stop);
+  while (lettersTo_ + 1 < pages && lettersTo_ < page + kPagesAhead) {
+    if (stop()) {
+      done = false;
+      break;
+    }
+    *usedScreen = true;
+    bool opened = false;
+    withFrameBufferScratch(renderer, *reader_, [&] { opened = reader_->beginPage(index, lettersTo_ + 1, false); });
+    if (opened) reader_->endPage();
+    if (stop()) {
+      done = false;
+      break;
+    }
+    ++lettersTo_;
+  }
+  ttf_->setInterrupt({});
+  for (auto& b : backups_) b->setInterrupt({});
+  xoTtf::log(ttf_.get(), "pages ahead");
+  LOG_DBG("XO", "[TTF] letters up to p %u: %u ms", static_cast<unsigned>(lettersTo_ + 1), static_cast<unsigned>(millis() - t0));
+  return done;
+}
+
 void XoReaderBook::endPrepare() {
   if (!preparing_) return;
   preparing_ = false;
@@ -723,7 +844,8 @@ void XoReaderBook::endPrepare() {
 
 bool XoReaderBook::prepareAhead(GfxRenderer& renderer, const size_t current, const uint32_t page, const unsigned ahead,
                                 const std::function<bool()>& stop, bool* usedScreen) {
-  bool done = true;
+  bool lettersOnScreen = false;
+  bool done = lettersAhead(renderer, current, page, stop, &lettersOnScreen);
   xo::PreparePlan plan(reader_->chapterCount(), current, ahead, 1, page < 3);
   for (size_t i = plan.next(); i != xo::PreparePlan::kNone && done; i = plan.next()) {
     if (i != current && stop()) {  // a prepared chapter asks nothing, and a book can have hundreds
@@ -737,7 +859,7 @@ bool XoReaderBook::prepareAhead(GfxRenderer& renderer, const size_t current, con
     done = prepareChapter(renderer, i, stop);
     plan.done(i, reader_->chapter(i).pages);
   }
-  *usedScreen = preparing_;
+  *usedScreen = preparing_ || lettersOnScreen;
   endPrepare();
   if (done) done = reader_->removeOldPages(stop);
   while (done && !toCheck_.empty()) {
@@ -877,6 +999,7 @@ bool XoReaderBook::drawPage(GfxRenderer& renderer, size_t index, uint32_t page, 
     releaseFlashImages();
   }
   logHeap("after draw");
+  xoTtf::log(ttf_.get(), "page");
   logIo("draw", io0, fs0, fonts_->stats());
   LOG_DBG("XO", "[PAGE] ch %u p %u drawn in %u ms, glyph store %u/%u B", static_cast<unsigned>(index),
           static_cast<unsigned>(page + 1), static_cast<unsigned>(millis() - t0), static_cast<unsigned>(storeUsed),

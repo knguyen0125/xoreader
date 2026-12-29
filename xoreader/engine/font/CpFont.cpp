@@ -212,14 +212,16 @@ int32_t CpFamily::Style::glyphIndex(uint32_t cp) const {
   return -1;
 }
 
-const CpFamily::SharedTables* CpFamily::loadFaceTables(uint8_t style) {
-  const SizeFile* f = pick(28);
+const CpFamily::SharedTables* CpFamily::loadFaceTables(uint8_t style, uint8_t member) {
+  const SizeFile* f = pick(28, member);
   const Style* s = f != nullptr ? styleTables(*f, style) : nullptr;
-  return faceTables_[style & 3] = s != nullptr ? s->tables : nullptr;
+  return faceTables_[member][style & 3] = s != nullptr ? s->tables : nullptr;
 }
 
 void CpFamily::releaseTables(Style& s) {
-  for (auto& t : faceTables_) t = nullptr;
+  for (auto& member : faceTables_) {
+    for (auto& t : member) t = nullptr;
+  }
   SharedTables* t = s.tables;
   s.tables = nullptr;
   if (t == nullptr || --t->refs > 0) return;
@@ -234,14 +236,159 @@ void CpFamily::releaseTables(Style& s) {
 struct CpFamily::SizeFile {
   std::unique_ptr<FontFileSource> file;
   uint8_t id = 0;
+  uint8_t member = 0;  // 0: the main font
   int pt = 0;
   int px = 0;  // pt at 150 DPI
   uint16_t flags = 0;
+  bool draws = false;  // FontFileSource::drawsImages
   mutable int16_t capHeight[4] = {};  // of a style, when it was asked for
   Style styles[4];
   mutable bool open = true;      // the file handle is open (addFile opened it)
   mutable uint32_t lastRead = 0;
 };
+
+// The character table answers this; no glyph record is read. `cp`: as in the font.
+bool CpFamily::memberHas(uint8_t member, uint8_t style, uint32_t cp) {
+  const SharedTables* t = faceTables(style, member);
+  if (t == nullptr) return false;
+  if (cp < SharedTables::kQuick) return (t->quick[cp / 32] >> (cp % 32) & 1) != 0;
+  const SizeFile* f = pick(28, member);
+  return f->styles[resolveStyle(*f, style)].glyphIndex(cp) >= 0;
+}
+
+int CpFamily::memberOf(int kind) {
+  int8_t& m = memberOf_[kind];
+  if (m == kNotAsked) {
+    if (!onKind || kindPrint_[kind] == 0) return m = 0;
+    if (askingKind_) return 0;
+    askingKind_ = true;
+    if (asked_.count < freeink::book::letterKinds::kKinds) asked_.kinds[asked_.count++] = static_cast<uint8_t>(kind);
+    const KindFont font = onKind(kind);
+    askingKind_ = false;
+    if (font == KindFont::Later) wanted_ |= 1u << kind;
+    if (m == kNotAsked) m = 0;  // endBackup() did not set it
+  }
+  return m;
+}
+
+// The one place that decides which font draws a letter. The answer depends only
+// on the fonts and the letter, not on what was asked before: a chapter must get
+// the same pages each time.
+uint8_t CpFamily::memberFor(uint8_t style, uint32_t cp, bool* found) {
+  namespace kinds = freeink::book::letterKinds;
+  const uint32_t inFont = kinds::inFont(cp);
+  const bool shaped = cp >= kinds::kShapedFonts && cp < kinds::kInJapanese;
+  int kind = kinds::of(cp);
+  if (kind == kinds::kChinese && hanKorean_) kind = kinds::kKorean;
+  // A shaped letter: the font that has the letters of the script.
+  bool main = memberHas(0, style, shaped ? kinds::probe(kind) : inFont);
+  *found = true;
+  if (kind == kinds::kOther) {
+    if (main || !kinds::hasPicture(cp)) return *found = main, 0;
+  } else {
+    // A danda that stands alone, or an accent: each Indic font has it. The answer
+    // must not depend on the fonts that are in use by now.
+    if (kinds::isShared(cp) && !main) {
+      int first = 0;
+      while (first < 9 && kindPrint_[first] == 0) ++first;
+      for (const int k : {static_cast<int>(sharedKind_), 0, first}) {
+        if (k < 0 || kindPrint_[k] == 0) continue;
+        used_ |= 1u << k;
+        const auto m = static_cast<uint8_t>(memberOf(k));
+        if (m > 0 && memberHas(m, style, inFont)) return m;
+      }
+    }
+    used_ |= 1u << kind;
+    if (main && (chosen_ >> kind & 1) == 0) return 0;
+    const auto m = static_cast<uint8_t>(memberOf(kind));
+    if (m > 0 && memberHas(m, style, shaped ? kinds::probe(kind) : inFont)) return m;
+    if (main || shaped) return *found = main, 0;
+  }
+  used_ |= 1u << kinds::kOther;
+  const auto m = static_cast<uint8_t>(memberOf(kinds::kOther));
+  if (m > 0 && memberHas(m, style, inFont)) return m;
+  for (int k = kinds::kChinese; k <= kinds::kJapanese && kinds::isSign(inFont); ++k) {
+    used_ |= 1u << k;
+    const auto han = static_cast<uint8_t>(memberOf(k));
+    if (han > 0 && memberHas(han, style, inFont)) return han;
+  }
+  *found = false;
+  return 0;
+}
+
+CpFamily::Letter CpFamily::letterFor(uint16_t sizePx, uint8_t style, uint32_t cp) {
+  bool found = true;
+  const uint8_t m = cp < 0x80 ? 0 : memberFor(style, cp, &found);
+  return {pick(sizePx, m), freeink::book::letterKinds::inFont(cp)};
+}
+
+bool CpFamily::beginBackup() {
+  if (members_ >= kMembers || files_.empty()) return false;
+  adding_ = members_++;
+  return true;
+}
+
+void CpFamily::endBackup(uint32_t kinds) {
+  const uint8_t member = adding_;
+  adding_ = 0;
+  // The numbers of the files that are in use stay: the new ones come behind.
+  const auto first = std::find_if(files_.begin(), files_.end(), [&](const auto& f) { return f->member == member; });
+  if (first == files_.end()) return;  // an empty member: nobody asks it
+  for (auto f = first; f != files_.end(); ++f) {  // each opens again on its first read
+    (*f)->file->release();
+    (*f)->open = false;
+  }
+  std::sort(first, files_.end(), [](const auto& a, const auto& b) { return a->px < b->px; });
+  for (size_t i = 0; i < files_.size(); ++i) files_[i]->id = static_cast<uint8_t>(i);
+  for (int k = 0; k < freeink::book::letterKinds::kKinds; ++k) {
+    if ((kinds >> k & 1) != 0) memberOf_[k] = static_cast<int8_t>(member);
+  }
+}
+
+void CpFamily::setLanguage(const char* language) {
+  static constexpr struct {
+    char language[3];
+    int8_t script;
+  } kScripts[] = {{"hi", 0}, {"mr", 0}, {"ne", 0}, {"sa", 0}, {"bn", 1}, {"as", 1}, {"pa", 2}, {"gu", 3}, {"or", 4}, {"ta", 5}, {"te", 6}, {"kn", 7}, {"ml", 8}, {"si", 9}};
+  const auto is = [language](const char* two) {
+    return language != nullptr && (language[0] | 0x20) == two[0] && (language[1] | 0x20) == two[1] && (language[2] == 0 || language[2] == '-' || language[2] == '_');
+  };
+  hanKorean_ = is("ko");
+  sharedKind_ = -1;
+  for (const auto& s : kScripts) sharedKind_ = is(s.language) ? s.script : sharedKind_;
+}
+
+void CpFamily::setKindFont(int kind, uint32_t print, bool chosen) {
+  kindPrint_[kind] = print;
+  chosen_ = (chosen_ & ~(1u << kind)) | (chosen && print != 0 ? 1u << kind : 0u);
+}
+
+uint32_t CpFamily::kindsPrint(uint32_t kinds) const {
+  uint32_t h = 2166136261u;
+  for (int k = 0; k < freeink::book::letterKinds::kKinds; ++k) {
+    if ((kinds >> k & 1) == 0) continue;
+    h = (h ^ static_cast<uint32_t>(k)) * 16777619u;
+    h = (h ^ kindPrint_[k]) * 16777619u;
+    h = (h ^ (chosen_ >> k & 1)) * 16777619u;
+  }
+  return h;
+}
+
+void CpFamily::loadKinds(const Asked& asked) {
+  for (uint8_t k = 0; k < asked.count && k < freeink::book::letterKinds::kKinds; ++k) {
+    if (asked.kinds[k] < freeink::book::letterKinds::kKinds) memberOf(asked.kinds[k]);
+  }
+}
+
+uint32_t CpFamily::cachePrint() const {
+  uint32_t h = fingerprint_;
+  for (const auto& f : files_) {
+    if (f->member == 0) continue;
+    h = (h ^ f->file->size()) * 16777619u;
+    h = (h ^ (static_cast<uint32_t>(f->pt) | static_cast<uint32_t>(f->member) << 8)) * 16777619u;
+  }
+  return h;
+}
 
 // At most this many font files keep an open handle (about 0.6 KB each on
 // the X4); a book reads 3-4 sizes, the family has 12.
@@ -281,6 +428,16 @@ void CpFamily::beginLayout() {
   drawOnly_ = false;
   tablesMissing_ = false;
   std::vector<GlyphSlot>().swap(glyphCache_);  // the next lookup makes the full cache
+}
+
+void CpFamily::pauseLayout() {
+  shaping_.reset();
+  if (memoryLeft_ == nullptr || memoryLeft_() > kMemoryForPause) return;
+  // Short of memory: the pages that are drawn now need it more. The caches fill again.
+  std::vector<GlyphSlot>().swap(glyphCache_);
+  std::vector<KernSlot>().swap(kernCache_);
+  std::vector<ClassSlot>().swap(classCache_);
+  kernRows_.reset();
 }
 
 void CpFamily::endLayout() {
@@ -332,7 +489,7 @@ constexpr uint32_t kTablesFormat = 5;
 
 bool CpFamily::saveLayoutCaches(const WriteFn& write) {
   if (glyphCache_.empty() || kernCache_.empty() || classCache_.empty() || drawOnly_) return false;
-  CachesHeader h{{'X', 'O', 'F', 'C'}, kCachesVersion, fingerprint_, {}, 0};
+  CachesHeader h{{'X', 'O', 'F', 'C'}, kCachesVersion, cachePrint(), {}, 0};
   h.sizes[0] = static_cast<uint32_t>(glyphCache_.size() * sizeof(GlyphSlot));
   h.sizes[1] = static_cast<uint32_t>(kernCache_.size() * sizeof(KernSlot));
   h.sizes[2] = static_cast<uint32_t>(classCache_.size() * sizeof(ClassSlot));
@@ -373,7 +530,7 @@ bool CpFamily::loadLayoutCaches(const ReadFn& read) {
   layoutReadsKept_ = layoutReads();
   CachesHeader h;
   if (!read(0, &h, sizeof(h)) || memcmp(h.magic, "XOFC", 4) != 0 || h.version != kCachesVersion ||
-      h.fonts != fingerprint_ || h.sizes[0] != kGlyphCacheSlots * sizeof(GlyphSlot) ||
+      h.fonts != cachePrint() || h.sizes[0] != kGlyphCacheSlots * sizeof(GlyphSlot) ||
       h.sizes[1] != kKernCacheSlots * sizeof(KernSlot) || h.sizes[2] != kClassCacheSlots * sizeof(ClassSlot) ||
       h.sizes[3] != kTablesFormat || h.count > kMaxLoadedStyles) {
     return false;
@@ -444,7 +601,7 @@ bool CpFamily::loadLayoutCaches(const ReadFn& read) {
 bool CpFamily::savePageGlyphs(const WriteFn& write) {
   if (keptBuf_ == nullptr || pageIndex_ != nullptr) return false;
   const uint32_t indexBytes = kPageSlots * sizeof(PageSlot);
-  const CachesHeader h{{'X', 'O', 'P', 'G'}, kCachesVersion, fingerprint_,
+  const CachesHeader h{{'X', 'O', 'P', 'G'}, kCachesVersion, cachePrint(),
                        {indexBytes, static_cast<uint32_t>(keptCap_), static_cast<uint32_t>(keptUsed_), pageStamp_}, keptKeys_};
   if (!write(&h, sizeof(h)) || !write(keptBuf_, indexBytes + static_cast<uint32_t>(keptUsed_))) return false;
   newPageGlyphs_ = 0;
@@ -455,7 +612,7 @@ bool CpFamily::loadPageGlyphs(uint8_t* buf, size_t cap, const ReadFn& read) {
   const uint32_t indexBytes = kPageSlots * sizeof(PageSlot);
   CachesHeader h;
   if (!read(0, &h, sizeof(h)) || memcmp(h.magic, "XOPG", 4) != 0 || h.version != kCachesVersion ||
-      h.fonts != fingerprint_ || h.sizes[0] != indexBytes || h.sizes[1] != cap || cap < indexBytes ||
+      h.fonts != cachePrint() || h.sizes[0] != indexBytes || h.sizes[1] != cap || cap < indexBytes ||
       h.sizes[2] > cap - indexBytes || h.count >= kPageSlots || !read(sizeof(h), buf, indexBytes + h.sizes[2])) {
     return false;
   }
@@ -793,8 +950,23 @@ const uint8_t* CpFamily::glyphRecord(const SizeFile& f, uint8_t style, uint32_t 
   return slot.record;
 }
 
+bool CpFamily::imageRecord(const SizeFile& f, uint8_t style, uint32_t cp, uint8_t* record) {
+  if (f.draws) {
+    const uint8_t id = resolveStyle(f, style);
+    Style* s = styleTables(f, id);
+    const int32_t index = s != nullptr && !s->failed ? s->glyphIndex(cp) : -1;
+    return index >= 0 && f.file->image(id, static_cast<uint32_t>(index), record);
+  }
+  const uint8_t* g = glyphRecord(f, style, cp);
+  if (g == nullptr) return false;
+  memcpy(record, g, 16);  // the cache slot may move on the next read
+  return true;
+}
+
 int8_t CpFamily::kern(const SizeFile& f, uint8_t style, uint32_t left, uint32_t right) {
-  if (left > 0xFFFF || right > 0xFFFF) return 0;  // the classes have 16 bits
+  if (left > 0xFFFF || right > 0xFFFF || f.id > 31) return 0;  // the classes have 16 bits, the cache 5 for the file
+  const Style& have = f.styles[resolveStyle(f, style)];
+  if (have.leftClasses == 0 || have.rightClasses == 0) return 0;  // no tables for a font without kerning
   Style* s = layoutTables(f, style);
   if (s == nullptr || s->leftClasses == 0 || s->rightClasses == 0) return 0;
   const uint8_t l = kernClass(f, *s, true, left);
@@ -965,7 +1137,7 @@ CpFamily::PageSlot* CpFamily::findPageSlot(uint32_t key) const {
 
 const uint8_t* CpFamily::findPageGlyph(uint32_t key) const {
   const PageSlot* ps = findPageSlot(key);
-  return ps != nullptr ? pageData_ + ps->offset * 2u : nullptr;
+  return ps != nullptr ? stored(ps->offset * 2u) : nullptr;
 }
 
 namespace {
@@ -1017,17 +1189,30 @@ bool CpFamily::compactPageGlyphs() {
 // image (*image). False when the store or its index is full.
 bool CpFamily::addPageGlyph(uint32_t key, const uint8_t* record, uint8_t** image) {
   const uint32_t bytes = 8 + (static_cast<uint32_t>(record[0]) * record[1] + 3) / 4;
-  if (pageUsed_ + bytes > pageDataCap_ || pageKeys_ >= kPageSlots - 1) return false;
+  if (pageKeys_ >= kPageSlots - 1) return false;
+  uint32_t offset = static_cast<uint32_t>(pageUsed_);
+  if (pageUsed_ + bytes > pageDataCap_) {
+    if (wants_ == nullptr || pageCap_ > kMoreFrom || bytes > kMoreBlock) return false;
+    if (moreUsed_ % kMoreBlock + bytes > kMoreBlock) moreUsed_ += kMoreBlock - moreUsed_ % kMoreBlock;
+    const uint32_t block = static_cast<uint32_t>(moreUsed_ / kMoreBlock);
+    if (block >= kMoreBlocks) return false;
+    if (!more_[block]) {
+      if (memoryLeft_ != nullptr && memoryLeft_() < kMemoryForMore + kMoreBlock) return false;
+      more_[block].reset(new (std::nothrow) uint8_t[kMoreBlock]);
+      if (!more_[block]) return false;
+    }
+    offset = kMoreFrom + static_cast<uint32_t>(moreUsed_);
+  }
   uint32_t i = mix(key) % kPageSlots;
   while (pageIndex_[i].key != 0) i = (i + 1) % kPageSlots;
   pageIndex_[i].key = key;
-  pageIndex_[i].offset = static_cast<uint16_t>(pageUsed_ / 2);
+  pageIndex_[i].offset = static_cast<uint16_t>(offset / 2);
   pageIndex_[i].uses = 1;
   pageIndex_[i].stamp = pageStamp_;
   ++newPageGlyphs_;
-  memcpy(pageData_ + pageUsed_, record, 8);
-  *image = pageData_ + pageUsed_ + 8;
-  pageUsed_ += (bytes + 1) & ~1u;
+  memcpy(stored(offset), record, 8);
+  *image = stored(offset) + 8;
+  (offset < kMoreFrom ? pageUsed_ : moreUsed_) += (bytes + 1) & ~1u;
   ++pageKeys_;
   return true;
 }
@@ -1039,10 +1224,8 @@ const uint8_t* CpFamily::pageGlyph(const SizeFile& f, uint8_t style, uint32_t cp
     ++stats_.bitmapHits;
     return g;
   }
-  const uint8_t* g = glyphRecord(f, style, cp);
-  if (g == nullptr) return nullptr;
   uint8_t record[16];
-  memcpy(record, g, 16);  // the cache slot may move on the bitmap read
+  if (!imageRecord(f, style, cp, record)) return nullptr;
   const uint32_t size = static_cast<uint32_t>(record[0]) * record[1];
   const uint8_t* packed = size > 0 ? bitmap(f, style, record) : nullptr;
   if (size > 0 && packed == nullptr) return nullptr;
@@ -1083,6 +1266,7 @@ void CpFamily::beginPageGlyphs(uint8_t* buf, size_t cap, bool keep, uint8_t* wan
 }
 
 void CpFamily::prewarmPage(const freeink::book::Page& page) {
+  lettersMissing_ = false;
   if (pageIndex_ == nullptr) return;
   // The glyphs to read. First pass: their records; second: their images,
   // each with its place in the store.
@@ -1109,9 +1293,7 @@ void CpFamily::prewarmPage(const freeink::book::Page& page) {
   size_t n = 0;
   for (uint16_t r = 0; r < page.runCount; ++r) {
     const freeink::book::PageTextRun& run = page.runs[r];
-    const SizeFile* f = pick(run.sizePx);
-    if (f == nullptr) continue;
-    const uint8_t style = resolveStyle(*f, run.styleFlags & 3);
+    const uint32_t shapedBase = run.letterSpacingQ == freeink::book::kShapedRun ? freeink::book::letterKinds::shapedBase(run.text, run.len) : 0;
     for (uint32_t i = 0; i < run.len;) {
       const auto* u = reinterpret_cast<const uint8_t*>(run.text + i);
       uint32_t cp = u[0];
@@ -1120,7 +1302,7 @@ void CpFamily::prewarmPage(const freeink::book::Page& page) {
         freeink::book::ShapedGlyph g;
         uint32_t next = i;
         if (!freeink::book::readShaped(run.text, run.len, next, &g)) break;
-        cp = freeink::book::kGlyphBase + g.glyph;
+        cp = shapedBase + g.glyph;
         k = next - i;
       } else if (u[0] >= 0xF0 && i + 3 < run.len) {
         cp = (u[0] & 0x07u) << 18 | (u[1] & 0x3Fu) << 12 | (u[2] & 0x3Fu) << 6 | (u[3] & 0x3Fu);
@@ -1135,6 +1317,11 @@ void CpFamily::prewarmPage(const freeink::book::Page& page) {
       i += k;
       if (run.rtl) cp = freeink::book::bidi::mirror(cp);
       cp = freeink::book::monoBlock::glyphFor(cp, run.styleFlags);
+      const Letter letter = letterFor(run.sizePx, run.styleFlags & 3, cp);
+      const SizeFile* f = letter.file;
+      if (f == nullptr) break;
+      cp = letter.cp;
+      const uint8_t style = resolveStyle(*f, run.styleFlags & 3);
       const uint32_t key = glyphKey(*f, style, cp);
       if (PageSlot* slot = findPageSlot(key)) {  // kept from an earlier page
         if (slot->stamp != pageStamp_) {
@@ -1160,8 +1347,36 @@ void CpFamily::prewarmPage(const freeink::book::Page& page) {
     return a.file != b.file ? a.file < b.file : a.style != b.style ? a.style < b.style : a.at < b.at;
   });
   size_t images = 0;
+  const auto place = [&](const Want want, const uint8_t* g) {
+    const Style& s = fileOf(want.file)->styles[want.style];
+    const uint16_t len = rd16(g + 8);
+    const uint32_t size = static_cast<uint32_t>(g[0]) * g[1];
+    if (size > 0 && (len == 0 || (size + 3) / 4 != len)) return;
+    uint8_t* image = nullptr;
+    if (!addPageGlyph(want.dest, g, &image) || size == 0) return;
+    // images <= the number of the glyph: the entry is free.
+    wants[images++] = {s.bitmapsAt() + rd32(g + 12), static_cast<uint32_t>(findPageSlot(want.dest)->offset) * 2u + 8, len, want.file, want.style};
+  };
   for (size_t i = 0; i < n;) {
     size_t j = i + 1;
+    if (const SizeFile* f = fileOf(wants[i].file); f->draws) {
+      // A font that draws its letters: the new ones together, then all records.
+      // prepare() keeps the records that it finds for image().
+      uint32_t index[FontFileSource::kTogether];
+      uint32_t count = 0;
+      const Want first = wants[i];
+      for (j = i; j < n && count < FontFileSource::kTogether && wants[j].file == first.file && wants[j].style == first.style; ++j) {
+        index[count++] = wants[j].at;
+      }
+      f->file->prepare(first.style, index, count);
+      for (; i < j; ++i) {
+        uint8_t record[16];
+        const Want want = wants[i];
+        if (f->file->image(want.style, want.at, record)) place(want, record);
+        else lettersMissing_ = true;
+      }
+      continue;
+    }
     while (j < n && wants[j].file == wants[i].file && wants[j].style == wants[i].style &&
            wants[j].at - wants[j - 1].at < 64 && (wants[j].at - wants[i].at + 1) * 16 <= sizeof(chunk)) {
       ++j;
@@ -1172,14 +1387,7 @@ void CpFamily::prewarmPage(const freeink::book::Page& page) {
     if (read(*f, s.glyphsAt() + first * 16, chunk, (wants[j - 1].at - first + 1) * 16, Stats::kRecords)) {
       for (size_t w = i; w < j; ++w) {
         const Want want = wants[w];
-        const uint8_t* g = chunk + (want.at - first) * 16;
-        const uint16_t len = rd16(g + 8);
-        const uint32_t size = static_cast<uint32_t>(g[0]) * g[1];
-        if (size > 0 && (len == 0 || (size + 3) / 4 != len)) continue;
-        uint8_t* image = nullptr;
-        if (!addPageGlyph(want.dest, g, &image) || size == 0) continue;
-        // images <= w: the entry is free.
-        wants[images++] = {s.bitmapsAt() + rd32(g + 12), static_cast<uint32_t>(image - pageData_), len, want.file, want.style};
+        place(want, chunk + (want.at - first) * 16);
       }
     }
     i = j;
@@ -1200,19 +1408,41 @@ void CpFamily::prewarmPage(const freeink::book::Page& page) {
     const uint32_t start = wants[i].at;
     const uint32_t len = wants[j - 1].at + wants[j - 1].len - start;
     // A single image larger than the chunk goes straight to its place.
-    uint8_t* to = len <= sizeof(chunk) ? chunk : pageData_ + wants[i].dest;
+    uint8_t* to = len <= sizeof(chunk) ? chunk : stored(wants[i].dest);
     const bool ok = read(*fileOf(wants[i].file), start, to, len, Stats::kBitmaps);
     if (!ok) keptBuf_ = nullptr;  // blank on this page; read again for the next one
     for (size_t w = i; w < j; ++w) {
-      if (!ok) memset(pageData_ + wants[w].dest, 0, wants[w].len);
-      else if (to == chunk) memcpy(pageData_ + wants[w].dest, chunk + (wants[w].at - start), wants[w].len);
+      if (!ok) memset(stored(wants[w].dest), 0, wants[w].len);
+      else if (to == chunk) memcpy(stored(wants[w].dest), chunk + (wants[w].at - start), wants[w].len);
     }
     i = j;
   }
   pageDataCap_ = pageCap_;  // the request list is no longer needed
 }
 
+// Takes the glyphs in the blocks of the heap out of the index, and frees them.
+bool CpFamily::dropMore() {
+  uint32_t kept = 0;
+  std::unique_ptr<PageSlot[]> list(new (std::nothrow) PageSlot[kPageSlots]);
+  if (list && pageIndex_ != nullptr) {
+    for (uint32_t i = 0; i < kPageSlots; ++i) {
+      if (pageIndex_[i].key != 0 && pageIndex_[i].offset * 2u < kMoreFrom) list[kept++] = pageIndex_[i];
+    }
+    memset(pageIndex_, 0, kPageSlots * sizeof(PageSlot));
+    for (uint32_t k = 0; k < kept; ++k) {
+      uint32_t i = mix(list[k].key) % kPageSlots;
+      while (pageIndex_[i].key != 0) i = (i + 1) % kPageSlots;
+      pageIndex_[i] = list[k];
+    }
+    pageKeys_ = kept;
+  }
+  for (auto& block : more_) block.reset();
+  moreUsed_ = 0;
+  return list != nullptr;
+}
+
 void CpFamily::endPageGlyphs() {
+  if (moreUsed_ > 0 && !dropMore()) keptBuf_ = nullptr;
   keptUsed_ = pageUsed_;
   keptKeys_ = pageKeys_;
   wants_ = nullptr;
@@ -1238,18 +1468,15 @@ class CpFamily::Face : public freeink::font::RasterFont {
  public:
   Face(CpFamily* family, uint8_t style) : family_(family), style_(style) {}
 
-  // The character table answers this; no glyph record is read.
   bool hasGlyph(uint32_t codepoint) const override {
-    const SharedTables* t = family_->faceTables(style_);
-    if (t == nullptr) return false;
-    if (codepoint < SharedTables::kQuick) return (t->quick[codepoint / 32] >> (codepoint % 32) & 1) != 0;
-    const SizeFile* f = family_->pick(28);
-    return f->styles[family_->resolveStyle(*f, style_)].glyphIndex(codepoint) >= 0;
+    bool found = false;
+    family_->memberFor(style_, codepoint, &found);
+    return found;
   }
   int16_t advance(uint32_t codepoint, uint16_t sizePx, uint8_t) override {
-    const SizeFile* f = family_->pick(sizePx);
+    const Letter l = family_->letterFor(sizePx, style_, codepoint);
     int16_t a = 0;
-    return f != nullptr && family_->advance16(*f, style_, codepoint, &a) ? static_cast<int16_t>((a + 8) >> 4) : 0;
+    return l.file != nullptr && family_->advance16(*l.file, style_, l.cp, &a) ? static_cast<int16_t>((a + 8) >> 4) : 0;
   }
   int16_t lineHeight(uint16_t sizePx) override {
     const SizeFile* f = family_->pick(sizePx);
@@ -1265,14 +1492,16 @@ class CpFamily::Face : public freeink::font::RasterFont {
     return family_->ligature(*family_->pick(28), style_, left, right);
   }
   int16_t kerning(uint32_t left, uint32_t right, uint16_t sizePx, uint8_t) override {
-    const SizeFile* f = family_->pick(sizePx);
-    if (f == nullptr) return 0;
-    const int v = family_->kern(*f, style_, left, right);  // 4.4 fixed point
+    const Letter a = family_->letterFor(sizePx, style_, left), b = family_->letterFor(sizePx, style_, right);
+    if (a.file == nullptr || a.file != b.file) return 0;
+    const int v = family_->kern(*a.file, style_, a.cp, b.cp);  // 4.4 fixed point
     return static_cast<int16_t>(v >= 0 ? (v + 8) >> 4 : -((-v + 8) >> 4));
   }
   const freeink::font::GlyphBitmap* rasterize(uint32_t codepoint, uint16_t sizePx) override {
-    const SizeFile* f = family_->pick(sizePx);
+    const Letter letter = family_->letterFor(sizePx, style_, codepoint);
+    const SizeFile* f = letter.file;
     if (f == nullptr) return nullptr;
+    codepoint = letter.cp;
     // From the page store when the glyph is there (or fits): the record and
     // the packed image. Else from the caches.
     uint8_t copy[16];
@@ -1280,9 +1509,7 @@ class CpFamily::Face : public freeink::font::RasterFont {
     const uint8_t* stored = record != nullptr ? record + 8 : nullptr;
     const uint8_t* packed = stored;
     if (record == nullptr) {
-      const uint8_t* g = family_->glyphRecord(*f, style_, codepoint);
-      if (g == nullptr) return nullptr;
-      memcpy(copy, g, 16);  // the cache slot may move on the bitmap read
+      if (!family_->imageRecord(*f, style_, codepoint, copy)) return nullptr;
       record = copy;
       if (record[0] && record[1]) packed = family_->bitmap(*f, style_, record);
     }
@@ -1317,43 +1544,64 @@ class CpFamily::Fine : public freeink::book::FineMetrics {
  public:
   explicit Fine(CpFamily* family) : family_(family) {}
   int32_t advance16(uint32_t codepoint, uint16_t sizePx, uint8_t styleFlags) override {
-    const SizeFile* f = family_->pick(sizePx);
+    codepoint = freeink::book::monoBlock::glyphFor(codepoint, styleFlags);
+    const Letter l = family_->letterFor(sizePx, styleFlags & 3, codepoint);
     int16_t a = 0;
-    return f != nullptr && family_->advance16(*f, styleFlags & 3, freeink::book::monoBlock::glyphFor(codepoint, styleFlags), &a) ? a : 0;  // 1/16 px
+    return l.file != nullptr && family_->advance16(*l.file, styleFlags & 3, l.cp, &a) ? a : 0;  // 1/16 px
   }
   int32_t kerning16(uint32_t left, uint32_t right, uint16_t sizePx, uint8_t styleFlags) override {
     if ((styleFlags & freeink::book::kStyleMono) != 0) return 0;
-    const SizeFile* f = family_->pick(sizePx);
-    return f != nullptr ? family_->kern(*f, styleFlags & 3, left, right) : 0;  // 4.4 fixed point = 1/16 px
+    const Letter a = family_->letterFor(sizePx, styleFlags & 3, left), b = family_->letterFor(sizePx, styleFlags & 3, right);
+    return a.file != nullptr && a.file == b.file ? family_->kern(*a.file, styleFlags & 3, a.cp, b.cp) : 0;  // 4.4 fixed point = 1/16 px
   }
   int16_t capHeight(uint16_t sizePx, uint8_t styleFlags) override {
     const SizeFile* f = family_->pick(sizePx);
     return f != nullptr ? family_->capHeight(*f, styleFlags & 3) : 0;
   }
   bool glyphExtent(uint32_t cp, uint16_t sizePx, uint8_t styleFlags, int16_t* above, int16_t* below) override {
-    const SizeFile* f = family_->pick(sizePx);
-    const uint8_t* record = f != nullptr ? family_->glyphRecord(*f, styleFlags & 3, freeink::book::monoBlock::glyphFor(cp, styleFlags)) : nullptr;
-    if (record == nullptr) return false;
+    cp = freeink::book::monoBlock::glyphFor(cp, styleFlags);
+    const Letter l = family_->letterFor(sizePx, styleFlags & 3, cp);
+    uint8_t record[16];
+    if (l.file == nullptr || !family_->imageRecord(*l.file, styleFlags & 3, l.cp, record)) return false;
     *above = rds16(record + 6);
     *below = static_cast<int16_t>(record[1] - *above);
     return true;
   }
   int shape(const char* text, uint32_t len, uint8_t before, uint8_t after, const char* language, uint16_t sizePx, uint8_t styleFlags,
             freeink::book::ShapedGlyph* out, uint32_t cap) override {
-    const SizeFile* f = family_->pick(sizePx);
+    const SizeFile* f = fileOfWord(text, len, sizePx, styleFlags);
     return f != nullptr ? family_->shape(*f, family_->resolveStyle(*f, styleFlags & 3), text, len, before, after, language, out, cap) : -1;
   }
   const freeink::book::WordList* wordList(int script) override {
+    // The layout asks for the words before it asks for a letter: the font brings the list.
+    family_->letterFor(28, 0, freeink::book::letterKinds::probe(script));
     return family_->wordList(script);
   }
   uint16_t dropCapSize(int32_t capPx, uint16_t textPx, uint8_t styleFlags) override {
     const SizeFile* text = family_->pick(textPx);
     const SizeFile* best = nullptr;
     for (const auto& f : family_->files_) {  // from small to large
-      if (text != nullptr && f->px <= text->px) continue;
+      if (f->member != 0 || (text != nullptr && f->px <= text->px)) continue;
       if (family_->capHeight(*f, styleFlags & 3) <= capPx + capPx / 32) best = f.get();
     }
     return best != nullptr ? static_cast<uint16_t>(best->px) : 0;
+  }
+  // The font of the script of a word: the same one that letterFor() gives for its glyphs.
+  const SizeFile* fileOfWord(const char* text, uint32_t len, uint16_t sizePx, uint8_t styleFlags) {
+    for (uint32_t i = 0; i < len;) {
+      const uint32_t cp = freeink::book::letterKinds::decode(text, len, i);
+      const int script = freeink::book::letterKinds::scriptOf(cp);
+      if (script >= 0) return family_->letterFor(sizePx, styleFlags & 3, freeink::book::letterKinds::shapedFonts(script)).file;
+    }
+    return family_->pick(sizePx);
+  }
+  bool otherMetrics(uint32_t cp, uint16_t sizePx, uint8_t styleFlags, int16_t* above, int16_t* below) override {
+    const SizeFile* f = family_->letterFor(sizePx, styleFlags & 3, cp).file;
+    if (f == nullptr || f->member == 0) return false;
+    const Style& s = f->styles[family_->resolveStyle(*f, styleFlags & 3)];
+    *above = s.ascender;
+    *below = static_cast<int16_t>(-s.descender);
+    return true;
   }
   bool startsLigature(uint32_t codepoint) override {
     for (uint8_t s = 0; s < 4; ++s) {
@@ -1404,27 +1652,35 @@ struct CpFamily::Shaping {
 
   // Shaped words: the layout asks for each word at least twice (its width,
   // then its glyphs), and texts repeat their words.
-  static constexpr uint32_t kSets = 128, kGlyphs = 1024;
+  // With little memory the store is smaller: a word is shaped again more often.
+  static constexpr uint32_t kSets = 128, kGlyphsMost = 1024, kGlyphsLeast = 320;
   struct Kept {
     uint32_t hash[2] = {};
     uint32_t at = 0;  // counts on over the end of `glyphs`: old words are overwritten
     uint8_t count = 0;
   } kept[kSets][2];
-  freeink::book::ShapedGlyph glyphs[kGlyphs];
-  uint32_t next = kGlyphs;
+  std::unique_ptr<freeink::book::ShapedGlyph[]> glyphs;
+  uint32_t glyphRoom = 0;  // in `glyphs`
+  uint32_t next = 0;
+  bool init(bool small) {
+    glyphRoom = small ? kGlyphsLeast : kGlyphsMost;
+    next = glyphRoom;
+    glyphs.reset(new (std::nothrow) freeink::book::ShapedGlyph[glyphRoom]);
+    return glyphs != nullptr;
+  }
   Kept* find(const uint32_t* hash) {
     for (Kept& k : kept[hash[0] % kSets]) {
-      if (k.count > 0 && k.hash[0] == hash[0] && k.hash[1] == hash[1] && next - k.at <= kGlyphs) return &k;
+      if (k.count > 0 && k.hash[0] == hash[0] && k.hash[1] == hash[1] && next - k.at <= glyphRoom) return &k;
     }
     return nullptr;
   }
   void keep(const uint32_t* hash, const freeink::book::ShapedGlyph* from, uint32_t n) {
     if (n == 0 || n > 64) return;
-    if (next % kGlyphs + n > kGlyphs) next += kGlyphs - next % kGlyphs;
+    if (next % glyphRoom + n > glyphRoom) next += glyphRoom - next % glyphRoom;
     Kept* set = kept[hash[0] % kSets];
     Kept& k = set[0].count == 0 || set[0].at < set[1].at ? set[0] : set[1];
     k = Kept{{hash[0], hash[1]}, next, static_cast<uint8_t>(n)};
-    std::copy(from, from + n, glyphs + next % kGlyphs);
+    std::copy(from, from + n, glyphs.get() + next % glyphRoom);
     next += n;
   }
   void forget() {
@@ -1481,7 +1737,7 @@ bool CpFamily::addWords(std::unique_ptr<FontFileSource> file) {
     return false;
   }
   for (uint32_t k = 0; k < parts; ++k) w->keys[k] = rd32(head + 16 + 4 * k);
-  fingerprint_ = (fingerprint_ ^ w->bytes) * 16777619u;  // other line ends
+  if (adding_ == 0) fingerprint_ = (fingerprint_ ^ w->bytes) * 16777619u;  // other line ends
   file->release();
   w->file = std::move(file);
   words_.push_back(std::move(w));
@@ -1529,7 +1785,10 @@ int CpFamily::shape(const SizeFile& f, uint8_t style, const char* text, uint32_t
   using freeink::book::ShapedGlyph;
   const Style& st = f.styles[style & 3];
   if (st.shapingAt == 0) return -1;
-  if (shaping_ == nullptr) shaping_.reset(new (std::nothrow) Shaping());
+  if (shaping_ == nullptr) {
+    shaping_.reset(new (std::nothrow) Shaping());
+    if (shaping_ != nullptr && !shaping_->init(memoryLeft_ != nullptr && memoryLeft_() < kMemoryForWords)) shaping_.reset();
+  }
   if (shaping_ == nullptr) return tablesMissing_ = true, -1;
   Shaping& s = *shaping_;
   constexpr uint32_t kHead = 20;
@@ -1563,7 +1822,7 @@ int CpFamily::shape(const SizeFile& f, uint8_t style, const char* text, uint32_t
   mix(after);
   for (uint32_t i = 0; i < len; ++i) mix(static_cast<uint8_t>(text[i]));
   if (const Shaping::Kept* k = s.find(hash); k != nullptr && k->count <= cap) {
-    std::copy_n(s.glyphs + k->at % Shaping::kGlyphs, k->count, out);
+    std::copy_n(s.glyphs.get() + k->at % s.glyphRoom, k->count, out);
     ++stats_.shapedKept;
     return k->count;
   }
@@ -1671,13 +1930,13 @@ int CpFamily::shapeNew(const SizeFile& f, const Style& st, const char* text, uin
   return static_cast<int>(n);
 }
 
-CpFamily::CpFamily() = default;  // each cache is made on its first use
+CpFamily::CpFamily() { std::fill(std::begin(memberOf_), std::end(memberOf_), kNotAsked); }  // each cache is made on its first use
 CpFamily::~CpFamily() {
   for (ClassTables* c : classTables_) delete c;
 }
 
 bool CpFamily::addFile(const std::string& name, std::unique_ptr<FontFileSource> file) {
-  if (file == nullptr || files_.size() >= 32) return false;
+  if (file == nullptr || files_.size() >= 60) return false;
   auto f = std::make_unique<SizeFile>();
   uint8_t head[32];
   if (file->readAt(0, head, 32) != 32 || memcmp(head, "CPFONT\0\0", 8) != 0 || rd16(head + 8) != 4) return false;
@@ -1707,15 +1966,20 @@ bool CpFamily::addFile(const std::string& name, std::unique_ptr<FontFileSource> 
     st.shapingAt = rd32(t + 28);
   }
   if (!f->styles[0].present()) return false;
-  smallCaps_ = smallCaps_ && (f->flags & 0x0002) != 0;
-  fingerprint_ = (fingerprint_ ^ file->size()) * 16777619u;
-  fingerprint_ = (fingerprint_ ^ static_cast<uint32_t>(f->pt)) * 16777619u;
+  f->member = adding_;
+  if (f->member == 0) smallCaps_ = smallCaps_ && (f->flags & 0x0002) != 0;
+  if (f->member == 0) {  // the backup fonts: kindsPrint()
+    fingerprint_ = (fingerprint_ ^ file->size()) * 16777619u;
+    fingerprint_ = (fingerprint_ ^ static_cast<uint32_t>(f->pt)) * 16777619u;
+  }
+  f->draws = file->drawsImages();
   f->file = std::move(file);
   files_.push_back(std::move(f));
   return true;
 }
 
 bool CpFamily::finish(std::string* error) {
+  if (adding_ != 0) return true;  // endBackup() does it
   if (files_.empty()) {
     if (error != nullptr) *error = "no .cpfont v4 files";
     smallCaps_ = false;
@@ -1724,7 +1988,7 @@ bool CpFamily::finish(std::string* error) {
   std::sort(files_.begin(), files_.end(), [](const auto& a, const auto& b) { return a->px < b->px; });
   for (size_t i = 0; i < files_.size(); ++i) files_[i]->id = static_cast<uint8_t>(i);
   for (Picked& p : picked_) p = {};
-  for (uint8_t s = 0; s < 4; ++s) faces_.push_back(std::make_unique<Face>(this, s));
+  for (uint8_t s = 0; s < 4 && faces_.size() < 4; ++s) faces_.push_back(std::make_unique<Face>(this, s));
   return true;
 }
 
@@ -1780,26 +2044,27 @@ bool CpFamily::loadDir(const std::string& dir, std::string* error) {
 int16_t CpFamily::capHeight(const SizeFile& f, uint8_t style) {
   int16_t& kept = f.capHeight[style];
   if (kept == 0) {
-    const uint8_t* record = glyphRecord(f, style, 'H');
-    kept = record != nullptr ? rds16(record + 6) : 0;
+    uint8_t record[16];
+    kept = imageRecord(f, style, 'H', record) ? rds16(record + 6) : 0;
   }
   return kept;
 }
 
 // The nearest file, but at most 10 % too large: a letter that is a little too
 // small is less visible than one that is too large. None: the smallest file.
-const CpFamily::SizeFile* CpFamily::pick(uint16_t sizePx) const {
+const CpFamily::SizeFile* CpFamily::pick(uint16_t sizePx, uint8_t member) const {
   // Asked for every character, with two sizes in turn (the text's and 28).
   for (const Picked& p : picked_) {
-    if (p.sizePx == sizePx && p.file != nullptr) return p.file;
+    if (p.sizePx == sizePx && p.member == member && p.file != nullptr) return p.file;
   }
   const SizeFile* best = nullptr;
   for (const auto& f : files_) {
+    if (f->member != member) continue;
     if (best != nullptr && f->px * 10 > sizePx * 11) continue;  // files_ is sorted: the first one is the smallest
     if (best == nullptr || std::abs(f->px - sizePx) <= std::abs(best->px - sizePx)) best = f.get();
   }
-  picked_[nextPicked_] = {sizePx, best};
-  nextPicked_ = static_cast<uint8_t>((nextPicked_ + 1) % 4);
+  picked_[nextPicked_] = {sizePx, member, best};
+  nextPicked_ = static_cast<uint8_t>((nextPicked_ + 1) % 8);
   return best;
 }
 
@@ -1810,7 +2075,7 @@ int CpFamily::pickedPx(uint16_t sizePx) const {
 
 bool CpFamily::hasSizePx(uint16_t sizePx) const {
   for (const auto& f : files_) {
-    if (f->px == sizePx) return true;
+    if (f->member == 0 && f->px == sizePx) return true;
   }
   return false;
 }
