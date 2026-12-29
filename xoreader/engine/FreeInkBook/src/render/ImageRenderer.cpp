@@ -189,6 +189,7 @@ bool initScaler(RowScaler& scaler, Arena& scratch) {
 uint8_t rgbaToGray(const uint8_t rgba[4]) {
   const int32_t gray =
       (rgba[0] * 299 + rgba[1] * 587 + rgba[2] * 114) / 1000;
+  if (rgba[3] == 255) return static_cast<uint8_t>(gray);
   // Blend over white (e-paper background).
   return static_cast<uint8_t>(255 - ((255 - gray) * rgba[3]) / 255);
 }
