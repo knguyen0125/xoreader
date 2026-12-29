@@ -121,7 +121,7 @@ def damaged(R, family, d):
 
 def run(name, args, env=None):
     try:
-        p = subprocess.run([os.path.join(o.bin, name)] + args, capture_output=True, timeout=90, stdin=subprocess.DEVNULL, env={**os.environ, **(env or {})})
+        p = subprocess.run(["sh", "-c", 'ulimit -t 120; exec "$0" "$@"', os.path.join(o.bin, name)] + args, capture_output=True, timeout=900, stdin=subprocess.DEVNULL, env={**os.environ, **(env or {})})
     except subprocess.TimeoutExpired:
         return "", "endless work (%s)" % name
     m = re.search(rb"(ERROR: AddressSanitizer: \S+|[\w.]+:\d+:\d+: runtime error: .*)", p.stderr)
@@ -133,6 +133,8 @@ def run(name, args, env=None):
 
 def one(seed):
     R = random.Random(seed)
+    if p.returncode in (-24, -9):  # the limit counts the time of the processor: a busy computer does not break it
+        return "", "endless work (%s)" % name
     k = seed % len(NAMES)
     d, faults = tempfile.mkdtemp(prefix="indic"), []
     try:

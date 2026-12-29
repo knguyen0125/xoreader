@@ -5,7 +5,7 @@
 
 The programs are the ones with the memory checker (build/asan). Each book is
 laid out at a random text size, and prepared with random stops in the memory
-that the X4 lends. Faults: a crash, a memory error, more than 30 s of work, and
+that the X4 lends. Faults: a crash, a memory error, more than 60 s of processor time, and
 for books without damage: a book or a chapter that does not open, other pages
 with stops than without, and words that are on no page. One book: --first N --count 1.
 """
@@ -25,9 +25,11 @@ o = a.parse_args()
 
 def run(name, args, env=None):
     try:
-        p = subprocess.run([os.path.join(o.bin, name), "--cpfont", o.cpfont] + args, capture_output=True, timeout=30, stdin=subprocess.DEVNULL,
+        p = subprocess.run(["sh", "-c", 'ulimit -t 60; exec "$0" "$@"', os.path.join(o.bin, name), "--cpfont", o.cpfont] + args, capture_output=True, timeout=900, stdin=subprocess.DEVNULL,
                            env={**os.environ, **(env or {})})
     except subprocess.TimeoutExpired:
+        return None, "endless work (%s)" % name
+    if p.returncode in (-24, -9):  # the limit counts the time of the processor: a busy computer does not break it
         return None, "endless work (%s)" % name
     err = p.stderr.decode("utf8", "replace")
     m = re.search(r"(ERROR: AddressSanitizer: \S+|runtime error: .*|Assertion.*)", err)

@@ -1,10 +1,25 @@
 #!/bin/sh
-# XOReader regression tests: build, CSS probe, built-in sheet check, and
-# page renders compared with the references in tests/golden.
+# XOReader tests. The quick loop is for each commit, the full suite for the end
+# of work on the engine and before a push.
 #
-#   ./test.sh            # run all checks; exit 1 when a page or count changed
-#   ./test.sh --update   # write new references after an intended change
-#                        # (look at the changed pages first: out/test/changed/)
+#   ./test.sh              # quick: only the groups that the changed files need
+#   ./test.sh GROUP...     # these groups: engine, fonts, library, card, stress
+#   ./test.sh --full       # all groups
+#   ./test.sh --update     # write new references after an intended change
+#                          # (look at the changed pages first: out/test/changed/)
+#   ./test.sh --groups FILE...   # only says which groups these files need
+#
+# Groups:
+#   engine    build, CSS, pages compared with the references, places of words,
+#             notes, the memory set-up of the X4
+#   fonts     the font builder, and the font in the firmware
+#   library   authors, series, corrections, progress, the next book; updates
+#   card      the repairs of the SD card library, font files in one piece
+#   stress    random and damaged books, the memory checker, random stops,
+#             pictures against Pillow, other programs for the scripts (with "engine")
+#
+# Changed files: against the last commit, or the last commit itself when nothing
+# is changed. A file that no rule knows needs "engine".
 #
 # References:
 #   tests/golden/feature/*.png   every page of the SE feature book (AA off)
@@ -24,10 +39,58 @@ cd "$ROOT"
 GOLD="$ROOT/tests/golden"
 OUT="$ROOT/out/test"
 UPDATE=0
-[ "$1" = "--update" ] && UPDATE=1
+START="$(date +%s)"
+
+# The groups for one file, from the folder of the repository.
+groups_of() {
+  case "$1" in
+    *.md | docs/* | xoreader/decisions/* | xoreader/scripts/x4-* | xoreader/scripts/stage-x4-sd.sh | .claude/* | .github/*) ;;
+    xoreader/fonts/* | test/xo_flash_font/* | src/activities/reader/XoFlashFont* | src/activities/reader/XoNotoExtra.h | lib/EpdFont/*) echo fonts ;;
+    xoreader/engine/font/*) echo engine fonts ;;
+    lib/XoLibrary/* | lib/LibraryIndex/* | test/xo_library/* | test/library_builder/* | test/xo_release/* | src/network/XoRelease.h) echo library ;;
+    lib/Utf8/* | lib/expat/*) echo library fonts ;;
+    scripts/sdfat_patches/* | scripts/patch_sdfat.py | test/xo_sdfat/* | src/activities/reader/XoOnePiece.h) echo card ;;
+    lib/OtShaper/* | freeink-sdk | freeink-sdk/*) echo engine ;;
+    # The rest of the firmware has no test here: build it.
+    src/* | lib/* | test/* | scripts/* | platformio.ini) ;;
+    *) echo engine ;;
+  esac
+}
+groups_for() { while IFS= read -r f; do [ -z "$f" ] || groups_of "$f"; done | tr ' ' '\n' | sort -u | tr '\n' ' '; }
+
+ALL="engine fonts library card stress"
+WHY=""
+BUILD_TOO=""
+case "${1:-}" in
+  --update) UPDATE=1; GROUPS_ON="engine fonts" ;;
+  --full) GROUPS_ON="$ALL" ;;
+  --groups) shift; printf '%s\n' "$@" | groups_for; echo; exit 0 ;;
+  "")
+    changed_files="$(cd "$ROOT/.." && { git diff --name-only HEAD; git ls-files --others --exclude-standard; })"
+    WHY="changed files"
+    [ -n "$changed_files" ] || { changed_files="$(cd "$ROOT/.." && git diff --name-only HEAD~1 HEAD)"; WHY="files of the last commit"; }
+    GROUPS_ON="$(echo "$changed_files" | groups_for)"
+    ! echo "$changed_files" | grep -q '^src/\|^lib/\|^platformio' || BUILD_TOO=1
+    WHY="$(echo "$changed_files" | wc -l | tr -d ' ') $WHY"
+    ;;
+  *)
+    for g in "$@"; do
+      case " $ALL " in *" $g "*) ;; *) echo "no group \"$g\": $ALL" >&2; exit 2 ;; esac
+    done
+    GROUPS_ON="$*"
+    ;;
+esac
+on() { case " $GROUPS_ON " in *" $1 "*) return 0 ;; esac; return 1; }
+if on stress && ! on engine; then GROUPS_ON="engine $GROUPS_ON"; fi  # it uses its programs and books
+echo "groups: ${GROUPS_ON:-none}${WHY:+ ($WHY)}"
+
+# The engine that passed the full suite: its files as one number.
+PASSED="$ROOT/out/full-passed.txt"
+ENGINE_NOW="$(find engine sim -type f -print0 | sort -z | xargs -0 shasum | shasum | cut -c1-40)"
 FEATURE="$ROOT/build/se-features/test-author_xoreader-feature-test.epub"
 fail=0
 
+if on engine; then
 echo "== build"
 mkdir -p "$ROOT/out"
 scripts/build.sh >/dev/null
@@ -45,6 +108,7 @@ if [ -n "$used" ]; then
   fail=1
 else
   echo "   no header of the firmware"
+fi
 fi
 
 # The memory checker finds writes outside a block, which a normal host run
@@ -73,13 +137,16 @@ else
 fi
   return "$bad"
 }
-memory_checker >"$ROOT/out/memory-checker.txt" 2>&1 &
-checker=$!
+if on stress; then
+  memory_checker >"$ROOT/out/memory-checker.txt" 2>&1 &
+  checker=$!
+fi
 
+FONTS="--reading 12,14,16,18 XO-Bitter XO-NotoSans"
 # The font builder: its own tests, and some files built again must be the
 # references. The pages below need the same fonts in out/fonts.
+if on engine || on fonts; then
 echo "== fonts"
-FONTS="--reading 12,14,16,18 XO-Bitter XO-NotoSans"
 fonts/build.sh $FONTS >"$ROOT/out/fonts.txt" || { cat "$ROOT/out/fonts.txt"; exit 1; }
 [ "$UPDATE" = 0 ] || (cd out/fonts && shasum -a 256 XO-Bitter/*.cpfont XO-NotoSans/*.cpfont) >"$GOLD/fonts.sha256"
 if (cd out/fonts && shasum -a 256 -c "$GOLD/fonts.sha256") >"$ROOT/out/fonts.txt" 2>&1; then
@@ -89,8 +156,10 @@ else
   echo "   out/fonts is not the reference: delete out/fonts/XO-Bitter and out/fonts/XO-NotoSans, and run this test again"
   fail=1
 fi
+fi
+
 # The Noto Sans in the firmware, as the engine reads it (only next to CrossPoint).
-if [ -x "$ROOT/../test/xo_flash_font/run.sh" ]; then
+if on fonts && [ -x "$ROOT/../test/xo_flash_font/run.sh" ]; then
   echo "== font in the firmware"
   FLASH="$ROOT/out/flash-font"
   rm -rf "$FLASH" && mkdir -p "$FLASH"
@@ -119,9 +188,12 @@ font_builder() {
   fi
   return "$bad"
 }
-font_builder >"$ROOT/out/font-builder.txt" 2>&1 &
-fontjob=$!
+if on fonts; then
+  font_builder >"$ROOT/out/font-builder.txt" 2>&1 &
+  fontjob=$!
+fi
 
+if on engine; then
 echo "== built-in stylesheet"
 scripts/gen-builtin-sheet.sh --check
 
@@ -138,7 +210,9 @@ build/xo/bin/prepare-plan || fail=1
 echo "== hyphenation"
 c++ -std=c++17 -O1 -Wall -Wextra -Iengine/FreeInkBook/include tests/hyphenation/words.cpp build/xo/obj/Hyphenator.o build/xo/obj/Languages.o -o build/xo/bin/hyph-words
 build/xo/bin/hyph-words || fail=1
+fi
 
+if on stress; then
 echo "== text from right to left"
 if [ -f out/unicode/BidiTest.txt ]; then
   c++ -std=c++17 -O2 -Wall -Wextra -fsanitize=address,undefined -Iengine/FreeInkBook/include tests/bidi/bidi.cpp engine/FreeInkBook/src/text/Bidi.cpp -o build/xo/bin/bidi &&
@@ -146,7 +220,9 @@ if [ -f out/unicode/BidiTest.txt ]; then
 else
   echo "   NOT TESTED: no test files of Unicode. Get them once: tests/bidi/get.sh"
 fi
+fi
 
+if on engine; then
 echo "== letters with separate marks"
 tests/marks/run.sh out/fonts/XO-Bitter out/fonts/XO-NotoSans || fail=1
 python3 -I tests/fractions.py || fail=1
@@ -154,8 +230,10 @@ python3 -I tests/clippings.py || fail=1
 
 echo "== formulas"
 python3 -I tests/formulas.py || fail=1
-python3 -I tests/formulas.py --strange 60 --seed 1 || fail=1
+! on stress || python3 -I tests/formulas.py --strange 60 --seed 1 || fail=1
+fi
 
+if on stress; then
 # What pictures show, against Pillow. Every picture of a library: --books LIST.
 echo "== pictures"
 PILLOW="$ROOT/out/font-venv/bin/python"
@@ -164,27 +242,31 @@ if "$PILLOW" -c "import PIL" 2>/dev/null; then
 else
   echo "   NOT TESTED: no Pillow. Install it once: python3 -m venv out/font-venv && out/font-venv/bin/pip install pillow"
 fi
+fi
 
 # The card library of the firmware, on FAT32 images with reserved bits in the table.
-if [ -d "$ROOT/../.pio/libdeps/xoreader/SdFat" ]; then
+if on card && [ -d "$ROOT/../.pio/libdeps/xoreader/SdFat" ]; then
   echo "== SD card library"
   "$ROOT/../test/xo_sdfat/run.sh" "" "1 2 3" || fail=1
 fi
-if [ -x "$ROOT/../test/xo_release/run.sh" ]; then
+if on library && [ -x "$ROOT/../test/xo_release/run.sh" ]; then
   echo "== updates"
   "$ROOT/../test/xo_release/run.sh" || fail=1
 fi
-if [ -x "$ROOT/../test/xo_library/run.sh" ] && ls -d "$ROOT"/../.pio/libdeps/*/ArduinoJson/src >/dev/null 2>&1; then
+if on library && [ -x "$ROOT/../test/xo_library/run.sh" ] && ls -d "$ROOT"/../.pio/libdeps/*/ArduinoJson/src >/dev/null 2>&1; then
   echo "== library: authors, series, corrections"
   "$ROOT/../test/xo_library/run.sh" 30 || fail=1
 fi
 
+if on engine; then
 # The shaper is CrossPoint's lib/OtShaper with our changes (engine/shaper/changes.patch)
 # and OtSea*. When CrossPoint changes its files, apply the patch to the new ones.
 echo "== scripts that need shaping"
 if [ -d "$ROOT/../lib/OtShaper" ]; then
   tests/indic/shaper-patch.sh | cmp -s - engine/shaper/changes.patch || { echo "   engine/shaper is not lib/OtShaper with changes.patch: see tests/indic/shaper-patch.sh"; fail=1; }
 fi
+fi
+if on stress; then
 if [ -d out/indic-fonts/NotoSerifSinhala ] && [ -f out/indic-fonts/NotoSerifKhmer/khmer.words ] && [ -d out/indic-fonts/NotoNaskhArabic ]; then
   for t in shape word_ends; do
     c++ -std=c++17 -O1 -Iengine/FreeInkBook/include -Iengine/font -Iengine/shaper -I../freeink-sdk/libs/font/FreeInkFont/include "tests/indic/$t.cpp" \
@@ -195,7 +277,9 @@ if [ -d out/indic-fonts/NotoSerifSinhala ] && [ -f out/indic-fonts/NotoSerifKhme
 else
   echo "   NOT TESTED: no fonts. Build them once: scripts/build-indic-fonts.sh"
 fi
+fi
 
+if on engine; then
 echo "== CSS probe"
 rm -rf "$OUT"
 mkdir -p "$OUT/renders"
@@ -278,7 +362,6 @@ if [ "$UPDATE" = 1 ]; then
   cp "$OUT/pages.sha256" "$GOLD/pages.sha256"
   cp "$OUT/counts.tsv" "$GOLD/counts.tsv"
   echo "== references updated in tests/golden"
-  wait "$checker" || { cat "$ROOT/out/memory-checker.txt"; fail=1; }
   wait "$fontjob" || { cat "$ROOT/out/font-builder.txt"; fail=1; }
   exit "$fail"
 fi
@@ -311,11 +394,15 @@ fi
 
 echo "== page check"
 tests/page-check.sh || fail=1
+fi
 
+if on fonts; then
 echo "== font builder"
 wait "$fontjob" || fail=1
 cat "$ROOT/out/font-builder.txt"
+fi
 
+if on stress; then
 echo "== memory checker (CrossPoint set-up)"
 wait "$checker" || fail=1
 cat "$ROOT/out/memory-checker.txt"
@@ -351,8 +438,10 @@ rm -rf "$OUT/crosspoint.txt"
 echo "$crossbooks$FEATURE" | tr '\n' '\0' | xargs -0 scripts/check-crosspoint.sh --pages 2 >"$OUT/crosspoint.txt"
 if grep -v '^PASS' "$OUT/crosspoint.txt"; then
   fail=1
+fi
 else
   echo "   $(wc -l <"$OUT/crosspoint.txt" | tr -d ' ') books: every page the same as in the normal set-up"
+if on engine; then
 fi
 
 # Chapters prepared in the background, with a stop at any moment.
@@ -361,8 +450,10 @@ echo "$crossbooks$FEATURE" | tr '\n' '\0' | XO_INTERRUPT=5 xargs -0 scripts/chec
 echo "$FEATURE" | tr '\n' '\0' | XO_NO_SWAP=1 XO_INTERRUPT=6 xargs -0 scripts/check-crosspoint.sh --pages 2 >"$OUT/interrupt6.txt" &
 echo "$FEATURE" | tr '\n' '\0' | XO_LOW_MEMORY=1 XO_INTERRUPT=7 xargs -0 scripts/check-crosspoint.sh --pages 2 >"$OUT/interrupt7.txt" &
 wait
+fi
 cat "$OUT"/interrupt[567].txt >"$OUT/interrupt.txt"
 if grep -v '^PASS' "$OUT/interrupt.txt"; then
+if on stress; then
   fail=1
 else
   echo "   $(wc -l <"$OUT/interrupt.txt" | tr -d ' ') books: every page the same"
@@ -374,7 +465,10 @@ for turn in inverted landscape landscape-inverted; do
 done
 wait
 if [ "$(cat "$OUT"/turn-*.txt | grep -c '1-bit frames: 0 pixels differ')" = 3 ]; then
+fi
   echo "   landscape and upside down: every frame the same as its page"
+if on engine; then
+echo "== the X4 held in each way"
 else
   echo "   landscape or upside down: frames differ ($OUT/turn-*.txt)"
   fail=1
@@ -386,8 +480,10 @@ for size in 14 16 12; do
   build/xo/bin/xo-render --crosspoint --interrupt 3 --no-png --size $size --out "$OUT/settings/out" \
     --cache "$OUT/settings/cache" "$FEATURE" >"$OUT/settings-$size.txt" 2>&1 || fail=1
 done
+fi
 generations="$(find "$OUT/settings/cache" -name '[0-9]*.p*' | sed -E 's|.*/([0-9a-f]{8})/[^/]*$|\1|' | sort -u | wc -l | tr -d ' ')"
 if [ "$generations" = 1 ]; then
+if on stress; then
   echo "   old settings: their pages are deleted"
 else
   echo "   old settings: page files of $generations settings are left"
@@ -400,9 +496,11 @@ echo "== notes and panels"
 P="$OUT/panel"
 mkdir -p "$P"
 printf '%s' "$panelbooks" >"$P/books.txt"
+fi
 echo "$FEATURE" >>"$P/books.txt"
 echo "$CSS21" >>"$P/books.txt"
 n=0
+if on engine; then
 while IFS= read -r book; do
   [ -n "$book" ] || continue
   n=$((n + 1))
@@ -413,8 +511,10 @@ build/xo/bin/xo-panel --anchors --limit 60 --out "$P/anchors2" "$(sed -n 1p "$P/
 for kind in html txt; do
   build/xo/bin/xo-panel --text "$ROOT/tests/panel/definition.$kind" --out "$P/$kind" "$FEATURE" >"$P/$kind.txt" 2>&1 &
 done
-build/asan/bin/xo-panel --notes --out "$P/asan" "$FEATURE" >"$P/asan1.txt" 2>&1 &
-build/asan/bin/xo-panel --text "$ROOT/tests/panel/definition.html" --out "$P/asan2" "$FEATURE" >"$P/asan2.txt" 2>&1 &
+if on stress; then
+  build/asan/bin/xo-panel --notes --out "$P/asan" "$FEATURE" >"$P/asan1.txt" 2>&1 &
+  build/asan/bin/xo-panel --text "$ROOT/tests/panel/definition.html" --out "$P/asan2" "$FEATURE" >"$P/asan2.txt" 2>&1 &
+fi
 wait
 # The place of every word in the source: the reading position, clippings and
 # the KOReader sync use it.
@@ -437,7 +537,7 @@ for f in "$P/anchors.txt" "$P/anchors2.txt"; do
   tail -1 "$f" | sed 's/^/   /'
   grep -q "anchors: .* 0 missing" "$f" || fail=1
 done
-grep -q "AddressSanitizer\|runtime error" "$P"/asan*.txt && { echo "   memory checker: errors in $P/asan*.txt"; fail=1; }
+on stress && grep -q "AddressSanitizer\|runtime error" "$P"/asan*.txt && { echo "   memory checker: errors in $P/asan*.txt"; fail=1; }
 (cd "$P" && for kind in html txt; do for f in "$kind"/*.png; do echo "$kind$(basename "$f" .png) $(shasum -a 256 <"$f" | cut -c1-64)"; done; done) >"$P/text.sha256"
 if [ "$UPDATE_PANEL" = 1 ] || [ ! -f "$GOLD/panel.sha256" ]; then
   cp "$P/text.sha256" "$GOLD/panel.sha256"
@@ -452,10 +552,12 @@ fi
 echo "== book with many files"
 MANY="$OUT/many"
 mkdir -p "$MANY"
+fi
 python3 -I tests/many-files/make.py "$MANY/many-files.epub"
 many() {  # NAME TABLES [options]
   name="$1"
   tables="$2"
+if on stress; then
   shift 2
   XO_PAGE_TRACE=1 XO_FONT_TABLES="$tables" build/xo/bin/xo-render "$@" --size 9 --pages 3 --out "$MANY/$name" \
     --cache "$MANY/$name-cache" "$MANY/many-files.epub" >"$MANY/$name.txt" 2>&1 || true
@@ -522,8 +624,18 @@ grep -q '(0 ok, 131 failed)' "$MANY/no-table.txt" && [ -z "$(find "$MANY/no-tabl
   { echo "   pages without kerning were saved"; fail=1; }
 
 if [ "$fail" = 0 ]; then
-  echo "== PASS"
+  echo "== PASS in $(($(date +%s) - START)) s"
 else
-  echo "== FAIL (after an intended change: look at the pages, then ./test.sh --update)"
+  echo "== FAIL (after an intended change of pages: look at them, then ./test.sh --update)"
 fi
 exit "$fail"
+fi
+[ -z "$BUILD_TOO" ] || echo "Files of the firmware changed: build it too (pio run -e xoreader)."
+skipped=""
+for g in $ALL; do on "$g" || skipped="$skipped $g"; done
+[ -z "$skipped" ] || echo "not run:$skipped"
+if [ -z "$skipped" ] && [ "$fail" = 0 ]; then
+  echo "$ENGINE_NOW" >"$PASSED"
+elif [ "$(cat "$PASSED" 2>/dev/null)" != "$ENGINE_NOW" ]; then
+  echo "This engine has not passed the full suite: ./test.sh --full at the end of the work, and before a push."
+fi
