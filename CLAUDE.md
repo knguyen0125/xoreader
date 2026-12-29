@@ -328,6 +328,13 @@ Found by the page check (643 EPUB files; pages with the fault at 10 / 14 / 20 pt
 - **A line ends although the next word fits** ("early", 305 / 996 / 2,246; before 1,145 / 2,946 / 5,685): the rest is not examined.
 - Small: text over a border ("onimage", 129 / 190 / 635), one word alone on a line (1 / 19 / 262), a frame some pixels below the page (15 / 63 / 2,273). No blank page is left (before 9 / 33 / 50).
 
+**Speed and memory (measured 2026-12-30, deferred by Human: fast enough for now).** An English page turn takes about 575 ms: draw 30, upload 40, panel 505. Of 252 KB of heap, 102 KB are free while an English page shows. The rest: frame buffer 48, tasks 34 (most of it never used), work block 25, small blocks 18. Ideas, in the sequence of their use:
+
+- Smaller stacks for `esp_timer` (0.3 of 4.6 KB in use), the timer service and the idle task, and `CONFIG_HEAP_POISONING_DISABLED`: about 8-10 KB. The lowest moment with several scripts is 17-21 KB, so this comes first.
+- Draw the letters of Chinese pages earlier (up to 4 s for a page with many new ones), and a new TTF size in Text Settings faster (1.3-1.7 s).
+- `FREEINK_X4_FAST_DU_SHORTCUT`: about 80 ms less for each refresh. The SDK has it off after reports of ghosting, because it does not load the temperature. Only as a setting, after days of reading. The display bus at 20 MHz: about 20 ms.
+- System code from IRAM to flash (`CONFIG_RINGBUF_PLACE_FUNCTIONS_INTO_FLASH` and others): each KB goes to the heap.
+
 New after the night of 2026-12-22:
 
 - **Wrong places of words in very strange combinations** (stress test: list numbers in `<pre>`, one letter for each line with `::before`): the words show, but a bookmark or a clipping there is some characters off.
