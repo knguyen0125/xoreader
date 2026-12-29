@@ -263,6 +263,8 @@ class ChapterLayout {
 // the arenas after abort()/completion.
 class ChapterLayoutSession {
  public:
+  static constexpr uint32_t kParkedBlocks = 6;  // see abandon()
+
   ChapterLayoutSession() = default;
   ~ChapterLayoutSession() { abort(); }
   ChapterLayoutSession(const ChapterLayoutSession&) = delete;
@@ -323,7 +325,7 @@ class ChapterLayoutSession {
   void* countingSink_ = nullptr;  // CountingSink, placement-new'd in the arena
   uint64_t bytesTotal_ = 0;
   State state_ = State::Idle;
-  void* parkedHeap_[2] = {nullptr, nullptr};  // the engine's own heap blocks, while parked
+  void* parkedHeap_[kParkedBlocks] = {};  // the engine's own heap blocks, while parked
 };
 
 }  // namespace book

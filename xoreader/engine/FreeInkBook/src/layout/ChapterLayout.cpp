@@ -786,8 +786,18 @@ class LayoutEngine : public XmlHandler {
   }
 
   void setBufferArena(Arena* arena) { bufArena_ = arena; }
-  void* styleHeap() const { return styleHeap_; }
-  void* styleSheetHeap() const { return styleSheetHeap_; }
+  // The heap blocks of the engine, for a layout that is dropped while its own
+  // memory is in the swap file: then no destructor can run. A new block of the
+  // engine must be in this list, or 4 KB are lost with each such drop.
+  void heapBlocks(void* (&out)[ChapterLayoutSession::kParkedBlocks]) const {
+    void* const all[] = {styleHeap_, styleSheetHeap_, words_, indic_, dirMarks_, math_.get()};
+    static_assert(sizeof(all) == sizeof(out), "every block has its place");
+    memcpy(out, all, sizeof(all));
+  }
+  static void freeHeapBlocks(void* const (&blocks)[ChapterLayoutSession::kParkedBlocks]) {
+    for (uint32_t k = 0; k + 1 < ChapterLayoutSession::kParkedBlocks; ++k) free(blocks[k]);
+    delete[] static_cast<MathLevel*>(blocks[ChapterLayoutSession::kParkedBlocks - 1]);
+  }
 
   bool init() {
     Arena& buf = bufArena_ != nullptr ? *bufArena_ : scratch_;
@@ -7017,16 +7027,14 @@ void ChapterLayoutSession::abort() {
 
 void ChapterLayoutSession::park() {
   if (engine_ == nullptr) return;
-  parkedHeap_[0] = static_cast<LayoutEngine*>(engine_)->styleHeap();
-  parkedHeap_[1] = static_cast<LayoutEngine*>(engine_)->styleSheetHeap();
+  static_cast<LayoutEngine*>(engine_)->heapBlocks(parkedHeap_);
 }
 
-void ChapterLayoutSession::unpark() { parkedHeap_[0] = parkedHeap_[1] = nullptr; }
+void ChapterLayoutSession::unpark() { memset(parkedHeap_, 0, sizeof(parkedHeap_)); }
 
 void ChapterLayoutSession::abandon() {
   sax_.abandon();
-  free(parkedHeap_[0]);
-  free(parkedHeap_[1]);
+  LayoutEngine::freeHeapBlocks(parkedHeap_);
   unpark();
   engine_ = nullptr;
   countingSink_ = nullptr;
