@@ -22,6 +22,10 @@ class GfxRenderer;
 
 // One open book: the engine, its fonts, its SD files and its page cache.
 // Opened once per book and kept while the reader is open.
+// Adds the .cpfont files of a folder whose size is wanted (all: nullptr), and its
+// word lists. `paths`: gets the names of the font files. The number of files.
+int xoAddFontFiles(xo::CpFamily& fonts, const std::string& fontDir, const std::function<bool(int pt)>& wanted, std::vector<std::string>* paths);
+
 class XoReaderBook {
  public:
   struct Layout {
@@ -66,6 +70,10 @@ class XoReaderBook {
   static void close();
   // A backup font needs an index first, or more memory than there is now: open
   // the book again (close, then get), and get() makes the font ready.
+  // The scripts that the book has so far, one bit for each (letterKinds).
+  uint32_t kinds() const { return reader_ != nullptr ? reader_->bookKinds() : 0; }
+  // Makes the index of the font for a script when it has none, with a message. No book may be open.
+  static void readyFont(int kind, const std::string& mainDir, GfxRenderer& renderer);
   bool wantsFonts() const { return reader_ != nullptr && reader_->wantsFonts(); }
   // Closes the book and deletes the engine's cache folder for `epubPath`
   // (page layouts, unzipped chapters, CSS and images).

@@ -1,5 +1,9 @@
 #include "SdCardFontRegistry.h"
 
+#if XO_ENGINE
+#include <TtfNames.h>
+#endif
+
 #if CROSSPOINT_VECTOR_FONTS
 #include <FtFont.h>
 #endif
@@ -572,6 +576,22 @@ void SdCardFontRegistry::scanRoot(const char* rootPath) {
       }
       families_.push_back(std::move(family));
       LOG_DBG("SDREG", "Found vector font: %s in %s", famName.c_str(), rootPath);
+#elif XO_ENGINE
+      // A TTF font without a folder of its own: Bitter-Regular.ttf and
+      // Bitter-Bold.ttf in /fonts are the family Bitter.
+      entry.getName(nameBuffer, sizeof(nameBuffer));
+      entry.close();
+      xo::TtfName font;
+      if (!xo::ttfName(nameBuffer, &font) || font.fallback) continue;
+      if (std::any_of(families_.begin(), families_.end(), [&](const auto& f) { return f.name == font.family; })) continue;
+      SdCardFontFamilyInfo family;
+      family.name = font.family;
+      family.root = rootPath;
+      family.vector = true;
+      family.loose = true;
+      family.files.emplace_back();  // one entry: the family is not empty
+      families_.push_back(std::move(family));
+      LOG_DBG("SDREG", "Found TTF font: %s in %s", font.family.c_str(), rootPath);
 #endif  // CROSSPOINT_VECTOR_FONTS — loose .ttf/.otf files are ignored without the engine
     }
   }

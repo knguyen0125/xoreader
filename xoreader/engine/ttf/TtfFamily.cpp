@@ -321,17 +321,11 @@ uint32_t ttfLetters(const std::function<bool(uint32_t at, void* dst, uint32_t le
 }
 
 bool TtfFamily::describe(const std::string& fileName, TtfSource* out) {
-  const size_t dot = fileName.rfind('.');
-  if (dot == std::string::npos || dot == 0 || fileName[0] == '.' || fileName[0] == '_') return false;
-  const auto lower = [](std::string s) {
-    for (char& c : s) c = c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c;
-    return s;
-  };
-  const std::string ext = lower(fileName.substr(dot + 1)), name = lower(fileName.substr(0, dot));
-  if (ext != "ttf" && ext != "otf") return false;
-  const bool bold = name.find("bold") != std::string::npos, italic = name.find("italic") != std::string::npos || name.find("oblique") != std::string::npos;
-  out->style = static_cast<uint8_t>((bold ? 1 : 0) | (italic ? 2 : 0));
-  out->fallback = name.find("fallback") != std::string::npos;
+  TtfName name;
+  if (!ttfName(fileName, &name)) return false;
+  out->style = name.style;
+  out->fallback = name.fallback;
+  out->far = name.far();
   return true;
 }
 
@@ -348,7 +342,7 @@ TtfFamily::TtfFamily(std::shared_ptr<TtfStorage> storage, std::vector<TtfSource>
 // One file for each style, then the fallback fonts, at the end the letters for code.
 void TtfFamily::order(std::vector<TtfSource>& sources) {
   std::sort(sources.begin(), sources.end(), [](const TtfSource& a, const TtfSource& b) {
-    return a.mono != b.mono ? b.mono : a.fallback != b.fallback ? b.fallback : a.style != b.style ? a.style < b.style : a.path < b.path;
+    return a.mono != b.mono ? b.mono : a.fallback != b.fallback ? b.fallback : a.style != b.style ? a.style < b.style : a.far != b.far ? a.far < b.far : a.path < b.path;
   });
   for (size_t k = 1; k < sources.size();) {
     if (sources[k].style == sources[k - 1].style && sources[k].fallback == sources[k - 1].fallback && sources[k].mono == sources[k - 1].mono) sources.erase(sources.begin() + static_cast<std::ptrdiff_t>(k));
@@ -1123,7 +1117,7 @@ bool TtfFamily::draw(uint32_t style, const Run& run, uint16_t glyph, int pt, uin
 // units, u16 check; and the images.
 class TtfFamily::Size final : public FontFileSource {
  public:
-  Size(std::shared_ptr<TtfFamily> family, int pt, bool reading) : f_(std::move(family)), pt_(pt), reading_(reading) {
+  Size(std::shared_ptr<TtfFamily> family, int pt, bool reading, const char* prefix) : f_(std::move(family)), pt_(pt), reading_(reading), prefix_(prefix) {
     directoryEnd_ = kSector;
     for (uint32_t s = 0; s < kStyles; ++s) {
       directory_[s] = directoryEnd_;
@@ -1388,7 +1382,7 @@ class TtfFamily::Size final : public FontFileSource {
     if (!f_->raster_ && !(f_->beginDraw(), f_->raster_)) return false;
     if (file_) return true;
     char name[24];
-    snprintf(name, sizeof(name), "%d.bin", pt_);
+    snprintf(name, sizeof(name), "%s%d.bin", prefix_, pt_);
     const std::string path = f_->fileName(name);
     uint32_t want[4] = {0x49544F58, kImagesVersion, f_->images(), directoryEnd_}, have[4] = {};
     file_ = f_->storage_->open(path, false);
@@ -1513,6 +1507,7 @@ class TtfFamily::Size final : public FontFileSource {
   std::shared_ptr<TtfFamily> f_;
   int pt_;
   bool reading_;
+  const char* prefix_;
   std::unique_ptr<TtfFile> file_;
   bool failed_ = false;
   uint32_t directory_[kStyles] = {};
@@ -1529,12 +1524,17 @@ int TtfFamily::addTo(CpFamily& family, int readingPt) {
   std::vector<int> sizes = {readingPt - 4, readingPt - 2, readingPt, readingPt + 2, readingPt + 6, dropCap};
   std::sort(sizes.begin(), sizes.end());
   sizes.erase(std::unique(sizes.begin(), sizes.end()), sizes.end());
+  return addSizes(family, sizes.data(), sizes.size(), readingPt, "");
+}
+
+int TtfFamily::addSizes(CpFamily& family, const int* sizes, size_t many, int readingPt, const char* prefix) {
   int count = 0;
-  for (const int pt : sizes) {
+  for (size_t k = 0; k < many; ++k) {
+    const int pt = sizes[k];
     if (pt < 6 || pt > 60) continue;
     char name[24];
     snprintf(name, sizeof(name), "ttf_%d", pt);
-    std::unique_ptr<Size> size(new (std::nothrow) Size(shared_from_this(), pt, pt == readingPt));
+    std::unique_ptr<Size> size(new (std::nothrow) Size(shared_from_this(), pt, pt == readingPt, prefix));
     if (size && family.addFile(name, std::move(size))) ++count;
   }
   return count;

@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "TtfNames.h"
 #include "TtfTables.h"
 
 namespace xo {
@@ -26,6 +27,7 @@ struct TtfSource {
   std::string path;
   uint8_t style = 0;      // 0 regular, 1 bold, 2 italic, 3 bold italic
   bool fallback = false;  // only for characters that the family does not have
+  uint32_t far = 0;       // of its weight from 400 or 700: a folder can have Light and Regular
   bool mono = false;      // its ASCII letters are the ones for code (text/MonoBlock.h)
   uint32_t size = 0;
   uint32_t stamp = 0;     // the time of the last change, or 0
@@ -80,6 +82,9 @@ class TtfFamily : public std::enable_shared_from_this<TtfFamily> {
   ~TtfFamily();
   // Adds the sizes for a text size: the text, notes, headings, drop caps. The number of sizes.
   int addTo(CpFamily& family, int readingPt);
+  // Adds these sizes. `prefix`: of the files with their letters. Two users of a font at
+  // the same time (a book and the menus) must not write to the same files.
+  int addSizes(CpFamily& family, const int* sizes, size_t count, int readingPt, const char* prefix);
 
   // Asked before each new letter: true ends the work, and the letters that are
   // left stay unknown. For letters that nobody waits for.

@@ -42,6 +42,9 @@
 #include "util/BmpViewerActivity.h"
 #include "util/FrontlightPanelActivity.h"
 #include "util/FullScreenMessageActivity.h"
+#if XO_ENGINE
+#include "reader/XoUiFont.h"
+#endif
 
 static portMUX_TYPE activityManagerSpinlock = portMUX_INITIALIZER_UNLOCKED;
 
@@ -101,6 +104,9 @@ void ActivityManager::renderTaskLoop() {
       display.setInverted(SETTINGS.screenInverted != 0);
       const uint32_t renderingVisit = screenVisit;
       currentActivity->render(std::move(lock));
+#if XO_ENGINE
+      xoUi::rest();
+#endif
       paintedVisit.store(renderingVisit, std::memory_order_release);
     }
     // Notify any task blocked in requestUpdateAndWait() that the render is done.
@@ -124,6 +130,12 @@ void ActivityManager::loop() {
       refreshSharedUiThemeTokens(makeUiTarget(renderer));
       requestUpdate();
     }
+  }
+#endif
+#if XO_ENGINE
+  if (xoUi::wantsWork() && !(currentActivity && currentActivity->requiresExclusiveStorageLoop())) {
+    RenderLock lock(RenderLock::Mode::Try);
+    if (lock.ownsLock() && xoUi::work(renderer)) requestUpdate();
   }
 #endif
   if (mappedInput.consumeSuppressedRelease()) return;

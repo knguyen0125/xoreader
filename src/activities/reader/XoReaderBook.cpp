@@ -23,6 +23,7 @@
 #include "XoScriptFonts.h"
 #include "XoTextBook.h"
 #include "XoTtfFont.h"
+#include "XoUiFont.h"
 #include "cache_names.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -408,6 +409,7 @@ XoReaderBook* XoReaderBook::get(const std::string& epubPath, const Layout& layou
   wanted.backups = xoScripts::print(layout.fontDir, gBook == nullptr);
   if (gBook && gBook->path_ == epubPath && gBook->layout_ == wanted) return gBook.get();
   gBook.reset();  // free the old book first: its blocks are large
+  xoUi::reset();  // the letters of titles come back when one is drawn
   std::unique_ptr<XoReaderBook> book(new (std::nothrow) XoReaderBook());
   if (!book || !book->open(epubPath, wanted, renderer)) return nullptr;
   gBook = std::move(book);
@@ -450,14 +452,18 @@ static void readyKinds(const std::string& bookDir, const std::string& mainDir, G
   f.close();
   for (uint8_t i = 0; i < asked.count && i < freeink::book::letterKinds::kKinds; ++i) {
     if (asked.kinds[i] >= freeink::book::letterKinds::kKinds) continue;
-    const xoScripts::Font font = xoScripts::fontFor(asked.kinds[i], mainDir);
-    if (!font.vector || xoTtf::ready(font.dir, {}, renderer)) continue;
-    xoTtf::makeIndexIfNew(font.dir, {}, renderer);
-    if (xoTtf::ready(font.dir, {}, renderer)) continue;
-    LOG_ERR("XO", "[FONT] %s cannot be used", font.dir.c_str());
-    fontMessage(renderer, font.name);
-    xoScripts::giveUp(font.dir);
+    XoReaderBook::readyFont(asked.kinds[i], mainDir, renderer);
   }
+}
+
+void XoReaderBook::readyFont(const int kind, const std::string& mainDir, GfxRenderer& renderer) {
+  const xoScripts::Font font = xoScripts::fontFor(kind, mainDir);
+  if (!font.vector || xoTtf::ready(font.dir, {}, renderer)) return;
+  xoTtf::makeIndexIfNew(font.dir, {}, renderer);
+  if (xoTtf::ready(font.dir, {}, renderer)) return;
+  LOG_ERR("XO", "[FONT] %s cannot be used", font.dir.c_str());
+  fontMessage(renderer, font.name);
+  xoScripts::giveUp(font.dir);
 }
 
 // The engine met the first letter of a kind that the reading font does not have.
@@ -493,34 +499,35 @@ xo::CpFamily::KindFont XoReaderBook::addKind(const int kind, GfxRenderer& render
 }
 
 // The .cpfont files and word lists of a folder.
-int XoReaderBook::addFontFiles(const std::string& fontDir, const int onlyPt) {
+int xoAddFontFiles(xo::CpFamily& fonts, const std::string& fontDir, const std::function<bool(int pt)>& wanted, std::vector<std::string>* paths) {
   int count = 0;
   HalFile dir;
   if (!fontDir.empty()) dir = Storage.open(fontDir.c_str());
-  if (dir && dir.isDirectory()) {
-    for (HalFile f = dir.openNextFile(); f; f = dir.openNextFile()) {
-      char name[96] = {};
-      f.getName(name, sizeof(name));
-      const size_t n = strlen(name);
-      if (name[0] == '.') continue;  // "._name": macOS puts them next to its files
-      if (n > 6 && strcmp(name + n - 6, ".words") == 0) {  // where the lines of Thai, Lao, Khmer or Myanmar end
-        if (!fonts_->addWords(std::unique_ptr<xo::FontFileSource>(new SdFontFile(std::move(f), fontDir + "/" + name)))) {
-          LOG_ERR("XO", "[FONT] %s is not a word list", name);
-        }
-        continue;
+  if (!dir || !dir.isDirectory()) return 0;
+  for (HalFile f = dir.openNextFile(); f; f = dir.openNextFile()) {
+    char name[96] = {};
+    f.getName(name, sizeof(name));
+    const size_t n = strlen(name);
+    if (name[0] == '.') continue;  // "._name": macOS puts them next to its files
+    if (n > 6 && strcmp(name + n - 6, ".words") == 0) {  // where the lines of Thai, Lao, Khmer or Myanmar end
+      if (!fonts.addWords(std::unique_ptr<xo::FontFileSource>(new SdFontFile(std::move(f), fontDir + "/" + name)))) {
+        LOG_ERR("XO", "[FONT] %s is not a word list", name);
       }
-      if (n < 8 || strcmp(name + n - 7, ".cpfont") != 0) continue;
-      if (onlyPt > 0) {
-        const char* mark = strrchr(name, '_');
-        const int pt = mark != nullptr ? atoi(mark + 1) : 0;
-        if (pt < onlyPt - 4 || pt > onlyPt + 6) continue;
-      }
-      auto* source = new SdFontFile(std::move(f), fontDir + "/" + name);
-      toCheck_.push_back(fontDir + "/" + name);
-      if (fonts_->addFile(name, std::unique_ptr<xo::FontFileSource>(source))) ++count;
+      continue;
     }
+    if (n < 8 || strcmp(name + n - 7, ".cpfont") != 0) continue;
+    const char* mark = strrchr(name, '_');
+    if (wanted && !wanted(mark != nullptr ? atoi(mark + 1) : 0)) continue;
+    auto* source = new SdFontFile(std::move(f), fontDir + "/" + name);
+    if (paths != nullptr) paths->push_back(fontDir + "/" + name);
+    if (fonts.addFile(name, std::unique_ptr<xo::FontFileSource>(source))) ++count;
   }
   return count;
+}
+
+int XoReaderBook::addFontFiles(const std::string& fontDir, const int onlyPt) {
+  const auto near = [onlyPt](int pt) { return onlyPt == 0 || (pt >= onlyPt - 4 && pt <= onlyPt + 6); };
+  return xoAddFontFiles(*fonts_, fontDir, near, &toCheck_);
 }
 
 bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRenderer& renderer) {

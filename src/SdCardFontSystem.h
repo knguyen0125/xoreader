@@ -100,10 +100,7 @@ class SdCardFontSystem {
   void setupUiFallbacks(GfxRenderer& renderer);
 #if XO_ENGINE
   void loadUiScripts(GfxRenderer& renderer);
-  std::string uiScriptsFor_;  // the selected family at the last search
   bool uiScriptsOff_ = false;
-  bool uiScriptsKnown_ = false;
-  bool uiScriptsFound_ = false;
 #endif
 
 #if CROSSPOINT_VECTOR_FONTS

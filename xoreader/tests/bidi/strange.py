@@ -132,7 +132,8 @@ def one(seed):
         for i, part in enumerate([] if e else re.split(r"^C .*$\n?", out, flags=re.M)[1:]):
             t = source_text(bodies[i])
             seen = [0] * len(t)
-            plain = lambda s: unicodedata.normalize("NFC", "".join(c for c in s if c not in HIDDEN))
+            # A joined form that the book has as one character (U+FEFB) shows as its letters, as "ﬁ" does.
+            plain = lambda s: unicodedata.normalize("NFC", "".join(unicodedata.normalize("NFKC", c) if 0xFB50 <= ord(c) <= 0xFEFC else c for c in s if c not in HIDDEN))
             for at, to, w in ((int(x), int(y), w) for x, y, w in re.findall(r"^W (\d+) (\d+) \d (.*)$", part, re.M)):
                 if at == to:
                     continue

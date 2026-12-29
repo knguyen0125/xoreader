@@ -1,4 +1,7 @@
 #include "SdCardFontSystem.h"
+#if XO_ENGINE
+#include "activities/reader/XoUiFont.h"
+#endif
 
 #include <EpdFontFamily.h>
 #include <Fnv1a.h>
@@ -329,8 +332,7 @@ void SdCardFontSystem::ensureLoaded(GfxRenderer& renderer, [[maybe_unused]] cons
 void SdCardFontSystem::ensureReaderFontLoaded(GfxRenderer& renderer, const bool registryWasDirty) {
 #if XO_ENGINE
   if (registryWasDirty) {  // the files can be new ones
-    unloadCpfonts(renderer);
-    uiScriptsKnown_ = false;
+    xoUi::reset();
   }
   loadUiScripts(renderer);
   selectReaderFamily(registry_);
@@ -426,7 +428,7 @@ void SdCardFontSystem::useUiScriptsFor(GfxRenderer& renderer, const std::vector<
     useUiScripts(renderer);
   } else if (activeUiFontName_[0] == '\0') {
     uiScriptsOff_ = true;
-    unloadCpfonts(renderer);
+    xoUi::detach(renderer);
   }
 }
 
@@ -435,47 +437,11 @@ void SdCardFontSystem::useUiScripts(GfxRenderer& renderer) {
   loadUiScripts(renderer);
 }
 
-// Menus, titles and the status bar in scripts that the firmware's fonts lack
-// (Chinese, Japanese, Korean, Greek...): a family on the card that has them,
-// in the sizes of the UI only. The selected family comes first.
+// Menus, titles and the status bar in scripts that the menu font lacks
+// (Chinese, Greek, Khmer...): XoUiFont draws them with the fonts of the books.
 void SdCardFontSystem::loadUiScripts(GfxRenderer& renderer) {
-  constexpr uint8_t kSize = 10;
-  if (activeUiFontName_[0] != '\0' || uiScriptsOff_) return;
-  // The answer of the last search, also when no family has the scripts.
-  if (uiScriptsKnown_ && uiScriptsFor_ == SETTINGS.sdFontFamilyName &&
-      (!uiScriptsFound_ || !manager_.currentFamilyName().empty())) {
-    return;
-  }
-  uiScriptsKnown_ = true;
-  uiScriptsFor_ = SETTINGS.sdFontFamilyName;
-  uiScriptsFound_ = false;
-  std::vector<const SdCardFontFamilyInfo*> families;
-  for (const char* name : {static_cast<const char*>(SETTINGS.sdFontFamilyName), "XO-Bitter-CJK"}) {
-    const auto* family = registry_.findFamily(name);
-    if (family != nullptr) families.push_back(family);
-  }
-  for (const auto& family : registry_.getFamilies()) families.push_back(&family);
-  const size_t before = ESP.getFreeHeap();
-  for (const auto* family : families) {
-    if (family->vector || family->findFile(kSize) == nullptr) continue;
-    if (manager_.currentFamilyName() == family->name) {  // loaded already
-      uiScriptsFound_ = true;
-      return;
-    }
-    unloadCpfonts(renderer);
-    if (!manager_.loadFamily(*family, renderer, kSize)) continue;
-    const auto font = renderer.getFontMap().find(manager_.getFontId(family->name));
-    if (font == renderer.getFontMap().end() || !font->second.hasCodepoint(0x4E00)) continue;
-    uiScriptsFound_ = true;
-    setupUiFallbacks(renderer);
-    // Clippings and definitions are in the reading font of the firmware.
-    for (const int id : {NOTOSANS_12_FONT_ID, NOTOSANS_14_FONT_ID, NOTOSANS_16_FONT_ID, NOTOSANS_18_FONT_ID}) {
-      if (cpfontUiIds_[2] != 0) renderer.setFallbackFont(id, cpfontUiIds_[2]);
-    }
-    LOG_INF("SDFS", "UI scripts from %s: %u B", family->name.c_str(), static_cast<unsigned>(before - ESP.getFreeHeap()));
-    return;
-  }
-  unloadCpfonts(renderer);
+  if (activeUiFontName_[0] != '\0' || uiScriptsOff_) xoUi::detach(renderer);
+  else xoUi::attach(renderer);
 }
 #endif
 
@@ -555,6 +521,9 @@ int SdCardFontSystem::variantFontId(const int readerFontId, const uint8_t pointS
 }
 
 void SdCardFontSystem::releaseForStorage(GfxRenderer& renderer) {
+#if XO_ENGINE
+  xoUi::detach(renderer);  // no font file may stay open
+#endif
 #if CROSSPOINT_VECTOR_FONTS
   unloadTtf(renderer);
 #endif

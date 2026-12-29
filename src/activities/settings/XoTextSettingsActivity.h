@@ -7,12 +7,13 @@
 #if XO_ENGINE
 
 #include <atomic>
+#include <functional>
 #include <string>
 #include <vector>
 
+#include "CrossPointSettings.h"
 #include "activities/UiTabListActivity.h"
 #include "activities/reader/XoReaderBook.h"
-#include "components/OptionPopup.h"
 #include "components/themes/BaseTheme.h"
 
 class XoTextSettingsActivity final : public UiTabListActivity {
@@ -28,8 +29,13 @@ class XoTextSettingsActivity final : public UiTabListActivity {
 #endif
 
  private:
-  enum class Tab : uint8_t { Font, Size, Layout, Style, Count };
+  enum class Tab : uint8_t { Font, Layout, Style, Count };
+  // What the list shows. All but Main are lists behind a row: Back goes back.
+  enum class View : uint8_t { Main, Fonts, Languages, Pick, NoFont, MoreFonts };
   enum class Row : uint8_t {
+    Size,
+    RegularWeight,
+    BoldWeight,
     LineSpacing,
     ParagraphSpacing,
     Indent,
@@ -37,8 +43,6 @@ class XoTextSettingsActivity final : public UiTabListActivity {
     Hyphenation,
     WordSpacing,
     LetterSpacing,
-    FontWeight,
-    BoldWeight,
     ScreenMargin,
     DropCaps,
     SmallCaps,
@@ -47,14 +51,32 @@ class XoTextSettingsActivity final : public UiTabListActivity {
     FocusReading,
     BookStyle,
     SmoothText,
+    // Rows that open a list, or are in one.
+    Font,
+    Language,        // `arg`: freeink::book::letterKinds
+    OtherLanguages,
+    GetMoreFonts,
+    Family,          // `arg`: in families_
+    KindFont,        // `arg`: in kindFonts_, -1: automatic
+    Note,            // text, not for the selection
   };
-  static const std::vector<Row>& rowsOf(Tab tab);
+  struct Line {
+    Row row;
+    int arg = 0;
+  };
+  // The values of a row that changes in its place.
+  struct Values {
+    int count = 0, now = 0;
+    std::function<std::string(int)> name;
+    std::function<void(int)> set;
+  };
+  Values valuesOf(Row row);
   static StrId nameOf(Row row);
-  // The setting of an on/off row, or nullptr for a row with a list of values.
+  // The setting of an on/off row, or nullptr.
   static uint8_t CrossPointSettings::* toggleOf(Row row);
 
   // --- UiTabListActivity ---
-  int listCount() const override;
+  int listCount() const override { return static_cast<int>(lines_.size()); }
   int tabCount() const override { return static_cast<int>(Tab::Count); }
   int activeTab() const override { return static_cast<int>(tab_); }
   const char* tabLabel(int index) const override;
@@ -71,34 +93,51 @@ class XoTextSettingsActivity final : public UiTabListActivity {
   void setTab(Tab tab, bool onTabBar);
   void readFamilies();
   void readSizes();
-  int selectedFamily() const;  // 0: the font of the firmware
+  std::string mainDir() const;
   void rebuildRows();
-  void showValues(Row row);
-  // The fonts for other scripts: a list of its own in the Font tab. Its first row
-  // opens it, and Back leaves it.
-  bool scripts_ = false;
-  std::vector<int> kinds_;  // freeink::book::letterKinds, the ones that the card has a font for
-  void showScripts(bool on);
-  void chooseScriptFont(int kind);
-  std::string valueOf(Row row) const;
-  void changed();  // a setting has a new value: save it, draw the sample again
-  // The sample needs an open book of the engine: the one of the reader below,
-  // or a book from the SD card. Render task only.
+  std::string labelOf(const Line& line) const;
+  std::string valueOf(const Line& line);
+  bool selectable(int index) const { return index >= 0 && index < listCount() && lines_[index].row != Row::Note; }
+  void open(View view, int arg = 0);
+  void back();
+  void select(int index);  // the row, and the sample that belongs to it
+  // Changing a value in its row: Up and Down step, Confirm keeps it, Back takes the old one.
+  void step(int direction);
+  void endAdjust(bool keep);
+  void changed(bool slow = false);  // a setting has a new value: draw the sample again
+  int sampleKindNow() const;
+  // The sample needs an open book of the engine: the one of the reader below, or a
+  // small text of its own. Render task only.
   XoReaderBook* sampleBook();
   void layoutSample();
 
   Tab tab_ = Tab::Font;
-  std::vector<std::string> families_;
+  View view_ = View::Main;
+  struct Place {
+    View view;
+    int ring, arg;
+  };
+  std::vector<Place> trail_;
+  int kind_ = 0;            // of Pick and NoFont
+  uint32_t bookKinds_ = 0;  // the scripts in the open book
+  std::vector<std::string> families_;  // the first one: the font of the firmware
+  std::vector<std::string> kindFonts_;
   std::vector<uint8_t> sizes_;
+  std::vector<Line> lines_;
   std::vector<std::string> labels_, values_;
   std::vector<freeink::ui::ListItem> items_;
-  OptionPopup popup_;
+  bool adjusting_ = false;
+  int before_ = 0;  // the value when the change began
   ThemeMetrics metrics_ = {};
   int sampleTop_ = 0;
   int sampleHeight_ = 0;
-  std::string samplePath_;  // the book for the sample; empty: none
+  std::string samplePath_;
   bool overReader_ = false;
+  int sampleKind_ = -1;  // the sample is in this script; -1: the one of the reading font
+  unsigned long sampleDue_ = 0;  // a value that takes long: the sample waits for the last press
   std::atomic<bool> sampleStale_{true};
+  std::atomic<bool> rowsStale_{false};
+  std::atomic<bool> hasWeights_{true};
   bool sampleReady_ = false;
 };
 

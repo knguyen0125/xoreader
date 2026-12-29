@@ -281,6 +281,7 @@ if [ -d out/indic-fonts/NotoSerifSinhala ] && [ -f out/indic-fonts/NotoSerifKhme
   out/font-venv/bin/python tests/ttf/filters.py build/xo/bin/indic-shape out/ttf-families/fixed/Noto* $V || fail=1
   tests/ttf/parity.sh || fail=1
   tests/ttf/run.sh || fail=1
+  c++ -std=c++17 -Iengine/ttf tests/ttf/names.cpp -o build/xo/bin/ttf-names && build/xo/bin/ttf-names || fail=1
   python3 tests/indic/word_ends.py out/indic-fonts/NotoSerifThai out/indic-fonts/NotoSerifLao out/indic-fonts/NotoSerifKhmer out/indic-fonts/NotoSerifMyanmar || fail=1
 else
   echo "   NOT TESTED: no fonts. Build them once: scripts/build-indic-fonts.sh"

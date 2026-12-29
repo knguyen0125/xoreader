@@ -30,6 +30,7 @@ uint32_t print(const std::string& mainDir, bool again = false);
 // For the settings: the kinds that a font on the card has, the families for a
 // kind, and the choice of the reader ("": automatic).
 uint32_t kindsOnCard();
+uint32_t kindsOf(const std::string& family);  // one bit for each kind that a font on the card has
 std::vector<std::string> familiesFor(int kind);
 std::string choice(int kind);
 void choose(int kind, const std::string& family);

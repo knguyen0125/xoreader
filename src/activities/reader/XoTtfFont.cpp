@@ -187,14 +187,23 @@ std::vector<xo::TtfSource> fontsIn(const std::string& fontDir) {
     addBuiltIn(sources, true);
     return sources;
   }
+  // "/fonts/Bitter": the folder, or the files Bitter*.ttf in /fonts.
   HalFile dir = Storage.open(fontDir.c_str(), O_RDONLY);
+  const size_t slash = fontDir.rfind('/');
+  const bool loose = !dir || !dir.isDirectory();
+  const std::string folder = loose && slash != std::string::npos ? fontDir.substr(0, slash) : fontDir;
+  if (loose) dir = Storage.open(folder.c_str(), O_RDONLY);
   if (!dir || !dir.isDirectory()) return sources;
   for (HalFile f = dir.openNextFile(); f; f = dir.openNextFile()) {
     char name[96] = {};
     f.getName(name, sizeof(name));
     xo::TtfSource s;
     if (f.isDirectory() || !xo::TtfFamily::describe(name, &s)) continue;
-    s.path = fontDir + "/" + name;
+    if (loose) {
+      xo::TtfName n;
+      if (!xo::ttfName(name, &n) || n.family != fontDir.substr(slash + 1)) continue;
+    }
+    s.path = folder + "/" + name;
     s.size = static_cast<uint32_t>(f.fileSize());
     s.stamp = f.modificationTime();
     sources.push_back(std::move(s));
@@ -238,6 +247,16 @@ std::shared_ptr<xo::TtfFamily> open(const std::string& fontDir, const xo::TtfFam
 bool ready(const std::string& fontDir, const xo::TtfFamily::Weights& weights, GfxRenderer& renderer) {
   std::vector<xo::TtfSource> sources = fontsIn(fontDir);
   return !sources.empty() && xo::TtfFamily::ready(std::make_shared<SdTtfStorage>(folderOf(fontDir), renderer), std::move(sources), weights);
+}
+
+std::string regularFile(const std::string& fontDir) {
+  std::vector<xo::TtfSource> fonts = fontsIn(fontDir);
+  const xo::TtfSource* best = nullptr;
+  for (const auto& f : fonts) {
+    if (f.fallback || f.mono) continue;
+    if (best == nullptr || f.style * 1000u + f.far < best->style * 1000u + best->far) best = &f;
+  }
+  return best != nullptr ? best->path : std::string();
 }
 
 uint32_t letters(HalFile& file, const uint32_t* letters, const int count, bool* shapes) {

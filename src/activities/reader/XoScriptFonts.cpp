@@ -100,23 +100,19 @@ uint32_t kindsOfTtf(HalFile& f) {
 
 // The file of a family that says what it has: the regular font, or any size.
 HalFile firstFile(const SdCardFontFamilyInfo& family) {
-  HalFile dir = Storage.open(dirOf(family).c_str(), O_RDONLY);
   HalFile best;
+  if (family.vector) {
+    const std::string path = xoTtf::regularFile(dirOf(family));
+    if (!path.empty()) best = Storage.open(path.c_str(), O_RDONLY);
+    return best;
+  }
+  HalFile dir = Storage.open(dirOf(family).c_str(), O_RDONLY);
   if (!dir || !dir.isDirectory()) return best;
   for (HalFile f = dir.openNextFile(); f; f = dir.openNextFile()) {
     char name[96] = {};
     f.getName(name, sizeof(name));
     const size_t n = strlen(name);
-    if (name[0] == '.' || f.isDirectory()) continue;
-    if (!family.vector) {
-      if (n > 7 && strcmp(name + n - 7, ".cpfont") == 0) return f;
-      continue;
-    }
-    xo::TtfSource s;
-    if (xo::TtfFamily::describe(name, &s) && !s.fallback && (s.style == 0 || !best)) {
-      best = std::move(f);
-      if (s.style == 0) return best;
-    }
+    if (name[0] != '.' && !f.isDirectory() && n > 7 && strcmp(name + n - 7, ".cpfont") == 0) return f;
   }
   return best;
 }
@@ -213,6 +209,13 @@ std::vector<std::string> familiesFor(const int kind) {
   return names;
 }
 
+uint32_t kindsOf(const std::string& name) {
+  read();
+  const auto* family = sdFontSystem.registry().findFamily(name);
+  const Cover* c = family != nullptr ? coverOf(dirOf(*family)) : nullptr;
+  return c != nullptr ? c->kinds : 0;
+}
+
 uint32_t kindsOnCard() {
   read();
   uint32_t all = 0;
@@ -260,14 +263,22 @@ Font fontFor(const int kind, const std::string& mainDir) {
     return font;
   };
   if (!gChoice[kind].empty() && std::find(names.begin(), names.end(), gChoice[kind]) != names.end()) return made(gChoice[kind], kind != kinds::kOther);
-  for (const char* const* wish = wishes(kind); *wish != nullptr; ++wish) {
+  // TTF fonts first, then ready pictures of letters.
+  for (const bool vector : {true, false}) {
+    const auto of = [&](const std::string& name) {
+      const auto* family = sdFontSystem.registry().findFamily(name);
+      return family != nullptr && family->vector == vector;
+    };
+    for (const char* const* wish = wishes(kind); *wish != nullptr; ++wish) {
+      for (const std::string& name : names) {
+        if (!of(name) || (kind == kinds::kOther ? name != *wish : name.find(*wish) == std::string::npos)) continue;
+        if (Font font = made(name, false); font.print != 0) return font;
+      }
+    }
     for (const std::string& name : names) {
-      if (kind == kinds::kOther ? name != *wish : name.find(*wish) == std::string::npos) continue;
+      if (!of(name)) continue;
       if (Font font = made(name, false); font.print != 0) return font;
     }
-  }
-  for (const std::string& name : names) {
-    if (Font font = made(name, false); font.print != 0) return font;
   }
   // All other letters: at last the font in the firmware.
   if (kind == kinds::kOther && mainDir != xoTtf::kBuiltIn && std::find(gGivenUp.begin(), gGivenUp.end(), xoTtf::kBuiltIn) == gGivenUp.end()) {

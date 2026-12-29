@@ -24,6 +24,8 @@ inline constexpr const char* kBuiltIn = "flash:";
 void makeIndexIfNew(const std::string& fontDir, const xo::TtfFamily::Weights& weights, GfxRenderer& renderer);
 // The index exists: open() needs little memory and time.
 bool ready(const std::string& fontDir, const xo::TtfFamily::Weights& weights, GfxRenderer& renderer);
+// The regular font of a family; empty: it has none.
+std::string regularFile(const std::string& fontDir);
 // Which of these letters a font file has, a bit for each (at most 32). `shapes`: the shaper can use it.
 uint32_t letters(HalFile& file, const uint32_t* letters, int count, bool* shapes);
 // nullptr: no TTF or OTF font in the folder.

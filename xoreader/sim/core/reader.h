@@ -169,6 +169,7 @@ class Reader {
   void useFonts(CpFamily* family) { externalFonts_ = family; }
   // A backup font needs work that takes more memory than there is: the host makes
   // it ready and opens the book again. CpFamily::KindFont::Later.
+  uint32_t bookKinds() const { return bookKinds_; }  // of all chapters so far (CpFamily::usedKinds)
   bool wantsFonts() const { return family_ != nullptr && family_->fontsWanted() != 0; }
   // Renders a page into any frame target (the X4 passes use its plane formats).
   BookStatus renderPageTo(size_t chapterIndex, uint32_t pageIndex, const freeink::book::FrameTarget& target);
