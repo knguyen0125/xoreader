@@ -11,6 +11,7 @@
 #include <esp_heap_caps.h>
 
 #include <algorithm>
+#include <cstring>
 #include <new>
 #include <utility>
 #include <vector>
@@ -65,10 +66,44 @@ class SdTtfFile final : public xo::TtfFile {
   uint32_t size_;
 };
 
+// The fonts in the firmware (platformio.ini: board_build.embed_files).
+extern "C" {
+extern const uint8_t kNotoSans[] asm("_binary_xoreader_fonts_builtin_NotoSans_ttf_start");
+extern const uint8_t kNotoSansEnd[] asm("_binary_xoreader_fonts_builtin_NotoSans_ttf_end");
+extern const uint8_t kNotoSansItalic[] asm("_binary_xoreader_fonts_builtin_NotoSans_Italic_ttf_start");
+extern const uint8_t kNotoSansItalicEnd[] asm("_binary_xoreader_fonts_builtin_NotoSans_Italic_ttf_end");
+}
+struct BuiltIn {
+  const char* name;
+  const uint8_t *data, *end;
+};
+const BuiltIn kBuiltIns[] = {{"flash:NotoSans-Regular.ttf", kNotoSans, kNotoSansEnd}, {"flash:NotoSans-Italic.ttf", kNotoSansItalic, kNotoSansItalicEnd}};
+
+class FlashTtfFile final : public xo::TtfFile {
+ public:
+  explicit FlashTtfFile(const BuiltIn& font) : font_(font) {}
+  int32_t readAt(uint32_t offset, void* dst, uint32_t len) override {
+    const uint32_t bytes = size();
+    if (offset > bytes) return -1;
+    len = std::min(len, bytes - offset);
+    memcpy(dst, font_.data + offset, len);
+    return static_cast<int32_t>(len);
+  }
+  bool writeAt(uint32_t, const void*, uint32_t) override { return false; }
+  uint32_t size() override { return static_cast<uint32_t>(font_.end - font_.data); }
+  bool sync() override { return true; }
+
+ private:
+  const BuiltIn& font_;
+};
+
 class SdTtfStorage final : public xo::TtfStorage {
  public:
   SdTtfStorage(std::string dir, GfxRenderer& renderer) : dir_(std::move(dir)), renderer_(renderer) {}
   std::unique_ptr<xo::TtfFile> openFont(const std::string& path) override {
+    for (const BuiltIn& font : kBuiltIns) {
+      if (path == font.name) return std::unique_ptr<xo::TtfFile>(new (std::nothrow) FlashTtfFile(font));
+    }
     HalFile f = Storage.open(path.c_str(), O_RDONLY);
     if (!f) return nullptr;
     f.markContiguous();
@@ -114,6 +149,16 @@ namespace {
 std::vector<xo::TtfSource> fontsIn(const std::string& fontDir) {
   std::vector<xo::TtfSource> sources;
   if (fontDir.empty()) return sources;
+  if (fontDir == kBuiltIn) {
+    for (const BuiltIn& font : kBuiltIns) {
+      xo::TtfSource s;
+      xo::TtfFamily::describe(font.name + strlen(kBuiltIn), &s);
+      s.path = font.name;
+      s.size = static_cast<uint32_t>(font.end - font.data);
+      sources.push_back(std::move(s));
+    }
+    return sources;
+  }
   HalFile dir = Storage.open(fontDir.c_str(), O_RDONLY);
   if (!dir || !dir.isDirectory()) return sources;
   for (HalFile f = dir.openNextFile(); f; f = dir.openNextFile()) {

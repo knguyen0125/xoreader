@@ -2,6 +2,7 @@
 #include "XoPanelActivity.h"
 #include "XoPrepareActivity.h"
 #include "XoReaderBook.h"
+#include "XoTtfFont.h"
 #include <XoCorrections.h>
 #endif
 #include <BlePageTurner.h>
@@ -3955,9 +3956,14 @@ XoReaderBook::Layout EpubReaderActivity::layoutXo(const int marginTop, const int
     layout.fontDir = std::string(family->root) + "/" + family->name;
     if (family->vector) {
       layout.ttf = true;
-      layout.weights.text = SETTINGS.fontWeight * 10;
-      layout.weights.bold = SETTINGS.boldWeight * 10;
     }
+  } else {
+    layout.fontDir = xoTtf::kBuiltIn;
+    layout.ttf = true;
+  }
+  if (layout.ttf) {
+    layout.weights.text = SETTINGS.fontWeight * 10;
+    layout.weights.bold = SETTINGS.boldWeight * 10;
   }
   switch (SETTINGS.paragraphAlignment) {
     case CrossPointSettings::JUSTIFIED:

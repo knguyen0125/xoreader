@@ -260,6 +260,15 @@ Font fontFor(const int kind, const std::string& mainDir) {
   for (const std::string& name : names) {
     if (Font font = made(name, false); font.print != 0) return font;
   }
+  // All other letters: at last the font in the firmware.
+  if (kind == kinds::kOther && mainDir != xoTtf::kBuiltIn && std::find(gGivenUp.begin(), gGivenUp.end(), xoTtf::kBuiltIn) == gGivenUp.end()) {
+    Font font;
+    font.name = "Noto Sans";
+    font.dir = xoTtf::kBuiltIn;
+    font.vector = true;
+    font.print = hashOf(font.dir) | 1u;
+    return font;
+  }
   return {};
 }
 

@@ -47,6 +47,13 @@ inline int builtinReaderFontVariant(const int fontId, const float scale) {
 // Vector (.ttf/.otf) fonts offer every whole point size from 8 through 22.
 inline constexpr uint8_t VECTOR_READER_POINT_SIZES[] = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22};
 
+// The sizes of the reading font in the firmware. XOReader: it is a TTF font.
+#if XO_ENGINE
+inline constexpr const uint8_t (&FIRMWARE_READER_POINT_SIZES)[std::size(VECTOR_READER_POINT_SIZES)] = VECTOR_READER_POINT_SIZES;
+#else
+inline constexpr const uint8_t (&FIRMWARE_READER_POINT_SIZES)[std::size(BUILTIN_READER_POINT_SIZES)] = BUILTIN_READER_POINT_SIZES;
+#endif
+
 // Point sizes selectable for the active reader font, ascending: the vector set
 // or installed .cpfont sizes for a known SD family, otherwise the built-in set.
 // Never returns empty.

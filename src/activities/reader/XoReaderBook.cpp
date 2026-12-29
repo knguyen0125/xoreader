@@ -19,7 +19,6 @@
 #include <new>
 #include <utility>
 
-#include "XoFlashFont.h"
 #include "XoOnePiece.h"
 #include "XoScriptFonts.h"
 #include "XoTextBook.h"
@@ -578,12 +577,11 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
     if (ttf_) count = ttf_->addTo(*fonts_, layout.sizePt);
   }
   if (count == 0) {
-    if (!layout.fontDir.empty()) {
-      LOG_ERR("XO", "no .cpfont family in %s", layout.fontDir.c_str());
-      fontMessage(renderer, layout.fontDir.substr(layout.fontDir.rfind('/') + 1));
-    }
-    flashFont_ = true;
-    count = addFlashFont(*fonts_, renderer);
+    LOG_ERR("XO", "no font in %s", layout.fontDir.c_str());
+    fontMessage(renderer, layout.fontDir.substr(layout.fontDir.rfind('/') + 1));
+    xoTtf::makeIndexIfNew(xoTtf::kBuiltIn, layout.weights, renderer);
+    ttf_ = xoTtf::open(xoTtf::kBuiltIn, layout.weights, renderer);
+    if (ttf_) count = ttf_->addTo(*fonts_, layout.sizePt);
   }
   for (int k = 0; k < freeink::book::letterKinds::kKinds; ++k) {
     const xoScripts::Font font = xoScripts::fontFor(k, layout.fontDir);
@@ -648,10 +646,6 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
   LOG_INF("XO", "opened %s: %u chapters, %d font files", epubPath.c_str(),
           static_cast<unsigned>(reader_->chapterCount()), count);
   return true;
-}
-
-void XoReaderBook::releaseFlashImages() {
-  if (flashFont_) fonts_->releaseFiles();
 }
 
 void XoReaderBook::trimMemory() {
@@ -996,7 +990,6 @@ bool XoReaderBook::drawPage(GfxRenderer& renderer, size_t index, uint32_t page, 
   grayPageOpen_ = grays && (base || drawnImages());
   if (!grayPageOpen_) {
     reader_->endPage();
-    releaseFlashImages();
   }
   logHeap("after draw");
   xoTtf::log(ttf_.get(), "page");
@@ -1064,7 +1057,6 @@ void XoReaderBook::drawPageGrays(GfxRenderer& renderer, const size_t index, cons
     drawHighlights(renderer, index);
   }
   reader_->endPage();
-  releaseFlashImages();
   if (drawn) drawOver();
   renderer.waitRefreshComplete();
   renderer.cleanupGrayscaleWithFrameBuffer();
@@ -1271,7 +1263,6 @@ bool XoReaderBook::drawSample(GfxRenderer& renderer, const int16_t top) {
   FrameTarget target = frame(renderer, FrameFormat::X4Sharp);
   const auto status = reader_->drawOpenPage(target);
   reader_->endPage();
-  releaseFlashImages();
   return status == freeink::book::BookStatus::Ok;
 }
 
@@ -1318,7 +1309,6 @@ bool XoReaderBook::drawPanel(GfxRenderer& renderer, size_t index, uint32_t page,
   if (!reader_->beginPanelPage(panelPage, place_.textTop())) return false;
   const auto status = reader_->drawOpenPage(target());
   reader_->endPage();
-  releaseFlashImages();
   LOG_INF("XO", "[PANEL] page %u/%u drawn in %u ms (%s)", static_cast<unsigned>(panelPage + 1),
           static_cast<unsigned>(reader_->panelPages()), static_cast<unsigned>(millis() - t0),
           place_.atTop ? "top" : "bottom");

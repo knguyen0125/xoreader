@@ -225,8 +225,6 @@ class XoReaderBook {
   void logLayout(const char* what, size_t index, uint32_t t0) const;
   uint32_t serial_ = 0;
   bool preparing_ = false;
-  bool flashFont_ = false;     // the font of the firmware (XoFlashFont)
-  void releaseFlashImages();  // after a page: up to about 26 KB
 
   struct Files;
   std::unique_ptr<Files> files_;

@@ -45,7 +45,7 @@ START="$(date +%s)"
 groups_of() {
   case "$1" in
     *.md | docs/* | xoreader/decisions/* | xoreader/scripts/x4-* | xoreader/scripts/stage-x4-sd.sh | .claude/* | .github/*) ;;
-    xoreader/fonts/* | test/xo_flash_font/* | src/activities/reader/XoFlashFont* | src/activities/reader/XoNotoExtra.h | lib/EpdFont/*) echo fonts ;;
+    xoreader/fonts/* | xoreader/scripts/build-builtin-font.sh | lib/EpdFont/*) echo fonts ;;
     xoreader/engine/font/*) echo engine fonts ;;
     lib/XoLibrary/* | lib/LibraryIndex/* | test/xo_library/* | test/library_builder/* | test/xo_release/* | src/network/XoRelease.h) echo library ;;
     lib/Utf8/* | lib/expat/*) echo library fonts ;;
@@ -158,16 +158,10 @@ else
 fi
 fi
 
-# The Noto Sans in the firmware, as the engine reads it (only next to CrossPoint).
-if on fonts && [ -x "$ROOT/../test/xo_flash_font/run.sh" ]; then
+# The fonts in the firmware are the ones that the script builds.
+if on fonts; then
   echo "== font in the firmware"
-  FLASH="$ROOT/out/flash-font"
-  rm -rf "$FLASH" && mkdir -p "$FLASH"
-  node fonts/src/flash-extra.ts "$FLASH/XoNotoExtra.h" >/dev/null || fail=1
-  cmp -s "$FLASH/XoNotoExtra.h" "$ROOT/../src/activities/reader/XoNotoExtra.h" || { echo "   XoNotoExtra.h is not current: node fonts/src/flash-extra.ts"; fail=1; }
-  "$ROOT/../test/xo_flash_font/run.sh" "$FLASH" || fail=1
-  [ "$UPDATE" = 0 ] || (cd "$FLASH" && shasum -a 256 *.cpfont) >"$GOLD/flash-font.sha256"
-  (cd "$FLASH" && shasum -a 256 -c "$GOLD/flash-font.sha256") >"$FLASH/check.txt" 2>&1 || { grep -v ': OK' "$FLASH/check.txt" | head -3; fail=1; }
+  scripts/build-builtin-font.sh --check || fail=1
 fi
 
 font_builder() {

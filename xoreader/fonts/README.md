@@ -68,19 +68,17 @@ The file format is the same (`.cpfont` version 4), so XOReader also reads the fo
 | Equal images | stored once: Chinese letters are the same in regular and italic | stored for each style |
 | Bitter at 14 pt | 1.8 MB, with CJK 17 MB | 1.4 MB, with CJK 24 MB |
 
-## The Noto Sans in the firmware
+## The fonts in the firmware
 
-`src/flash-extra.ts` adds the letters that CrossPoint's Noto Sans lacks. The sizes are for 12, 14, 16 and 18 pt, measured on 2026-12-24:
+`scripts/build-builtin-font.sh` makes them from the same sources, with fontTools. They are TTF files in `fonts/builtin/`, and `platformio.ini` puts them into the firmware (`board_build.embed_files`). The X4 draws them as each other TTF font (ADR 0010).
 
-| Content | Characters | Flash |
+| File | Content | Flash |
 |---|---|---|
-| Small capitals and figures, four styles (in use) | 199 | 125 KB |
-| Small capitals only | 169 | 106 KB |
-| Small capitals only, without the Central European letters | 108 | 71 KB |
-| Small capitals only, regular style | 169 | 25 KB |
-| Small capitals only, a to z | 26 | 19 KB |
+| `NotoSans.ttf` | Upright, every weight from 300 to 900, small capitals, old-style figures | 350 KB |
+| `NotoSans-Italic.ttf` | The same in italic | 372 KB |
+| `NotoSansMono.ttf` | The 95 letters of code, 70 % wide, 400 to 700 | 25 KB |
 
-The old-style and fraction figures cost only 18 KB, so they stay. If flash gets short, remove bold italic first: about 31 KB, and small capitals in bold italic are very rare. `XoFlashFont.cpp` must then accept a style without these letters. Not included: Cyrillic small capitals (about 39 KB more), and large capitals for drop caps (about 59 KB more).
+Before 2026-12-30 the firmware had pictures of the letters in 4 sizes (821 KB). If flash gets short: weights from 400 on only save 130 KB. Phonetic letters would cost 85 KB more.
 
 ## Files
 
@@ -89,7 +87,6 @@ The old-style and fraction figures cost only 18 KB, so they stay. If flash gets 
 | `src/core/families.ts` | the sources and the families; a new family needs no other code |
 | `src/core/recipe.ts` | what a family is: files, fallback fonts, characters, sizes, options |
 | `src/core/build.ts` | builds one size |
-| `src/flash-extra.ts` | small capitals and figures for the Noto Sans in the firmware (`src/activities/reader/XoNotoExtra.h`), from the built `XO-NotoSans` |
 | `src/core/source.ts` | one font file: its glyph for each character, small caps and figures included |
 | `src/core/opentype.ts` | reads the tables: characters, kerning, ligatures, small caps, figures |
 | `src/core/sizes.ts` | the files that a reading size needs |

@@ -366,7 +366,7 @@ void SdCardFontSystem::ensureReaderFontLoaded(GfxRenderer& renderer, const bool 
     }
     // Back on a built-in family, which exists only at BUILTIN_READER_POINT_SIZES:
     // a size inherited from an SD family has to come back into that set.
-    snapFontPointSizeTo(snapToNearestPointSize(BUILTIN_READER_POINT_SIZES, std::size(BUILTIN_READER_POINT_SIZES),
+    snapFontPointSizeTo(snapToNearestPointSize(FIRMWARE_READER_POINT_SIZES, std::size(FIRMWARE_READER_POINT_SIZES),
                                                SETTINGS.fontPointSize));
     return;
   }

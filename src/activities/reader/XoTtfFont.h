@@ -16,6 +16,9 @@ class GfxRenderer;
 
 namespace xoTtf {
 
+// In place of a folder: the Noto Sans in the firmware.
+inline constexpr const char* kBuiltIn = "flash:";
+
 // Makes the index of a family that is new, with a message. It takes some
 // seconds, once. To call before the engine takes its memory.
 void makeIndexIfNew(const std::string& fontDir, const xo::TtfFamily::Weights& weights, GfxRenderer& renderer);

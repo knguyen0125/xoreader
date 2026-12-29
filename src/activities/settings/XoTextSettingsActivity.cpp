@@ -82,7 +82,7 @@ const std::vector<XoTextSettingsActivity::Row>& XoTextSettingsActivity::rowsOf(c
                                             Row::Ligatures,       Row::FocusReading, Row::BookStyle, Row::SmoothText};
   if (tab == Tab::Layout) return layout;
   const auto* family = sdFontSystem.registry().findFamily(SETTINGS.sdFontFamilyName);
-  return family != nullptr && family->vector ? ttfStyle : style;
+  return family == nullptr || family->vector ? ttfStyle : style;  // no family: the TTF in the firmware
 }
 
 StrId XoTextSettingsActivity::nameOf(const Row row) {
@@ -297,7 +297,7 @@ void XoTextSettingsActivity::buildScreen(UiScreen& screen) {
       }
       const std::string& name = families_[i - 1];
       const auto* family = name.empty() ? nullptr : sdFontSystem.registry().findFamily(name);
-      const char* kind = family == nullptr ? "" : family->vector ? "TTF" : "cpfont";
+      const char* kind = family == nullptr ? "TTF" : family->vector ? "TTF" : "cpfont";
       values_[i] = static_cast<int>(i) - 1 == selectedFamily() ? std::string(tr(STR_SELECTED)) + (*kind != 0 ? "  " : "") + kind : kind;
     } else if (tab_ == Tab::Size) {
       values_[i] = sizes_[i] == SETTINGS.fontPointSize ? tr(STR_SELECTED) : "";
