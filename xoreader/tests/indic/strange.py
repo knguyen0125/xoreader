@@ -200,7 +200,7 @@ def fonts_of(R, d):
             backup[k] = os.path.join(o.fonts, "NotoNaskhArabic" if k == "arabic" else "NotoSerif" + k.capitalize())
         if R.random() < 0.1:
             backup[k] = R.choice([os.path.join(d, "no-such-folder"), os.path.join(o.fonts, "NotoSerifThai"), main])
-        elif R.random() < 0.1 and backup[k].startswith(o.fonts):
+        elif R.random() < 0.1 and backup[k].startswith(o.fonts) and os.path.isdir(backup[k]):
             damaged(R, backup[k], os.path.join(d, "bad-" + k))
             backup[k] = os.path.join(d, "bad-" + k)
     text = ":".join("%s%s=%s" % (k, "!" if R.random() < 0.2 else "", v) for k, v in backup.items())

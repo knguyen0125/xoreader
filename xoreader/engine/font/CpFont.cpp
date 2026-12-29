@@ -1692,6 +1692,7 @@ void CpFamily::ShapingDeleter::operator()(Shaping* s) const { delete s; }
 struct CpFamily::Words {
   std::unique_ptr<FontFileSource> file;
   int script = -1;
+  uint8_t member = 0;  // the font that brought it
   uint32_t bytes = 0;
   uint32_t keys[freeink::book::WordList::kMaxParts] = {};
   freeink::book::WordList list;  // units is 0: not loaded
@@ -1729,6 +1730,7 @@ bool CpFamily::addWords(std::unique_ptr<FontFileSource> file) {
   std::unique_ptr<Words, WordsDeleter> w(new (std::nothrow) Words());
   if (w == nullptr) return false;
   w->script = head[6];
+  w->member = adding_;
   w->bytes = rd32(head + 8);
   w->list.longest = 0;
   const uint32_t parts = (w->bytes + kWordsPart - 1) / kWordsPart;
@@ -1745,8 +1747,13 @@ bool CpFamily::addWords(std::unique_ptr<FontFileSource> file) {
 }
 
 const freeink::book::WordList* CpFamily::wordList(int script) {
+  // Only the list of the font for this script. A font for another script can bring
+  // one too, and then the line ends would depend on when that font was loaded.
+  // The one of the reading font comes first.
+  const bool own = std::any_of(words_.begin(), words_.end(), [script](const auto& w) { return w->script == script && w->member == 0; });
+  const int member = own ? 0 : memberOf(script);
   for (auto& w : words_) {
-    if (w->script != script) continue;
+    if (w->script != script || w->member != member) continue;
     if (w->tried) return w->list.units > 0 ? &w->list : nullptr;
     const uint32_t parts = (w->bytes + kWordsPart - 1) / kWordsPart;
     const auto bytesOf = [&](uint32_t k) { return k + 1 < parts ? kWordsPart : w->bytes - k * kWordsPart; };
