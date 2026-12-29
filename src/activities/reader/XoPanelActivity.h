@@ -52,6 +52,8 @@ class XoPanelActivity final : public Activity {
   size_t count() const { return mode_ == Mode::Notes ? links_.size() : words_.words.size(); }
   Box boxOf(size_t index) const;
   void moveLine(int direction);
+  void move(int step);
+  void makeMoves();
   void confirm();
   void close();
   void lookUp();
@@ -77,6 +79,13 @@ class XoPanelActivity final : public Activity {
 
   View view_ = View::Select;
   bool ready_ = false;
+  // The moves that the reader asked for while the screen was drawn: a refresh
+  // takes 0.5 s, and a move must not get lost. 1 and -1: an item or a page,
+  // 2 and -2: a line.
+  static constexpr size_t kMaxMoves = 16;
+  int8_t moves_[kMaxMoves] = {};
+  size_t moveCount_ = 0;
+  bool moving_ = false;  // the drawing in work shows a move, not another view
   bool openLink_ = false;      // render: lay the selected note out first
   bool openText_ = false;      // render: lay out definition_ first
   bool jump_ = false;          // loop: leave, to the selected link's place

@@ -285,7 +285,8 @@ void XoPanelActivity::loop() {
     }
     return;
   }
-  // A press during a drawing is dropped: it is for a screen not yet shown.
+  // A move during a drawing waits for its end. Back and Confirm during a drawing
+  // are dropped: they are for a screen not yet shown.
   using Button = MappedInputManager::Button;
   const bool back = mappedInput.wasReleased(Button::Back);
   const bool ok = mappedInput.wasReleased(Button::Confirm) || mappedInput.wasPowerSingleClick();
@@ -293,7 +294,11 @@ void XoPanelActivity::loop() {
   const bool right = mappedInput.wasPressed(Button::Right);
   const bool up = mappedInput.wasPressed(Button::Up);
   const bool down = mappedInput.wasPressed(Button::Down);
-  if (!ready_ || !(back || ok || left || right || up || down)) return;
+  const int step = right ? 1 : left ? -1 : down ? 2 : up ? -2 : 0;
+  if (step != 0 && (ready_ || moving_) && moveCount_ < kMaxMoves) moves_[moveCount_++] = static_cast<int8_t>(step);
+  if (!ready_) return;
+  moving_ = false;
+  if (back || ok) moveCount_ = 0;
 
   if (view_ == View::Panel) {
     if (back) {
@@ -307,12 +312,7 @@ void XoPanelActivity::loop() {
     } else if (ok) {
       if (mode_ == Mode::Notes) jump_ = true;
     } else {
-      const bool next = right || down;
-      if (next ? panelPage_ + 1 < panelPages_ : panelPage_ > 0) {
-        ready_ = false;
-        panelPage_ += next ? 1 : -1;
-        requestUpdate();
-      }
+      makeMoves();
     }
     return;
   }
@@ -333,29 +333,36 @@ void XoPanelActivity::loop() {
     confirm();
     return;
   }
+  makeMoves();
+}
+
+void XoPanelActivity::move(const int step) {
+  const int direction = step > 0 ? 1 : -1;
+  if (view_ == View::Panel) {
+    if (direction > 0 ? panelPage_ + 1 < panelPages_ : panelPage_ > 0) panelPage_ += direction;
+  } else if (step == 2 || step == -2) {
+    moveLine(direction);
+  } else if (direction > 0 ? selected_ + 1 < count() : selected_ > 0) {
+    selected_ += direction;
+  } else {
+    turnPage(direction);
+  }
+}
+
+// All waiting moves, then one drawing.
+void XoPanelActivity::makeMoves() {
+  if (moveCount_ == 0) return;
   const size_t before = selected_;
-  const uint32_t pageBefore = page_;
-  if (right) {
-    if (selected_ + 1 < count()) {
-      ++selected_;
-    } else {
-      turnPage(1);
-    }
-  }
-  if (left) {
-    if (selected_ > 0) {
-      --selected_;
-    } else {
-      turnPage(-1);
-    }
-  }
-  if (up) moveLine(-1);
-  if (down) moveLine(1);
-  if (selected_ != before || page_ != pageBefore) {
-    ready_ = false;
-    if (started_) underValid_ = false;  // the marks change
-    requestUpdate();
-  }
+  const uint32_t pageBefore = page_, panelBefore = panelPage_;
+  for (size_t i = 0; i < moveCount_; ++i) move(moves_[i]);
+  LOG_DBG("XO", "[PANEL] %u moves: item %u to %u", static_cast<unsigned>(moveCount_), static_cast<unsigned>(before),
+          static_cast<unsigned>(selected_));
+  moveCount_ = 0;
+  if (selected_ == before && page_ == pageBefore && panelPage_ == panelBefore) return;
+  moving_ = true;
+  ready_ = false;
+  if (started_) underValid_ = false;  // the marks change
+  requestUpdate();
 }
 
 bool XoPanelActivity::drawPage() {
