@@ -234,7 +234,11 @@ export class FontTables {
     return out
   }
 
-  /** Pair kerning in font units between the given glyphs: GPOS, else the old kern table. */
+  /**
+   * Pair kerning in font units between the given glyphs: GPOS, else the old kern
+   * table. In a lookup, the first subtable that knows the pair decides, also with
+   * the value 0: exceptions stand before the classes. The lookups add up.
+   */
   kerning(glyphs: Set<number>): PairMap {
     const d = this.d
     const out: PairMap = new Map()
@@ -244,7 +248,14 @@ export class FontTables {
     }
     const bits = (n: number) => { let c = 0; for (; n; n >>= 1) c += n & 1; return c }
     let gpos = false
-    for (const lookup of new Set(this.lookups('GPOS', ['kern']))) {
+    for (const lookup of [...new Set(this.lookups('GPOS', ['kern']))].sort((a, b) => a - b)) {
+      const known = new Set<number>()
+      const decide = (left: number, right: number, value: number) => {
+        const key = left * 65536 + right
+        if (known.has(key)) return
+        known.add(key)
+        if (value) add(left, right, value)
+      }
       for (const { type, at } of this.subtables('GPOS', lookup)) {
         if (type !== 2) continue
         gpos = true
@@ -252,7 +263,6 @@ export class FontTables {
         const size1 = 2 * bits(format1)
         const size2 = 2 * bits(d.getUint16(at + 6))
         const advance = format1 & 4 ? 2 * bits(format1 & 3) : -1 // where the advance is in a value record
-        if (advance < 0) continue
         const coverage = this.coverage(at + d.getUint16(at + 2))
         if (d.getUint16(at) === 1) {
           coverage.forEach((left, i) => {
@@ -260,8 +270,8 @@ export class FontTables {
             const set = at + d.getUint16(at + 10 + 2 * i)
             for (let k = 0, n = d.getUint16(set); k < n; k++) {
               const r = set + 2 + k * (2 + size1 + size2)
-              const value = d.getInt16(r + 2 + advance)
-              if (value && glyphs.has(d.getUint16(r))) add(left, d.getUint16(r), value)
+              const right = d.getUint16(r)
+              if (glyphs.has(right)) decide(left, right, advance < 0 ? 0 : d.getInt16(r + 2 + advance))
             }
           })
           continue
@@ -280,8 +290,8 @@ export class FontTables {
         for (const [c1, left] of lefts) {
           for (const [c2, right] of rights) {
             if (c1 >= d.getUint16(at + 12) || c2 >= count2) continue
-            const value = d.getInt16(at + 16 + (c1 * count2 + c2) * (size1 + size2) + advance)
-            if (value) for (const l of left) for (const r of right) add(l, r, value)
+            const value = advance < 0 ? 0 : d.getInt16(at + 16 + (c1 * count2 + c2) * (size1 + size2) + advance)
+            for (const l of left) for (const r of right) decide(l, r, value)
           }
         }
       }
