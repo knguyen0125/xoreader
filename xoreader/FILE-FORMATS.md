@@ -242,7 +242,10 @@ A family of TTF or OTF files (ADR 0010, `engine/ttf`). `<folder>` is the hash of
 1. Letters: `u16` glyph, `u16` width in font units, in the sequence of the characters.
 2. Ranges of characters, as in a `.cpfont`, and one byte for each: from which font file (bits 0-3), or a capital in the size of a small capital (bit 7), or glyphs of the shaper, which get no made italic (bit 6). The glyphs of the shaper are the last range: U+F0000 and following, one for each glyph of the font, only for a font with letters of a script that needs shaping. Then one bit for each 64 letters: all of them are 1 em wide, so a layout does not read their widths.
 3. For such a font: a small OpenType font for the shaper, as behind `CPSH` in a `.cpfont`. It has copies of `GDEF`, `GPOS`, `GSUB`, `cmap`, `head`, `hhea` and `maxp`, and `hmtx` with the widths at the weight. `CPac` has the filters of the lookups (`docs/file-formats.md`). `XOvr` is only for a variable font: `u16` version (1), `u16` number of regions in the variation store of `GDEF`, and for each region how much of it is in effect at the weight (`i32`, 16.16, big-endian).
-4. Ligatures and kerning classes, as in a `.cpfont`. The kerning values are `i16` in font units.
+4. For a font with other forms of Chinese characters (`locl`, `vert`): ten places (`u32`, 0: none), at `formsAt`. First the forms of Japan, Korea, the mainland, Taiwan and Hong Kong, then their forms for vertical lines. The glyphs of all forms are letters of the index from `formsFirst` on, each once.
+   - Bit 31 of a place is set: a list with one `u16` for each letter from `formsFrom` on. It is the number of the form from `formsFirst` on, 0xFFFF: none.
+   - Else a table from glyph to glyph: 1,024 parts of 10 bytes (`u16` forms before this part, a bit for each of its 64 glyphs), then the numbers of the forms (`u16`).
+5. Ligatures and kerning classes, as in a `.cpfont`. The kerning values are `i16` in font units.
 
 The letters for code (U+EC00 and following) come from a further source, `NotoSansMono.ttf` of the firmware.
 

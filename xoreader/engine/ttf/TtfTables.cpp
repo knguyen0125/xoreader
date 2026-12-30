@@ -12,11 +12,12 @@ bool TtfPages::open(TtfFile* file, uint32_t pages, uint8_t* block) {
   failed_ = false;
   lastTag_ = UINT32_MAX;
   if (size_ < 12 || size_ > 0xFFFE * kPage) return false;
-  count_ = std::max<uint32_t>(4, std::min(pages, size_ / kPage + 1));
+  count_ = std::max<uint32_t>(4, std::min(pages, size_ / kPage + 1)) & ~1u;
   own_.reset(block == nullptr ? new (std::nothrow) uint8_t[count_ * kPage] : nullptr);
   data_ = block != nullptr ? block : own_.get();
   tags_.reset(new (std::nothrow) uint16_t[count_]());
-  if (data_ == nullptr || !tags_) return false;
+  older_.reset(new (std::nothrow) uint8_t[count_ / 2]());
+  if (data_ == nullptr || !tags_ || !older_) return false;
   const uint32_t magic = u32(0);
   return !failed_ && (magic == 0x00010000 || magic == 0x4F54544F || magic == 0x74727565);
 }
@@ -28,12 +29,14 @@ const uint8_t* TtfPages::page(uint32_t at) {
     failed_ = true;
     return nullptr;
   }
-  const uint32_t slot = no % count_;
+  const uint32_t pair = no % (count_ / 2);
+  const uint32_t slot = pair * 2 + (tags_[pair * 2] == no + 1 ? 0u : tags_[pair * 2 + 1] == no + 1 ? 1u : older_[pair]);
+  older_[pair] = slot % 2 == 0 ? 1 : 0;
   uint8_t* p = data_ + slot * kPage;
   if (tags_[slot] != no + 1) {
     const uint32_t len = std::min(kPage, size_ - no * kPage);
     tags_[slot] = 0;
-    if (lastTag_ != UINT32_MAX && lastTag_ % count_ == slot) lastTag_ = UINT32_MAX;
+    if (last_ == p) lastTag_ = UINT32_MAX;
     if (file_->readAt(no * kPage, p, len) != static_cast<int32_t>(len)) {
       failed_ = true;
       return nullptr;
@@ -227,6 +230,101 @@ uint16_t TtfLayoutTables::single(const std::vector<uint16_t>& lookups, uint16_t 
     }
   }
   return 0;
+}
+
+TtfSwap TtfLayoutTables::swap(const char* feature, const char* language, bool must) {
+  TtfSwap out;
+  if (gsub_ == 0) return out;
+  const auto tagOf = [](const char* t) {
+    return static_cast<uint32_t>(static_cast<uint8_t>(t[0])) << 24 | static_cast<uint32_t>(static_cast<uint8_t>(t[1])) << 16 |
+           static_cast<uint32_t>(static_cast<uint8_t>(t[2])) << 8 | static_cast<uint8_t>(t[3]);
+  };
+  const uint32_t scripts = gsub_ + t_.u16(gsub_ + 4), features = gsub_ + t_.u16(gsub_ + 6);
+  uint32_t script = 0;
+  for (const char* want : {"hani", "kana", "DFLT"}) {
+    for (uint32_t k = 0, n = std::min<uint32_t>(t_.u16(scripts), 256); k < n && script == 0; ++k) {
+      if (t_.u32(scripts + 2 + 6 * k) == tagOf(want)) script = scripts + t_.u16(scripts + 6 + 6 * k);
+    }
+    if (script != 0) break;
+  }
+  if (script == 0) return out;
+  uint32_t system = 0;
+  for (uint32_t k = 0, n = std::min<uint32_t>(t_.u16(script + 2), 256); k < n && system == 0; ++k) {
+    if (t_.u32(script + 4 + 6 * k) == tagOf(language)) system = script + t_.u16(script + 8 + 6 * k);
+  }
+  if (system == 0 && !must && t_.u16(script) != 0) system = script + t_.u16(script);
+  if (system == 0) return out;
+  std::vector<uint16_t> lookups;
+  const uint32_t all = t_.u16(features);
+  for (uint32_t k = 0, n = std::min<uint32_t>(t_.u16(system + 4), 512); k < n && !t_.failed(); ++k) {
+    const uint32_t f = t_.u16(system + 6 + 2 * k);
+    if (f >= all || t_.u32(features + 2 + 6 * f) != tagOf(feature)) continue;
+    const uint32_t at = features + t_.u16(features + 6 + 6 * f);
+    for (uint32_t i = 0, m = t_.u16(at + 2); i < m && lookups.size() < 16; ++i) lookups.push_back(t_.u16(at + 4 + 2 * i));
+  }
+  std::sort(lookups.begin(), lookups.end());
+  lookups.erase(std::unique(lookups.begin(), lookups.end()), lookups.end());
+  for (const uint16_t lookup : lookups) {
+    uint32_t l = 0;
+    for (uint32_t k = 0, n = subtableCount(gsub_, lookup, &l); k < n && out.parts_.size() < 32 && !t_.failed(); ++k) {
+      const Subtable s = subtable(false, l, k);
+      if (s.type != 1) continue;
+      const uint32_t cover = s.at + t_.u16(s.at + 2);
+      const uint32_t n16 = t_.u16(cover + 2), step = t_.u16(cover) == 1 ? 2 : 6;
+      if (n16 == 0) continue;
+      const uint16_t least = t_.u16(cover + 4), most = t_.u16(cover + 4 + step * (n16 - 1) + (step == 6 ? 2 : 0));
+      out.parts_.push_back({s.at, cover, t_.u16(s.at), t_.u16(cover), t_.u16(cover + 2), 0, t_.u16(s.at + 4), least, most, lookup});
+    }
+  }
+  return out;
+}
+
+bool TtfSwap::operator==(const TtfSwap& o) const {
+  return parts_.size() == o.parts_.size() && std::equal(parts_.begin(), parts_.end(), o.parts_.begin(), [](const Part& a, const Part& b) { return a.at == b.at; });
+}
+
+void TtfSwap::mark(TtfPages& t, uint8_t* bits) const {
+  for (const Part& p : parts_) {
+    for (uint32_t k = 0; k < p.count && !t.failed(); ++k) {
+      const uint32_t r = p.cover + 4 + (p.coverFormat == 1 ? 2 : 6) * k;
+      const uint32_t first = t.u16(r), last = p.coverFormat == 1 ? first : t.u16(r + 2);
+      for (uint32_t g = first; g <= last; ++g) bits[g / 8] |= static_cast<uint8_t>(1u << g % 8);
+    }
+  }
+}
+
+uint16_t TtfSwap::of(TtfPages& t, uint16_t glyph) {
+  uint16_t out = 0;
+  uint32_t done = UINT32_MAX;
+  for (Part& p : parts_) {
+    if (p.lookup == done || glyph < p.least || glyph > p.most) continue;
+    const uint32_t step = p.coverFormat == 1 ? 2 : 6;
+    int32_t index = -1;
+    uint32_t lo = 0, hi = p.count, mid = p.last;
+    for (uint32_t tries = 0; lo < hi; ++tries) {
+      const uint32_t r = p.cover + 4 + step * mid;
+      const uint16_t first = t.u16(r), last = p.coverFormat == 1 ? first : t.u16(r + 2);
+      if (glyph < first) {
+        hi = mid;
+      } else if (glyph > last) {
+        lo = mid + 1;
+      } else {
+        index = p.coverFormat == 1 ? static_cast<int32_t>(mid) : t.u16(r + 4) + glyph - first;
+        break;
+      }
+      // The neighbours first, then halves.
+      mid = tries < 2 ? (glyph < first ? hi - 1 : lo) : (lo + hi) / 2;
+      if (lo >= hi) break;
+      mid = std::min(std::max(mid, lo), hi - 1);
+    }
+    if (p.count > 0) p.last = static_cast<uint16_t>(std::min<uint32_t>(index >= 0 ? mid : lo, p.count - 1u));
+    if (index < 0) continue;
+    done = p.lookup;
+    if (p.format == 1) out = static_cast<uint16_t>(glyph + p.values);
+    else if (static_cast<uint32_t>(index) < p.values) out = t.u16(p.at + 6 + 2 * static_cast<uint32_t>(index));
+    glyph = out != 0 ? out : glyph;
+  }
+  return out;
 }
 
 std::vector<TtfLayoutTables::Ligature> TtfLayoutTables::ligatures(const std::vector<uint16_t>& lookups) {

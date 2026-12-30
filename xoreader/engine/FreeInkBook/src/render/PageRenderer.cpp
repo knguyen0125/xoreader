@@ -1,6 +1,7 @@
 // FreeInkBook — Page → 1bpp framebuffer compositor.
 
 #include "render/PageRenderer.h"
+#include "text/Emphasis.h"
 #include "text/Bidi.h"
 #include "text/MissingGlyph.h"
 
@@ -428,6 +429,22 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
             for (uint16_t gx = 0; gx < glyph->width; ++gx) {
               inkPixel(target, glyphX + gx + s, dy, srcRow[gx]);
             }
+          }
+        }
+      }
+      if (run.emphasis != 0 && emphasis::takesMark(cp)) {
+        // Over the letter, or under it: rows of ink around the middle of the mark.
+        const int32_t half = run.sizePx * 13 / 64 + 1, wide = fine != nullptr ? fine->advance16(cp, run.sizePx, run.styleFlags) : run.sizePx * 16;
+        const int32_t midX = penX + wide / 32;
+        const int32_t midY = (run.emphasis & emphasis::kUnder) != 0 ? run.baselineY + run.sizePx * 31 / 100 : run.baselineY - run.sizePx * 107 / 100;
+        for (int32_t y = -half; y <= half; ++y) {
+          for (int32_t x = -half, from = half + 1; x <= half + 1; ++x) {
+            const bool on = x <= half && emphasis::ink(run.emphasis, x * 64 / run.sizePx, y * 64 / run.sizePx);
+            if (on && from > half) from = x;
+            if (on || from > half) continue;
+            add(nullptr, midX + from, midY + y, x - from, 1, 1);
+            for (int32_t k = from; k < x; ++k) inkPixel(target, midX + k, midY + y, 255);
+            from = half + 1;
           }
         }
       }

@@ -49,6 +49,18 @@ class FontFileSource {
   static constexpr uint32_t kTogether = 64;  // letters for one prepare()
   virtual bool drawsImages() const { return false; }
   virtual void prepare(uint8_t style, const uint32_t* index, uint32_t count) { (void)style, (void)index, (void)count; }
+  // The glyph for the character with this glyph in the form of a region
+  // (letterKinds::Region) or for vertical lines; -1: there is no other one.
+  virtual int32_t form(uint8_t style, uint32_t index, uint32_t region, bool upright) {
+    (void)style, (void)index, (void)region, (void)upright;
+    return -1;
+  }
+  // A full stop, comma or colon of Chinese and Japanese (U+3002, U+FF1A...) that
+  // stands in the middle of its space.
+  virtual bool inMiddle(uint8_t style, uint32_t cp, uint32_t region) {
+    (void)style, (void)cp, (void)region;
+    return false;
+  }
   virtual bool image(uint8_t style, uint32_t index, uint8_t* record) {
     (void)style, (void)index, (void)record;
     return false;
@@ -104,6 +116,7 @@ class CpFamily {
   // A bit of the header's flags (uint16 at byte 10): the file is for notes,
   // headings or drop caps, and is no reading size.
   static constexpr uint16_t kSupportSize = 0x0008;
+  static constexpr uint16_t kHasForms = 0x0010;  // FontFileSource::form() knows some
   bool addFile(const std::string& name, std::unique_ptr<FontFileSource> file);
   // Backup fonts. The first font (the files before finish) is the main one: its
   // metrics, small capitals, figures and ligatures. A letter that it does not
@@ -288,7 +301,8 @@ class CpFamily {
   Asked asked_;
   uint32_t chosen_ = 0, used_ = 0, wanted_ = 0;
   uint8_t adding_ = 0;  // the member that addFile() fills
-  bool hanKorean_ = false;
+  uint8_t region_ = 0;  // of the book (letterKinds::Region)
+  int32_t indexOf(const SizeFile& f, uint8_t style, const Style& s, uint32_t cp) const;  // of a letter with its form
   int8_t sharedKind_ = -1;  // the script of an Indic language, or -1
   bool askingKind_ = false;
   uint32_t cachePrint() const;  // of all fonts in use, in their sequence: for the files of the caches

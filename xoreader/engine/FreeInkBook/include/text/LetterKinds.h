@@ -31,6 +31,40 @@ constexpr const char* kNames[kKinds] = {"devanagari", "bengali", "gurmukhi", "gu
 constexpr uint32_t kShapedFonts = 0x120000;  // + script * 0x2000 + glyph
 constexpr uint32_t kInJapanese = 0x140000;   // + character
 
+// Chinese characters and the marks beside them have another form in each region,
+// with the same number (GSUB "locl"), and some have one for vertical lines ("vert").
+// Above the 21 bits of a number, a letter says which form it wants.
+enum Region : uint8_t { kNoRegion, kJapan, kKorea, kMainland, kTaiwan, kHongKong, kRegions };
+constexpr uint32_t kFormBook = 1u << 21;      // of the region of the book
+constexpr uint32_t kFormJapanese = 2u << 21;
+constexpr uint32_t kFormUpright = 4u << 21;   // in a vertical line
+constexpr uint32_t kFormBits = 7u << 21;
+
+// The region of a language: "zh-TW", "zh-Hans"... Chinese without more is that of the mainland.
+inline Region regionOf(const char* language) {
+  if (language == nullptr || language[0] == 0 || language[1] == 0 || (language[2] != 0 && language[2] != '-' && language[2] != '_')) return kNoRegion;
+  const char a = static_cast<char>(language[0] | 0x20), b = static_cast<char>(language[1] | 0x20);
+  if (a == 'j' && b == 'a') return kJapan;
+  if (a == 'k' && b == 'o') return kKorea;
+  if (a == 'c' && b == 'n') return kMainland;  // no language, but books say it
+  if (a != 'z' || b != 'h') return kNoRegion;
+  bool traditional = false;
+  for (const char* p = language + 2; *p != 0;) {
+    const char* tag = ++p;
+    while (*p != 0 && *p != '-' && *p != '_') ++p;
+    const auto is = [&](const char* name) {
+      const char* t = tag;
+      while (t < p && *name != 0 && (*t | 0x20) == *name) ++t, ++name;
+      return t == p && *name == 0;
+    };
+    if (is("hk") || is("mo")) return kHongKong;
+    if (is("tw")) return kTaiwan;
+    if (is("cn") || is("sg") || is("hans")) return kMainland;
+    traditional = traditional || is("hant");
+  }
+  return traditional ? kTaiwan : kMainland;
+}
+
 // Characters and signs that Chinese and Japanese share.
 constexpr bool isHan(uint32_t cp) {
   return (cp >= 0x4E00 && cp <= 0x9FFF) || (cp >= 0x3400 && cp <= 0x4DBF) || (cp >= 0x3000 && cp <= 0x303F) ||
@@ -47,6 +81,11 @@ constexpr bool isKorean(uint32_t cp) {
 
 // Signs that several fonts of the Indic scripts have: any font in use will do.
 constexpr bool isShared(uint32_t cp) { return indicText::isShared(cp); }
+
+// A character that can have such a form.
+constexpr bool hasForms(uint32_t cp) {
+  return cp >= 0x2010 && cp <= 0xFFFF && (cp <= 0x2BFF || (cp >= 0x2E80 && cp <= 0x9FFF) || cp >= 0xF900) && !(cp >= 0xFB00 && cp <= 0xFDFF);
+}
 
 // The kind of a number that goes to the font.
 constexpr int of(uint32_t cp) {

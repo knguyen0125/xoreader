@@ -329,6 +329,18 @@ On 2026-12-29, the first X4 got the trial of TTF fonts (`out/x4-backup/xoreader-
 | Plugins | 63 KB | Users of plugins |
 | Weights of Noto Sans under 400 | 130 KB | Thin text without a font on the card |
 
+**Forms for each region (2026-12-30).** Noto CJK has other forms of about 11,800 Chinese characters for Japan and 8,000 for the mainland (GSUB `locl`). Before, all books had the forms of Taiwan, and 。」 touched each other.
+
+| Topic | How it works |
+|---|---|
+| Which region | `letterKinds::regionOf`: the language of the book ("zh" alone is the mainland). A Japanese run has `kStyleJapanese`, as before. |
+| The letter | Bits 21-23 of a letter's number in `CpFamily` say which form it wants (`kFormBook`, `kFormJapanese`, `kFormUpright`). `CpFamily::indexOf` asks the font only for a letter that is new on the page. |
+| The font | `Forms` in `TtfFamily.cpp` makes the tables, `TtfFamily::form` reads them. `kIndexVersion` 11. |
+| Space of 。、」 | `compression` in the layout: a pair gives half an em, but not beside a stop in the middle of its space. The index knows that for each region (`stopInMiddle`, measured from the outline). |
+| Width | All forms of a Chinese character are equally wide. Quotes and dashes are not: these are measured with their form. |
+| Tests | `tests/ttf/forms.py` compares each character with HarfBuzz, 302,420 cases (`tests/ttf/run.sh`). `tests/cjk/make.py` makes the test books. X4: 6 pages equal to the Mac. |
+| X4 | Index of Noto Serif CJK 24-34 s once. A page with known letters 83-180 ms. |
+
 ### To-do (in priority order)
 
 **The next two challenges (Human, 2026-12-30). Each needs a plan and an approval before the work starts:**
@@ -534,6 +546,8 @@ These numbers come from the "spike", with another memory set-up. Section 2 has t
 96. **What loads on demand is missing in the first question.** The layout asked for the word list of Thai before it asked for a letter, so the first Thai paragraph of a book had no word list, and other line ends after the next opening. `strange.py --mixed` found it by comparing the pictures of two openings. The sequence of the fonts counts too (`CpFamily::Asked`): there is room for 7. And a danda that stands alone took any Indic font in use: a box on the first page, the sign after the next opening. An answer of `memberFor` must never look at the fonts in use.
 100. **A test of places does not see wrong pictures.** The layout tables of a TTF moved the place of the images, and each word was at its place to the pixel, with garbage as letters. The first screenshot of the X4 showed it. `parity.py` compares the ink now. Look at a picture before the word "works".
 101. **The letters of a menu are memory too.** The title on the home screen had loaded a font, and the book of Text Settings opened with 69 KB free in place of 91: the sample for Arabic failed, with 7 KB at the lowest moment. What a screen loads on demand must go before a book opens.
+103. **Count the reads of the card on the Mac before the X4 gets a new index.** The first version of the regional forms took 409 s there (454,657 reads), and 19 ms on the Mac. Human saw an X4 that "is stuck on loading". `XO_TTF_SMALL=1 XO_TTF_TRACE=1 build/xo/bin/ttf-dump FOLDER CACHE 14 0` prints the reads: one takes 0.8 ms on the X4, one write 3 ms, also a short one. Walk through a table of a font once, from its start to its end. Never search it for each character.
+104. **A new content of a file needs a new version number, also between two test builds.** The X4 read the index of the build before.
 102. **What a font brings along belongs to this font.** A Thai font that a reader chose for Arabic also brought its word list, and the line ends of Thai text changed at the moment when it was loaded. `Words::member` binds a list to its font. `strange.py --mixed --ttf` found it after 76 books: fonts for the wrong script are a good test.
 98. **`XoReaderBook::get` runs at each page turn.** A question about the fonts on the card took 14 ms there (28 families, 20 kinds), and the `drawn in` time does not show it. The log line `N ms before the drawing` does. Human felt it before Claude measured it (2026-12-30).
 99. **Text Settings saves each change at once, also a change by a test key.** On 2026-12-30 a test left 22 pt, so the next keys went over the end of the list and changed another setting of Human. Write down the settings before a test, look at the screen before each `CONFIRM`, and restore them.

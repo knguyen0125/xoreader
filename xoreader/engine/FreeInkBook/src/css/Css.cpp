@@ -1,6 +1,7 @@
 // FreeInkBook CSS, XOReader version: tolerant parser, selectors with
 // combinators, and a cascade with origins. See css/Css.h.
 
+#include "text/Emphasis.h"
 #include "css/Css.h"
 
 #include <stdlib.h>
@@ -731,6 +732,18 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
     else if (valueIs("auto")) decl->hyphens = 1;
   } else if (propIs("font-family")) {
     decl->mono = namesMonospace(value, valueLen) ? 1 : 0;
+  } else if (propIs("text-emphasis") || propIs("text-emphasis-style") || propIs("-webkit-text-emphasis") || propIs("-webkit-text-emphasis-style") ||
+             propIs("-epub-text-emphasis") || propIs("-epub-text-emphasis-style")) {
+    const auto has = [&](const char* word) { return containsWord(value, valueLen, word); };
+    int shape = has("dot") ? emphasis::kDot : has("circle") ? emphasis::kCircle : has("double-circle") ? emphasis::kDoubleCircle : has("triangle") ? emphasis::kTriangle
+                : has("sesame") ? emphasis::kSesame : 0;
+    if (memchr(value, '"', valueLen) != nullptr || memchr(value, '\'', valueLen) != nullptr) shape = emphasis::kDot;  // a sign of the book
+    if (shape == 0 && (has("filled") || has("open"))) shape = emphasis::kByDirection;
+    if (shape != 0) decl->emphasis = static_cast<int8_t>(shape | (has("open") ? emphasis::kOpen : 0));
+    else if (has("none")) decl->emphasis = 0;
+  } else if (propIs("text-emphasis-position") || propIs("-webkit-text-emphasis-position") || propIs("-epub-text-emphasis-position")) {
+    if (containsWord(value, valueLen, "under")) decl->emphasisUnder = 1;
+    else if (containsWord(value, valueLen, "over")) decl->emphasisUnder = 0;
   } else if (propIs("quotes")) {
     decl->quotes = valueIs("none") ? 0 : 1;
   } else if (propIs("flex-direction")) {
@@ -1237,6 +1250,8 @@ void CssDecl::applyOver(const CssDecl& over) {
   if (over.heightEm >= 0) heightEm = over.heightEm;
   if (over.hyphens >= 0) hyphens = over.hyphens;
   if (over.quotes >= 0) quotes = over.quotes;
+  if (over.emphasis >= 0) emphasis = over.emphasis;
+  if (over.emphasisUnder >= 0) emphasisUnder = over.emphasisUnder;
   if (over.mono >= 0) mono = over.mono;
   if (over.flex >= 0) flex = over.flex;
   if (over.flexColumn >= 0) flexColumn = over.flexColumn;

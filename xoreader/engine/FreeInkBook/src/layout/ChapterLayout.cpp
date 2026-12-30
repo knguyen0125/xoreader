@@ -11,6 +11,7 @@
 #include "layout/ChapterLayout.h"
 
 #include <algorithm>
+#include "text/Emphasis.h"
 #include "text/MissingGlyph.h"
 
 #include <memory>
@@ -243,6 +244,10 @@ bool cjTrailingHalf(uint32_t cp) {
   }
 }
 
+bool cjStop(uint32_t cp) {
+  return cp == 0x3001 || cp == 0x3002 || cp == 0xFF0C || cp == 0xFF0E || cp == 0xFF1A || cp == 0xFF1B;
+}
+
 bool cjLeadingHalf(uint32_t cp) {
   switch (cp) {
     case 0x3008: case 0x300A: case 0x300C: case 0x300E:      // 〈《「『
@@ -257,11 +262,18 @@ bool cjLeadingHalf(uint32_t cp) {
 // Pixels removed between an adjacent full-width punctuation pair (0 when
 // the pair does not compress). Exactly one half-em comes out: the closer's
 // trailing space, or failing that the opener's leading space.
-int32_t cjkCompression(uint32_t prev, uint32_t cp, uint16_t sizePx) {
+// XOReader: `middle` tells of a stop that stands in the middle of its em (in
+// Taiwan and Hong Kong): it has no half to give, so a pair with it stays.
+template <typename Middle>
+int32_t cjkCompression(uint32_t prev, uint32_t cp, uint16_t sizePx, Middle middle) {
   const bool prevPunct = cjTrailingHalf(prev) || cjLeadingHalf(prev);
   const bool curPunct = cjTrailingHalf(cp) || cjLeadingHalf(cp);
   if (!prevPunct || !curPunct) return 0;
-  if (cjTrailingHalf(prev) || cjLeadingHalf(cp)) return -(static_cast<int32_t>(sizePx) / 2);
+  if (!cjTrailingHalf(prev) && !cjLeadingHalf(cp)) return 0;
+  for (const uint32_t c : {prev, cp}) {
+    if (cjStop(c) && middle(c)) return 0;
+  }
+  return -(static_cast<int32_t>(sizePx) / 2);
   return 0;
 }
 
@@ -849,6 +861,7 @@ class LayoutEngine : public XmlHandler {
     root.vertShift = 0;
     root.noHyphens = root.noQuotes = root.mono = false;
     root.han = kHanUnset;
+    root.emphasis = 0;
     hasMono_ = params_.font->covers(monoBlock::BASE + 1);
     root.whiteSpace = 0;
     root.orphans = root.widows = 0;
@@ -1458,7 +1471,7 @@ class LayoutEngine : public XmlHandler {
       if (spanCount_ > 1 && spans_[spanCount_ - 1].start == parLen_) {
         const Span &a = spans_[spanCount_ - 2], &b = spans_[spanCount_ - 1];
         if (a.flags == b.flags && a.sizePct == b.sizePct && a.link == b.link && a.vertShift == b.vertShift && a.letterSpacingPct == b.letterSpacingPct &&
-            a.noWrap == b.noWrap && a.lineThrough == b.lineThrough && a.noHyphens == b.noHyphens && a.han == b.han && b.marginBeforeRootPct == 0) {
+            a.noWrap == b.noWrap && a.lineThrough == b.lineThrough && a.noHyphens == b.noHyphens && a.han == b.han && a.emphasis == b.emphasis && b.marginBeforeRootPct == 0) {
           --spanCount_;
         }
       }
@@ -1716,7 +1729,7 @@ class LayoutEngine : public XmlHandler {
     if (base != kNoRuby && base < parLen_ && rubyCount_ < kMaxRuby && rubyPoolUsed_ + n <= kRubyPool && rubyPoolShown_ + shown <= kRubyPoolShown && inlineCount_ < kMaxInline &&
         genCount_ < kMaxGen && !para_.preserved && parLen_ + 8 < kParTextCap && placeStepCount_ < kMaxPlaceSteps) {
       Ruby r{base, static_cast<uint16_t>(parLen_), rubyPoolUsed_, n, 0, 0, rubyPlace_, false, static_cast<uint8_t>(shown)};
-      const PageTextRun run{rubyText_, shown, 0, 0, rubySizePx(base), static_cast<uint8_t>(spanAt(base).flags & ~kStyleMono), 0, PageTextRun::kNoPlace, nullptr, 0, false, false, false};
+      const PageTextRun run{rubyText_, shown, 0, 0, rubySizePx(base), static_cast<uint8_t>(spanAt(base).flags & ~kStyleMono), 0, PageTextRun::kNoPlace, nullptr, 0, false, false, false, 0};
       r.w = static_cast<int16_t>(runWidth(run));
       const int32_t lack = r.w - measureRange(base, parLen_);
       if (r.w <= params_.baseSizePx * 6) {
@@ -1802,7 +1815,7 @@ class LayoutEngine : public XmlHandler {
                           static_cast<uint8_t>((spanAt(r.from).flags & (StyleBold | StyleItalic)) | StyleSuperscript),
                           0,
                           static_cast<uint16_t>(delta < PageTextRun::kNoPlace ? delta : PageTextRun::kNoPlace),
-                          nullptr, 0, false, false, false};
+                          nullptr, 0, false, false, false, 0};
     return true;
   }
 
@@ -2119,6 +2132,7 @@ class LayoutEngine : public XmlHandler {
   struct Span {
     uint16_t start;
     uint8_t flags;
+    uint8_t emphasis;              // XOReader: text-emphasis (text/Emphasis.h), beside the flags: no more memory
     uint16_t sizePct;
     uint16_t marginBeforeRootPct;
     uint8_t link;  // 0 = none, else 1-based index into parLinks_
@@ -2129,6 +2143,21 @@ class LayoutEngine : public XmlHandler {
     uint8_t han : 2;               // XOReader: the language of Chinese characters
     int8_t vertShift = 0;          // XOReader: vertical-align as a length, % of em upwards; 0: as sup and sub
   };
+
+  // The marks beside the letters of a span: their shape and side are clear now.
+  uint8_t marksOf(const Span& s) const {
+    uint8_t shape = s.emphasis & emphasis::kShape;
+    if (shape == 0) return 0;
+    if (shape == emphasis::kByDirection) shape = emphasis::kCircle;
+    const bool under = (s.emphasis & emphasis::kSideSet) != 0 ? (s.emphasis & emphasis::kUnder) != 0 : s.han == kHanChinese;
+    return static_cast<uint8_t>(shape | (s.emphasis & emphasis::kOpen) | (under ? emphasis::kUnder : 0));
+  }
+  bool inRuby(uint32_t byte) const {
+    for (uint8_t k = 0; k < rubyCount_; ++k) {
+      if (byte >= ruby_[k].from && byte < ruby_[k].to) return true;
+    }
+    return false;
+  }
 
   struct LineRec {
     uint16_t start;
@@ -2155,6 +2184,7 @@ class LayoutEngine : public XmlHandler {
     uint8_t listStyle;  // XOReader: list-style-type (CssDecl::listStyle values)
     int8_t letterSpacingPct;   // XOReader: letter-spacing in % of em (inherited)
     int8_t vertShift;          // XOReader: as in Span
+    uint8_t emphasis;          // XOReader: text-emphasis (inherited)
     bool noHyphens;            // XOReader: hyphens: none (inherited)
     bool noQuotes;             // XOReader: quotes: none (inherited)
     bool mono;                 // XOReader: font-family: monospace, when the font has such letters (inherited)
@@ -2232,6 +2262,8 @@ class LayoutEngine : public XmlHandler {
       next.vertShift = static_cast<int8_t>(shift > 100 ? 100 : shift < -100 ? -100 : shift);
     }
     if (decl.hyphens >= 0) next.noHyphens = decl.hyphens == 0;
+    if (decl.emphasis >= 0) next.emphasis = static_cast<uint8_t>((next.emphasis & (emphasis::kUnder | emphasis::kSideSet)) | decl.emphasis);
+    if (decl.emphasisUnder >= 0) next.emphasis = static_cast<uint8_t>((next.emphasis & ~emphasis::kUnder) | emphasis::kSideSet | (decl.emphasisUnder == 1 ? emphasis::kUnder : 0));
     if (decl.quotes >= 0) next.noQuotes = decl.quotes == 0;
     if (decl.mono >= 0) next.mono = decl.mono == 1 && hasMono_;
     if (decl.align != TextAlign::Inherit) next.align = decl.align;
@@ -2412,10 +2444,10 @@ class LayoutEngine : public XmlHandler {
     const bool noHyphens = stack_[stackTop_].noHyphens || stack_[stackTop_].mono;
     const bool noWrap = stack_[stackTop_].whiteSpace == kNoWrap;
     const bool lineThrough = stack_[stackTop_].lineThrough;
-    const uint8_t han = stack_[stackTop_].han;
+    const uint8_t han = stack_[stackTop_].han, marks = stack_[stackTop_].emphasis;
     if (last.flags == flags && last.sizePct == sizePct && last.link == currentLink_ &&
         last.letterSpacingPct == spacing && last.noWrap == noWrap && last.lineThrough == lineThrough &&
-        last.vertShift == vertShift && last.noHyphens == noHyphens && last.han == han &&
+        last.vertShift == vertShift && last.noHyphens == noHyphens && last.han == han && last.emphasis == marks &&
         marginBeforeRootPct == 0) {
       return;
     }
@@ -2428,6 +2460,7 @@ class LayoutEngine : public XmlHandler {
       last.vertShift = vertShift;
       last.noHyphens = noHyphens;
       last.han = han;
+      last.emphasis = marks;
       last.link = currentLink_;
       last.marginBeforeRootPct = static_cast<uint16_t>(
           last.marginBeforeRootPct + marginBeforeRootPct > 65535u
@@ -2439,7 +2472,7 @@ class LayoutEngine : public XmlHandler {
         flushAndContinue();
         if (spanCount_ == 0 || spanCount_ == kMaxSpans) return;  // the next text starts with this style
       }
-      spans_[spanCount_++] = {static_cast<uint16_t>(parLen_), flags, sizePct,
+      spans_[spanCount_++] = {static_cast<uint16_t>(parLen_), flags, marks, sizePct,
                               marginBeforeRootPct, currentLink_, spacing, noWrap, lineThrough, noHyphens, han, vertShift};
       pendingMarginRootPct_ = 0;
     }
@@ -2621,7 +2654,7 @@ class LayoutEngine : public XmlHandler {
     }
     if (rubyDepth_ > 0 && rubyBase_ == kNoRuby && c != ' ' && !keepPlaces_) rubyBase_ = static_cast<uint16_t>(parLen_);
     if (spanCount_ == 0) {
-      spans_[spanCount_++] = {0, spanFlags(), currentSizePct(),
+      spans_[spanCount_++] = {0, spanFlags(), stack_[stackTop_].emphasis, currentSizePct(),
                               currentPendingMarginRootPct(), currentLink_, stack_[stackTop_].letterSpacingPct,
                               stack_[stackTop_].whiteSpace == kNoWrap, stack_[stackTop_].lineThrough,
                               stack_[stackTop_].noHyphens || stack_[stackTop_].mono, stack_[stackTop_].han, stack_[stackTop_].vertShift};
@@ -3643,9 +3676,15 @@ class LayoutEngine : public XmlHandler {
     if (prevCp != 0) {
       if (kerns) adv += kerning16For(prevCp, cp, sizePx, flags);
       if (crossesScripts(prevCp, cp)) adv += sizePx / 4 * 16;
-      adv += cjkCompression(prevCp, cp, sizePx) * 16;
+      adv += compression(prevCp, cp, span, flags) * 16;
     }
     return adv;
+  }
+
+  int32_t compression(uint32_t prev, uint32_t cp, const Span& span) const { return compression(prev, cp, span, fontFlags(span)); }
+  int32_t compression(uint32_t prev, uint32_t cp, const Span& span, uint8_t flags) const {
+    const uint16_t sizePx = spanSizePx(span);
+    return cjkCompression(prev, cp, sizePx, [&](uint32_t c) { return params_.fine != nullptr && params_.fine->inMiddle(c, sizePx, flags); });
   }
 
   int32_t kerning16For(uint32_t prevCp, uint32_t cp, uint16_t sizePx, uint8_t flags) const {
@@ -4273,6 +4312,7 @@ class LayoutEngine : public XmlHandler {
     uint32_t prev = 0;
     uint32_t i = start;
     while (i < end) {
+      const uint32_t at = i;
       const uint32_t cp = decodeUtf8(parText_, end, i);
       if (const Inline* image = inlineFor(cp)) {
         const int32_t above = image->up - baselineOffset(gridPx_);
@@ -4283,11 +4323,21 @@ class LayoutEngine : public XmlHandler {
       if (cp == ' ') {
         ++rec.spaceCount;
       } else if (prev != 0 && isCjk(prev) && isCjk(cp) &&
-                 cjkCompression(prev, cp, 2) == 0) {  // compressed pairs don't stretch
+                 compression(prev, cp, spanAt(at)) == 0) {  // compressed pairs don't stretch
         if (isHangul(prev) && isHangul(cp)) ++rec.hangulGaps;
         else ++rec.cjkGaps;
       }
       prev = cp;
+    }
+    // The marks of text-emphasis need room, as a reading does.
+    for (uint16_t k = 0; k < spanCount_; ++k) {
+      if (spans_[k].start >= end || (k + 1 < spanCount_ && spans_[k + 1].start <= start)) continue;
+      const uint8_t marks = marksOf(spans_[k]);
+      if (marks == 0) continue;
+      const int32_t size = spanSizePx(spans_[k]), offset = baselineOffset(gridPx_);
+      const int32_t above = size * emphasis::kAbovePct / 100 - offset, below = size * emphasis::kBelowPct / 100 - (lineHeightFor(gridPx_) - offset);
+      if ((marks & emphasis::kUnder) == 0 && above > rec.above) rec.above = static_cast<int16_t>(above);
+      if ((marks & emphasis::kUnder) != 0 && below > rec.below) rec.below = static_cast<int16_t>(below);
     }
     for (uint8_t k = 0; k < rubyCount_; ++k) {
       if (ruby_[k].from < start || ruby_[k].from >= end) continue;
@@ -4738,7 +4788,7 @@ class LayoutEngine : public XmlHandler {
           i = next;
           continue;
         }
-        const bool compGap = linePrev != 0 && cjkCompression(linePrev, cp, 2) != 0;
+        const bool compGap = linePrev != 0 && compression(linePrev, cp, *span) != 0;
         const bool cjkGap = linePrev != 0 && !compGap && justify && isCjk(linePrev) &&
                             isCjk(cp) &&
                             (hangulStretch || !(isHangul(linePrev) && isHangul(cp)));
@@ -5210,10 +5260,11 @@ class LayoutEngine : public XmlHandler {
                           runFlags,
                           shapedCount > 0 ? kShapedRun : static_cast<int8_t>(letterSpacingQ(*sg.span)),
                           placeInPage(sg.start, sg.end),
-                          nullptr, 0, false, false, false};
+                          nullptr, 0, false, false, false, 0};
     runs_[runCount_ - 1].lineGoesOn = lineGoesOn_;
     runs_[runCount_ - 1].startsLine = startsLine_;
     runs_[runCount_ - 1].rtl = (sg.level & 1) != 0 && shapedCount == 0;
+    if (shapedCount == 0 && (sg.level & 1) == 0 && !inRuby(sg.start)) runs_[runCount_ - 1].emphasis = marksOf(*sg.span);  // a reading takes their place
     startsLine_ = false;
     if (sg.span->link != 0) {
       const char* target = linkPool_ + linkPath_[sg.span->link - 1];
@@ -6704,7 +6755,7 @@ class LayoutEngine : public XmlHandler {
                           static_cast<uint16_t>(dropCapNoPlace_ != 2 && dropCapPlace_ - pageFirstChar_ < PageTextRun::kNoPlace
                                                     ? dropCapPlace_ - pageFirstChar_
                                                     : PageTextRun::kNoPlace),
-                          nullptr, 0, false, false, false};
+                          nullptr, 0, false, false, false, 0};
     runs_[runCount_ - 1].startsLine = startsLine_;
     runs_[runCount_ - 1].rtl = paraRtl_;
     startsLine_ = false;

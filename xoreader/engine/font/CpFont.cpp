@@ -256,6 +256,21 @@ bool CpFamily::memberHas(uint8_t member, uint8_t style, uint32_t cp) {
   return f->styles[resolveStyle(*f, style)].glyphIndex(cp) >= 0;
 }
 
+int32_t CpFamily::indexOf(const SizeFile& f, uint8_t style, const Style& s, uint32_t cp) const {
+  namespace kinds = freeink::book::letterKinds;
+  if ((cp & kinds::kFormBits) != 0) {
+    const uint32_t region = (cp & kinds::kFormJapanese) != 0 ? static_cast<uint32_t>(kinds::kJapan) : region_;
+    const uint32_t letter = cp & ~kinds::kFormBits;
+    const int32_t normal = s.glyphIndex(letter);
+    if (normal < 0) return normal;
+    // No Chinese character has a form of its own for vertical lines.
+    const bool upright = (cp & kinds::kFormUpright) != 0 && !(letter >= 0x3400 && letter <= 0x9FFF);
+    const int32_t index = f.file->form(style, static_cast<uint32_t>(normal), region, upright);
+    return index >= 0 ? index : normal;
+  }
+  return s.glyphIndex(cp);
+}
+
 int CpFamily::memberOf(int kind) {
   int8_t& m = memberOf_[kind];
   if (m == kNotAsked) {
@@ -276,10 +291,11 @@ int CpFamily::memberOf(int kind) {
 // the same pages each time.
 uint8_t CpFamily::memberFor(uint8_t style, uint32_t cp, bool* found) {
   namespace kinds = freeink::book::letterKinds;
+  cp &= ~kinds::kFormBits;
   const uint32_t inFont = kinds::inFont(cp);
   const bool shaped = cp >= kinds::kShapedFonts && cp < kinds::kInJapanese;
   int kind = kinds::of(cp);
-  if (kind == kinds::kChinese && hanKorean_) kind = kinds::kKorean;
+  if (kind == kinds::kChinese && region_ == kinds::kKorea) kind = kinds::kKorean;
   // A shaped letter: the font that has the letters of the script.
   bool main = memberHas(0, style, shaped ? kinds::probe(kind) : inFont);
   *found = true;
@@ -319,7 +335,12 @@ uint8_t CpFamily::memberFor(uint8_t style, uint32_t cp, bool* found) {
 CpFamily::Letter CpFamily::letterFor(uint16_t sizePx, uint8_t style, uint32_t cp) {
   bool found = true;
   const uint8_t m = cp < 0x80 ? 0 : memberFor(style, cp, &found);
-  return {pick(sizePx, m), freeink::book::letterKinds::inFont(cp)};
+  namespace kinds = freeink::book::letterKinds;
+  const SizeFile* f = pick(sizePx, m);
+  const uint32_t upright = cp & kinds::kFormUpright, inFont = kinds::inFont(cp & ~kinds::kFormBits);
+  if (f == nullptr || (f->flags & kHasForms) == 0 || !kinds::hasForms(inFont)) return {f, inFont};
+  const uint32_t form = (cp & ~kinds::kFormBits) >= kinds::kInJapanese ? kinds::kFormJapanese : region_ != 0 ? kinds::kFormBook : 0;
+  return {f, inFont | upright | form};
 }
 
 bool CpFamily::beginBackup() {
@@ -353,7 +374,7 @@ void CpFamily::setLanguage(const char* language) {
   const auto is = [language](const char* two) {
     return language != nullptr && (language[0] | 0x20) == two[0] && (language[1] | 0x20) == two[1] && (language[2] == 0 || language[2] == '-' || language[2] == '_');
   };
-  hanKorean_ = is("ko");
+  region_ = freeink::book::letterKinds::regionOf(language);
   sharedKind_ = -1;
   for (const auto& s : kScripts) sharedKind_ = is(s.language) ? s.script : sharedKind_;
 }
@@ -382,7 +403,7 @@ void CpFamily::loadKinds(const Asked& asked) {
 }
 
 uint32_t CpFamily::cachePrint() const {
-  uint32_t h = fingerprint_;
+  uint32_t h = fingerprint_ ^ region_ * 0x9E3779B1u;  // the same letter has another picture in each region
   for (const auto& f : files_) {
     if (f->member == 0) continue;
     h = (h ^ f->file->size()) * 16777619u;
@@ -870,8 +891,9 @@ CpFamily::Style* CpFamily::layoutTables(const SizeFile& f, uint8_t style) {
 }
 
 uint32_t CpFamily::glyphKey(const SizeFile& f, uint8_t style, uint32_t cp) const {
-  // Never 0: codepoints are below 0x110000.
-  return (static_cast<uint32_t>(f.id) << 23 | static_cast<uint32_t>(resolveStyle(f, style)) << 21 | (cp & 0x1FFFFF)) + 1;
+  // Never 0: codepoints are below 0x180000, with the form above them.
+  static_assert(kMembers * 8u <= 64, "the number of a file has 6 bits");
+  return (static_cast<uint32_t>(f.id) << 26 | static_cast<uint32_t>(resolveStyle(f, style)) << 24 | (cp & 0xFFFFFF)) + 1;
 }
 
 bool CpFamily::advance16(const SizeFile& f, uint8_t style, uint32_t cp, int16_t* out) {
@@ -887,6 +909,8 @@ bool CpFamily::advance16(const SizeFile& f, uint8_t style, uint32_t cp, int16_t*
       return true;
     }
   }
+  // All forms of a Chinese character are equally wide. Quotes and dashes are not.
+  if ((cp & 0x1FFFFF) >= 0x2E80) cp &= ~freeink::book::letterKinds::kFormBits;
   const int32_t at = LayoutTables::denseIndex(cp);
   if (at >= 0 && !drawOnly_) {
     if (Style* s = layoutTables(f, style)) {
@@ -924,7 +948,7 @@ const uint8_t* CpFamily::glyphRecord(const SizeFile& f, uint8_t style, uint32_t 
   slot.present = false;
   Style* s = styleTables(f, id);
   if (s == nullptr || s->failed) return nullptr;
-  const int32_t index = s->glyphIndex(cp);
+  const int32_t index = indexOf(f, id, *s, cp);
   if (index < 0) return nullptr;
   // Records are read in aligned blocks of kRecordBlock (neighbouring
   // codepoints, which text uses together); the last few blocks stay in a
@@ -955,7 +979,7 @@ bool CpFamily::imageRecord(const SizeFile& f, uint8_t style, uint32_t cp, uint8_
   if (f.draws) {
     const uint8_t id = resolveStyle(f, style);
     Style* s = styleTables(f, id);
-    const int32_t index = s != nullptr && !s->failed ? s->glyphIndex(cp) : -1;
+    const int32_t index = s != nullptr && !s->failed ? indexOf(f, id, *s, cp) : -1;
     return index >= 0 && f.file->image(id, static_cast<uint32_t>(index), record);
   }
   const uint8_t* g = glyphRecord(f, style, cp);
@@ -1336,7 +1360,7 @@ void CpFamily::prewarmPage(const freeink::book::Page& page) {
       for (size_t w = n; w > 0 && !listed; --w) listed = wants[w - 1].dest == key;
       if (listed) continue;
       Style* s = styleTables(*f, style);
-      const int32_t index = s != nullptr && !s->failed ? s->glyphIndex(cp) : -1;
+      const int32_t index = s != nullptr && !s->failed ? indexOf(*f, style, *s, cp) : -1;
       if (index >= 0) wants[n++] = {static_cast<uint32_t>(index), key, 0, f->id, style};
     }
   }
@@ -1554,6 +1578,13 @@ class CpFamily::Fine : public freeink::book::FineMetrics {
     if ((styleFlags & freeink::book::kStyleMono) != 0) return 0;
     const Letter a = family_->letterFor(sizePx, styleFlags & 3, left), b = family_->letterFor(sizePx, styleFlags & 3, right);
     return a.file != nullptr && a.file == b.file ? family_->kern(*a.file, styleFlags & 3, a.cp, b.cp) : 0;  // 4.4 fixed point = 1/16 px
+  }
+  bool inMiddle(uint32_t cp, uint16_t sizePx, uint8_t styleFlags) override {
+    namespace kinds = freeink::book::letterKinds;
+    const Letter l = family_->letterFor(sizePx, styleFlags & 3, freeink::book::monoBlock::glyphFor(cp, styleFlags));
+    if (l.file == nullptr) return false;
+    const uint32_t region = (l.cp & kinds::kFormJapanese) != 0 ? static_cast<uint32_t>(kinds::kJapan) : (l.cp & kinds::kFormBook) != 0 ? family_->region_ : 0u;
+    return l.file->file->inMiddle(family_->resolveStyle(*l.file, styleFlags & 3), l.cp & ~kinds::kFormBits, region);
   }
   int16_t capHeight(uint16_t sizePx, uint8_t styleFlags) override {
     const SizeFile* f = family_->pick(sizePx);

@@ -36,7 +36,8 @@ This table shows what XOReader does with the CSS of a book. It supports goal 1 i
 | `text-wrap`, `hanging-punctuation` | ❌ | 224 | |
 | `visibility` | ✅ | 28 | `hidden` keeps its space |
 | `color` | – | 380 | Text is black |
-| `lang` (HTML) | ✅ | - | Chinese characters get the Japanese or the Chinese font (`lang="ja"`, `lang="zh"`). No hyphens in words of another language. |
+| `lang` (HTML) | ✅ | - | Chinese characters get the Japanese or the Chinese font (`lang="ja"`, `lang="zh"`), and in both the form of the region: Japan, Korea, mainland China, Taiwan or Hong Kong. The region of Chinese is the one of the book, also for a part with another `lang`. No hyphens in words of another language. |
+| `text-emphasis-style`, `text-emphasis-position` | ✅ | - | Also with `-webkit-` and `-epub-`. Dot, circle, double circle, triangle, sesame, filled or open. A sign of the book in quotes shows as a dot. Without a position: over the line in Japanese, under it in Chinese. Not over a word with `<ruby>`. |
 | `direction`, `unicode-bidi` | ✅ | < 9 | With `dir`, `<bdi>` and `<bdo>`. Without them, the letters of the paragraph and the language of the book decide. |
 
 ## Blocks and pages

@@ -54,7 +54,8 @@ class TtfPages {
   const uint8_t* last_ = nullptr;
   std::unique_ptr<uint8_t[]> own_;
   uint8_t* data_ = nullptr;
-  std::unique_ptr<uint16_t[]> tags_;  // page number + 1
+  std::unique_ptr<uint16_t[]> tags_;  // page number + 1; two places for each page, the older one goes
+  std::unique_ptr<uint8_t[]> older_;
   bool failed_ = false;
 };
 
@@ -72,9 +73,33 @@ class TtfCharacters {
   bool in_ = false;
 };
 
+// A one-to-one substitution for many glyphs that are asked for nearly in their
+// sequence: it looks first at the place of the last answer.
+class TtfSwap {
+ public:
+  uint16_t of(TtfPages& t, uint16_t glyph);  // 0: no other glyph
+  // Sets the bit of each glyph that has another one. `bits`: 8 KB.
+  void mark(TtfPages& t, uint8_t* bits) const;
+  bool empty() const { return parts_.empty(); }
+  bool operator==(const TtfSwap& o) const;
+
+ private:
+  friend class TtfLayoutTables;
+  struct Part {
+    uint32_t at, cover;
+    uint16_t format, coverFormat, count, last, values;  // values: the number of glyphs in a list, or the step to them
+    uint16_t least, most;  // glyphs in it
+    uint16_t lookup;  // the first part of a lookup that knows the glyph decides, then the next lookup goes on
+  };
+  std::vector<Part> parts_;
+};
+
 class TtfLayoutTables {
  public:
   explicit TtfLayoutTables(TtfPages& t);
+  // A feature (locl, vert) for Chinese characters in a language of the font ("JAN ").
+  // `must`: nothing when the font does not name the language, else its normal rules.
+  TtfSwap swap(const char* feature, const char* language, bool must);
   // The lookups of a feature, sorted, each once.
   std::vector<uint16_t> lookups(bool gpos, std::initializer_list<const char*> features);
   // A one-to-one substitution (smcp, onum...); 0: none.

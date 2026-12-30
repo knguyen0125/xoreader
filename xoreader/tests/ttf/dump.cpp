@@ -11,7 +11,9 @@
 #include <vector>
 
 #include "CpFont.h"
+#include "TtfFamily.h"
 #include "host_ttf.h"
+#include <text/LetterKinds.h>
 
 // The most memory in use at a time, for the X4 (pointers have 8 bytes here).
 static size_t gNow = 0, gPeak = 0;
@@ -46,6 +48,25 @@ std::vector<uint8_t> all(FILE* f) {
 
 int main(int argc, char** argv) {
   if (argc < 5) return 2;
+  // ttf-dump FOLDER CACHE forms STYLE: "f <region> <vertical> <character> <glyph>", for tests/ttf/forms.py
+  if (std::string(argv[3]) == "forms") {
+    std::string error;
+    const auto ttf = xo::openTtfDir(argv[1], argv[2], &error);
+    if (ttf == nullptr) return fprintf(stderr, "%s\n", error.c_str()), 1;
+    fprintf(stderr, "peak %zu KB\n", gPeak / 1024);
+    const auto style = static_cast<uint32_t>(atoi(argv[4]));
+    for (uint32_t region = 0; region < freeink::book::letterKinds::kRegions; ++region) {
+      for (uint32_t cp = 0x20; cp < 0x30000; ++cp) {
+        for (const bool upright : {false, true}) {
+          if (!freeink::book::letterKinds::hasForms(cp)) continue;
+          const int32_t at = ttf->indexOf(style, cp);
+          const int32_t index = at >= 0 ? ttf->form(style, static_cast<uint32_t>(at), region, upright) : -1;
+          if (index >= 0) printf("f %u %d %u %d\n", region, upright ? 1 : 0, cp, ttf->glyphAt(style, static_cast<uint32_t>(index)));
+        }
+      }
+    }
+    return 0;
+  }
   const int size = atoi(argv[3]), style = atoi(argv[4]);
   xo::CpFamily family;
   std::string error;

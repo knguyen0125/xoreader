@@ -55,12 +55,12 @@ class HostTtfStorage : public TtfStorage {
 
 }  // namespace
 
-bool loadTtfDir(CpFamily& family, const std::string& dir, const std::string& cacheDir, int readingPt, std::string* error) {
+std::shared_ptr<TtfFamily> openTtfDir(const std::string& dir, const std::string& cacheDir, std::string* error) {
   std::vector<TtfSource> sources;
   DIR* d = opendir(dir.c_str());
   if (d == nullptr) {
     *error = "cannot open font folder " + dir;
-    return false;
+    return nullptr;
   }
   while (dirent* e = readdir(d)) {
     TtfSource s;
@@ -71,7 +71,7 @@ bool loadTtfDir(CpFamily& family, const std::string& dir, const std::string& cac
     sources.push_back(std::move(s));
   }
   closedir(d);
-  if (sources.empty()) return false;
+  if (sources.empty()) return nullptr;
   {  // the letters for code, as on the X4
     TtfSource mono;
     mono.path = std::string(__FILE__).substr(0, std::string(__FILE__).rfind('/')) + "/../../fonts/builtin/NotoSansMono.ttf";
@@ -96,7 +96,11 @@ bool loadTtfDir(CpFamily& family, const std::string& dir, const std::string& cac
   TtfFamily::Weights weights;
   if (const char* w = getenv("XO_TTF_WEIGHT")) weights.text = static_cast<uint16_t>(atoi(w));
   if (const char* w = getenv("XO_TTF_BOLD")) weights.bold = static_cast<uint16_t>(atoi(w));
-  const auto ttf = TtfFamily::open(std::make_shared<HostTtfStorage>(cacheDir), std::move(sources), memory, weights, error);
+  return TtfFamily::open(std::make_shared<HostTtfStorage>(cacheDir), std::move(sources), memory, weights, error);
+}
+
+bool loadTtfDir(CpFamily& family, const std::string& dir, const std::string& cacheDir, int readingPt, std::string* error) {
+  const auto ttf = openTtfDir(dir, cacheDir, error);
   if (ttf == nullptr || ttf->addTo(family, readingPt) == 0) return false;
   family.addWordLists(dir);
   if (getenv("XO_TTF_TRACE") != nullptr) fprintf(stderr, "ttf: index made in %u ms, %u reads\n", ttf->stats().indexMs, HostFile::reads);

@@ -106,6 +106,13 @@ class TtfFamily : public std::enable_shared_from_this<TtfFamily> {
   static constexpr uint32_t kStyles = 4;
   static constexpr uint32_t kSourcesOfStyle = 4;
 
+  // The index of the glyph for the character at `index` in the form of a region
+  // (letterKinds::Region) or for vertical lines; -1: the font has no other form.
+  int32_t form(uint32_t style, uint32_t index, uint32_t region, bool upright);
+  bool inMiddle(uint32_t style, uint32_t cp, uint32_t region) const;
+  int32_t glyphAt(uint32_t style, uint32_t index);  // the glyph of the font file; for tests
+  int32_t indexOf(uint32_t style, uint32_t cp);     // of a character, slow; for tests
+
  private:
   class Size;
   struct Raster;
@@ -113,6 +120,8 @@ class TtfFamily : public std::enable_shared_from_this<TtfFamily> {
     uint32_t entriesAt, rangesAt, originAt, leftAt, rightAt, matrixAt, ligaturesAt, sameAt;
     uint32_t shapingAt, shapingBytes, shapingKey;  // a small font with the layout tables; 0 bytes: none
     uint32_t glyphs;
+    uint32_t formsFrom, formsLetters;  // the letters that can have another form
+    uint32_t formsAt, formsFirst;  // other forms of characters (regions, vertical lines); the glyphs from formsFirst on. 0: none
     uint16_t ranges, left, right;
     uint8_t leftClasses, rightClasses, ligatures;
     uint8_t sources;                     // 0: the family has no such style
@@ -123,6 +132,9 @@ class TtfFamily : public std::enable_shared_from_this<TtfFamily> {
     int16_t ascender, descender, height;
     uint16_t capHeight;
     uint16_t flags;                      // of the .cpfont: small capitals, figures
+    // For each region (one bit): the full stop, and the colon, stand in the middle
+    // of their space, as in Taiwan. Else at its start, with free space behind them.
+    uint8_t stopInMiddle, colonInMiddle;
   };
   struct IndexHead {
     char magic[4];
@@ -150,10 +162,12 @@ class TtfFamily : public std::enable_shared_from_this<TtfFamily> {
   std::string fileName(const char* name) const;  // each weight has its own files
   bool makeIndex(std::string* error);
   // `ready`: the four styles; the ones before `style` are complete.
+  void measureStops(StyleHead* head);
   bool makeStyle(TtfFile& out, uint32_t* at, uint32_t style, StyleHead* ready, std::string* error);
   static uint32_t ppemOf(int pt) { return (static_cast<uint32_t>(pt) * 64 * 150 + 36) / 72; }
   uint32_t ppem(const StyleHead& s, int pt, bool scaled) const;
-  const Run& runOf(uint32_t style, uint32_t index) const;
+  Run runOf(uint32_t style, uint32_t index) const;
+
   uint32_t advance(const StyleHead& s, const Run& run, uint32_t units, int pt) const;
 
   bool beginDraw();
@@ -180,6 +194,9 @@ class TtfFamily : public std::enable_shared_from_this<TtfFamily> {
     }
     return count > 0;
   }
+  // The tables of the forms that were asked for last.
+  const StyleHead* formsOf_ = nullptr;
+  uint32_t formsRegion_ = 0, formsTable_[2] = {};
   std::unique_ptr<Raster> raster_;
   std::function<bool()> stop_;
   Stats stats_;

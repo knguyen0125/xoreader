@@ -148,6 +148,7 @@ struct PageTextRun {
   // is in reading order. Brackets are drawn mirrored (bidi::mirror).
   // One byte with lineGoesOn: a page has up to 304 runs.
   bool rtl : 1;
+  uint8_t emphasis : 5;  // marks beside the letters (text/Emphasis.h); 0: none
 };
 
 // One placed image. `href` is the container path of the image entry,

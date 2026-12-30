@@ -28,6 +28,9 @@ check() { # folder, style, font file
 check fixed 0 Bitter-Regular.ttf || bad=1
 check fixed 3 Bitter-BoldItalic.ttf || bad=1
 check cjk 0 NotoSerifCJK-Regular.otf || bad=1
+# The forms of Chinese characters for each region, and for vertical lines.
+XO_TTF_SMALL=1 build/xo/bin/ttf-dump "$D/cjk" "$D/cache-cjk" forms 0 >"$D/forms.txt" 2>/dev/null
+"$PY" -I tests/ttf/forms.py "$D/forms.txt" "$D/cjk/NotoSerifCJK-Regular.otf" || bad=1
 # The variable font at 500 and 700: numbers at most 1/16 pixel apart, from rounding.
 # Capitals in the size of small capitals can differ more: their scale comes from the thin letters.
 for style in 0 1 2 3; do

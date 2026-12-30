@@ -20,7 +20,7 @@ namespace xo {
 
 namespace {
 
-constexpr uint32_t kIndexVersion = 8;
+constexpr uint32_t kIndexVersion = 11;
 // Raise it when the same font gives other pictures.
 constexpr uint32_t kImagesVersion = 2;
 constexpr uint32_t kSector = 512;
@@ -74,16 +74,21 @@ uint16_t glyphOf(const std::vector<Known>& known, uint32_t cp) {
 // A file that is written from its start to its end.
 class Writer {
  public:
-  Writer(TtfFile& file, uint32_t at) : file_(file), at_(at) {}
+  // `large`: writes of 4 KB, when there is memory for them. A write takes 3 ms on
+  // the card, also a short one.
+  Writer(TtfFile& file, uint32_t at, bool large = false) : file_(file), at_(at) {
+    if (large) more_.reset(new (std::nothrow) uint8_t[kLarge]);
+    if (more_) buffer_ = more_.get(), size_ = kLarge;
+  }
   bool put(const void* data, uint32_t len) {
     const auto* p = static_cast<const uint8_t*>(data);
     while (len > 0) {
-      const uint32_t n = std::min<uint32_t>(len, sizeof(buffer_) - used_);
+      const uint32_t n = std::min<uint32_t>(len, size_ - used_);
       memcpy(buffer_ + used_, p, n);
       used_ += n;
       p += n;
       len -= n;
-      if (used_ == sizeof(buffer_) && !flush()) return false;
+      if (used_ == size_ && !flush()) return false;
     }
     return ok_;
   }
@@ -100,7 +105,147 @@ class Writer {
   uint32_t at_;
   uint32_t used_ = 0;
   bool ok_ = true;
-  uint8_t buffer_[kSector];
+  static constexpr uint32_t kLarge = 4096;
+  std::unique_ptr<uint8_t[]> more_;
+  uint8_t own_[kSector];
+  uint8_t* buffer_ = own_;
+  uint32_t size_ = kSector;
+};
+
+// The other forms of Chinese characters and marks: for each region those that
+// the font names ("locl"), and then those for vertical lines ("vert"). Many
+// regions share their forms, so each glyph is in the index once, in the sequence
+// of the font. Behind the letters comes, for "locl" of each region and then for
+// "vert" of each region, the place of a table (u32, 0: none). A table goes from
+// glyph to glyph: for each 64 glyphs the number of its forms before them (u16)
+// and a bit for each glyph that has one; then the numbers of the forms (u16),
+// from StyleHead::formsFirst.
+// A region with many forms has a list instead (kFormList): the number of the form
+// for each letter of the index from formsFrom on (u16), 0xFFFF: none. So a letter
+// takes one read of the card, and not four.
+// Each table is made from one walk through the font: a search for each of 30,000
+// characters takes minutes on the card.
+constexpr uint32_t kFormList = 1u << 31, kManyForms = 1024;
+constexpr const char* kFontLanguages[freeink::book::letterKinds::kRegions - 1] = {"JAN ", "KOR ", "ZHS ", "ZHT ", "ZHH "};
+constexpr uint32_t kFormBlocks = 65536 / 64;
+class Forms {
+ public:
+  static constexpr uint32_t kTables = 2 * (freeink::book::letterKinds::kRegions - 1);
+  // The glyphs of all forms. False: there are none.
+  bool find(TtfPages& font, TtfLayoutTables& tables) {
+    bool any = false;
+    for (uint32_t t = 0; t < kTables; ++t) {
+      const uint32_t r = t % (kTables / 2);
+      swaps_[t] = tables.swap(t < kTables / 2 ? "locl" : "vert", kFontLanguages[r], t < kTables / 2);
+      any = any || !swaps_[t].empty();
+    }
+    if (!any) return false;
+    from_.assign(8192, 0);
+    to_.assign(8192, 0);
+    for (uint32_t t = 0; t < kTables; ++t) {
+      if (sameAs(t) == t) each(font, t, [&](uint32_t, uint16_t to) { to_[to / 8] |= static_cast<uint8_t>(1u << to % 8); });
+    }
+    before_.assign(256, 0);
+    for (uint32_t k = 0; k < 8192; ++k) {
+      if (k % 32 == 0) before_[k / 32] = static_cast<uint16_t>(count_);
+      for (uint8_t b = to_[k]; b != 0; b &= static_cast<uint8_t>(b - 1)) ++count_;
+    }
+    return count_ > 0 && count_ < 0xFFFF && !font.failed();
+  }
+  // Each glyph of the forms, in their sequence.
+  template <typename F>
+  bool eachForm(F f) const {
+    for (uint32_t g = 0; g < 65536; ++g) {
+      if ((to_[g / 8] >> g % 8 & 1) != 0 && !f(static_cast<uint16_t>(g))) return false;
+    }
+    return true;
+  }
+  // `out`, `head`: to read the letters again.
+  bool write(Writer& w, TtfPages& font, TtfFile& out, uint32_t entriesAt, uint32_t first, uint32_t count, uint32_t* at) {
+    uint32_t places[kTables] = {};
+    bool ok = true;
+    for (uint32_t t = 0; t < kTables && ok; ++t) {
+      if (swaps_[t].empty()) continue;
+      if (const uint32_t same = sameAs(t); same != t) {
+        places[t] = places[same];
+        continue;
+      }
+      std::fill(from_.begin(), from_.end(), static_cast<uint8_t>(0));
+      swaps_[t].mark(font, from_.data());
+      places[t] = w.at();
+      uint32_t many = 0;
+      for (const uint8_t bits : from_) {
+        for (uint8_t v = bits; v != 0; v &= static_cast<uint8_t>(v - 1)) ++many;
+      }
+      if (t < kTables / 2 && many >= kManyForms) {
+        places[t] |= kFormList;
+        ok = w.flush();
+        constexpr uint32_t kChunk = 512;  // letters: 2 KB
+        std::vector<uint8_t> entries(kChunk * 4);
+        for (uint32_t i = 0; i < count && ok; ++i) {
+          if (i % kChunk == 0) ok = out.readAt(entriesAt + (first + i) * 4, entries.data(), std::min<uint32_t>(kChunk, count - i) * 4) > 0;
+          const uint32_t glyph = get16(&entries[i % kChunk * 4]);
+          const uint16_t to = (from_[glyph / 8] >> glyph % 8 & 1) != 0 ? swaps_[t].of(font, static_cast<uint16_t>(glyph)) : 0;
+          uint8_t v[2];
+          put16(v, to != 0 && to != glyph ? numberOf(to) : 0xFFFF);
+          ok = ok && w.put(v, 2);
+        }
+        continue;
+      }
+      uint32_t before = 0;
+      for (uint32_t b = 0; b < kFormBlocks && ok; ++b) {
+        uint8_t block[10];
+        put16(block, before);
+        memcpy(block + 2, &from_[b * 8], 8);
+        for (uint32_t k = 2; k < 10; ++k) {
+          for (uint8_t v = block[k]; v != 0; v &= static_cast<uint8_t>(v - 1)) ++before;
+        }
+        ok = w.put(block, 10);
+      }
+      each(font, t, [&](uint32_t from, uint16_t to) {
+        uint8_t v[2];
+        put16(v, to != from ? numberOf(to) : 0xFFFF);
+        ok = ok && w.put(v, 2);
+      });
+    }
+    *at = w.at();
+    return ok && w.put(places, sizeof(places)) && !font.failed();
+  }
+
+ private:
+  uint32_t numberOf(uint32_t glyph) const {
+    uint32_t number = before_[glyph / 256];
+    for (uint32_t k = glyph / 256 * 32; k < glyph / 8; ++k) {
+      for (uint8_t v = to_[k]; v != 0; v &= static_cast<uint8_t>(v - 1)) ++number;
+    }
+    for (uint32_t g = glyph / 8 * 8; g < glyph; ++g) number += to_[g / 8] >> g % 8 & 1;
+    return number;
+  }
+  uint32_t sameAs(uint32_t t) const {  // the first region with the same rules
+    for (uint32_t o = t - t % (kTables / 2); o < t; ++o) {
+      if (swaps_[o] == swaps_[t]) return o;
+    }
+    return t;
+  }
+  // Each glyph with another form, from the first to the last one.
+  template <typename F>
+  void each(TtfPages& font, uint32_t t, F f) {
+    std::fill(from_.begin(), from_.end(), static_cast<uint8_t>(0));
+    swaps_[t].mark(font, from_.data());
+    for (uint32_t g = 0; g < 65536 && !font.failed(); ++g) {
+      if (from_[g / 8] == 0) {
+        g |= 7;
+        continue;
+      }
+      if ((from_[g / 8] >> g % 8 & 1) == 0) continue;
+      const uint16_t to = swaps_[t].of(font, static_cast<uint16_t>(g));
+      f(g, to != 0 ? to : static_cast<uint16_t>(g));
+    }
+  }
+  TtfSwap swaps_[kTables];
+  std::vector<uint8_t> from_, to_;  // a bit for each glyph
+  std::vector<uint16_t> before_;    // forms before each 256 glyphs
+  uint32_t count_ = 0;
 };
 
 // The small font that the shaper reads (CPSH in a .cpfont): the layout tables of
@@ -727,7 +872,7 @@ bool TtfFamily::makeStyle(TtfFile& out, uint32_t* at, uint32_t style, StyleHead*
   }
 
   // All characters in ascending order, from the first source that has them.
-  Writer w(out, *at);
+  Writer w(out, *at, true);
   head->entriesAt = w.at();
   struct Range {
     uint32_t first, last, index;
@@ -749,6 +894,7 @@ bool TtfFamily::makeStyle(TtfFile& out, uint32_t* at, uint32_t style, StyleHead*
     if (head->glyphs % kSame == 0) same[block / 8] |= static_cast<uint8_t>(1u << block % 8);
     if (!main || width != em) same[block / 8] &= static_cast<uint8_t>(~(1u << block % 8));
   };
+  uint32_t formsFrom = 0, formsEnd = 0;  // the letters that can have another form
   LayoutFont layoutFont;
   uint32_t shaped = 0;  // the sources with letters that need the shaper
   size_t e = 0;
@@ -791,6 +937,10 @@ bool TtfFamily::makeStyle(TtfFile& out, uint32_t* at, uint32_t style, StyleHead*
     }
     if (!w.put(entry, 4)) return false;
     noteWidth(get16(entry + 2), from == 0 && !scaled);
+    if (from == 0 && !scaled && freeink::book::letterKinds::hasForms(cp)) {
+      if (formsEnd == 0) formsFrom = head->glyphs;
+      formsEnd = head->glyphs + 1;
+    }
     const uint8_t origin = static_cast<uint8_t>(from | (scaled ? 0x80 : 0));
     if (!ranges.empty() && ranges.back().last + 1 == cp && ranges.back().origin == origin) {
       ranges.back().last = cp;
@@ -819,6 +969,21 @@ bool TtfFamily::makeStyle(TtfFile& out, uint32_t* at, uint32_t style, StyleHead*
     }
     if (o.pages.failed()) return false;
   }
+  Forms forms;
+  const bool hasForms = forms.find(own, tables);
+  if (own.failed()) return false;
+  if (hasForms) {
+    head->formsFirst = head->glyphs;
+    const bool ok = forms.eachForm([&](uint16_t glyph) {
+      uint8_t entry[4];
+      put16(entry, glyph);
+      put16(entry + 2, fonts[0]->width(glyph));
+      noteWidth(get16(entry + 2), true);
+      ++head->glyphs;
+      return w.put(entry, 4);
+    });
+    if (!ok) return false;
+  }
   head->ranges = static_cast<uint16_t>(ranges.size());
   head->rangesAt = w.at();
   for (const Range& r : ranges) {
@@ -831,6 +996,11 @@ bool TtfFamily::makeStyle(TtfFile& out, uint32_t* at, uint32_t style, StyleHead*
   std::vector<Range>().swap(ranges);
   head->sameAt = w.at();
   if (!w.put(same.data(), static_cast<uint32_t>(same.size()))) return false;
+  if (hasForms) {
+    head->formsFrom = formsFrom;
+    head->formsLetters = formsEnd > formsFrom ? formsEnd - formsFrom : 0;
+    if (!forms.write(w, own, out, head->entriesAt, formsFrom, head->formsLetters, &head->formsAt)) return false;
+  }
   if (layoutFont.bytes() > 0) {
     Open& o = *fonts[shapes];
     head->shapingAt = w.at();
@@ -904,6 +1074,8 @@ bool TtfFamily::makeStyle(TtfFile& out, uint32_t* at, uint32_t style, StyleHead*
   head->matrixAt = head->rightAt + k.right * 3;
   if (!w.flush()) return false;
   *at = w.at();
+  fonts.clear();
+  measureStops(head);
   return true;
 }
 
@@ -915,7 +1087,122 @@ uint32_t TtfFamily::ppem(const StyleHead& s, int pt, bool scaled) const {
   return (size64 * 150 + 36) / 72;
 }
 
-const TtfFamily::Run& TtfFamily::runOf(uint32_t style, uint32_t index) const {
+int32_t TtfFamily::form(uint32_t style, uint32_t index, uint32_t region, bool upright) {
+  using namespace freeink::book::letterKinds;
+  const StyleHead& h = head_.styles[style];
+  if (h.formsAt == 0 || region >= kRegions || index >= h.formsFirst || runOf(style, index).source != 0) return -1;
+  if (upright && region == kNoRegion) region = kMainland;
+  if (region == kNoRegion) return -1;
+  uint8_t part[10];
+  uint32_t glyph = UINT32_MAX;  // not known yet
+  int32_t found = -1;
+  for (uint32_t vertical = 0; vertical <= (upright ? 1u : 0u); ++vertical) {
+    if (formsOf_ != &h || formsRegion_ != region) {
+      if (index_->readAt(h.formsAt + (region - 1) * 4, part, 4) != 4 || index_->readAt(h.formsAt + (kRegions - 1u + region - 1) * 4, part + 4, 4) != 4) return -1;
+      formsTable_[0] = get32(part);
+      formsTable_[1] = get32(part + 4);
+      formsOf_ = &h;
+      formsRegion_ = region;
+    }
+    const uint32_t at = formsTable_[vertical];
+    if (at == 0) continue;
+    if ((at & kFormList) != 0) {
+      if (index < h.formsFrom || index - h.formsFrom >= h.formsLetters) continue;
+      if (index_->readAt((at & ~kFormList) + (index - h.formsFrom) * 2, part, 2) != 2) return -1;
+      const uint32_t to = h.formsFirst + get16(part);
+      if (get16(part) != 0xFFFF && to < h.glyphs) found = static_cast<int32_t>(to);
+      continue;
+    }
+    if (glyph == UINT32_MAX) {
+      if (index_->readAt(h.entriesAt + (found >= 0 ? static_cast<uint32_t>(found) : index) * 4, part, 2) != 2) return found;
+      glyph = get16(part);
+    }
+    if (index_->readAt(at + glyph / 64 * 10, part, 10) != 10) return found;
+    if ((part[2 + glyph % 64 / 8] >> glyph % 8 & 1) == 0) continue;
+    uint32_t k = get16(part);
+    for (uint32_t c = 0; c < glyph % 64; ++c) k += part[2 + c / 8] >> c % 8 & 1;
+    if (index_->readAt(at + kFormBlocks * 10 + k * 2, part, 2) != 2) return found;
+    const uint32_t to = h.formsFirst + get16(part);
+    if (get16(part) == 0xFFFF || to >= h.glyphs) continue;
+    found = static_cast<int32_t>(to);
+    if (vertical == 0 && upright) {  // the vertical form belongs to this glyph
+      if (index_->readAt(h.entriesAt + to * 4, part, 2) != 2) return found;
+      glyph = get16(part);
+    }
+  }
+  return found;
+}
+
+bool TtfFamily::inMiddle(uint32_t style, uint32_t cp, uint32_t region) const {
+  const StyleHead& h = head_.styles[style];
+  return ((cp == 0xFF1A || cp == 0xFF1B ? h.colonInMiddle : h.stopInMiddle) >> region & 1) != 0;
+}
+
+// Where the ink of the full stop and of the colon is, in the form of each region.
+void TtfFamily::measureStops(StyleHead* head) {
+  head->stopInMiddle = head->colonInMiddle = 0;
+  const auto file = storage_->openFont(sources_[head->file[0]].path);
+  if (!file) return;
+  TtfPages pages;
+  if (!pages.open(file.get(), 16)) return;
+  TtfLayoutTables tables(pages);
+  uint16_t normal[2] = {};
+  {
+    TtfCharacters all(pages);
+    uint32_t cp;
+    uint16_t glyph;
+    while (all.next(&cp, &glyph) && cp <= 0xFF1A) {
+      if (cp == 0x3002) normal[0] = glyph;
+      if (cp == 0xFF1A) normal[1] = glyph;
+    }
+  }
+  if (normal[0] == 0 && normal[1] == 0) return;
+  uint16_t glyphs[2][freeink::book::letterKinds::kRegions];
+  for (uint32_t r = 0; r < freeink::book::letterKinds::kRegions; ++r) {
+    TtfSwap locl;
+    if (r > 0) locl = tables.swap("locl", kFontLanguages[r - 1], true);
+    for (int k = 0; k < 2; ++k) {
+      const uint16_t to = normal[k] != 0 ? locl.of(pages, normal[k]) : 0;
+      glyphs[k][r] = to != 0 ? to : normal[k];
+    }
+  }
+  std::unique_ptr<ttf::CardFace> face(new (std::nothrow) ttf::CardFace(sourceOf(file.get())));
+  if (!face || ttf::parseFace(face->file.bytes, &face->face) != ttf::FaceStatus::Ok) return;
+  ttf::Rasterizer engine;
+  constexpr uint32_t kPpem = 64 * 32;
+  const bool cff = face->face.outlines == ttf::Face::Outlines::Cff;
+  if (!engine.allocate(ttf::planScratch(face->face, kPpem, cff ? ttf::kPoolBytesSd : ttf::kPoolBytesFlash, false, false, false))) return;
+  for (int k = 0; k < 2; ++k) {
+    for (uint32_t r = 0; r < freeink::book::letterKinds::kRegions; ++r) {
+      EpdGlyph g{};
+      if (glyphs[k][r] == 0 || engine.load(face->file.bytes, face->face, glyphs[k][r], kPpem, &g) != ttf::Status::Ok) continue;
+      int32_t lo = INT32_MAX, hi = INT32_MIN, x, y;
+      for (uint16_t i = 0; engine.outlinePoint(i, &x, &y); ++i) lo = std::min(lo, x), hi = std::max(hi, x);
+      if (lo < hi && lo + hi > static_cast<int32_t>(kPpem) * 7 / 10) (k == 0 ? head->stopInMiddle : head->colonInMiddle) |= static_cast<uint8_t>(1u << r);
+    }
+  }
+}
+
+int32_t TtfFamily::indexOf(uint32_t style, uint32_t cp) {
+  const StyleHead& h = head_.styles[style];
+  for (uint32_t lo = 0, hi = h.ranges; lo < hi;) {
+    const uint32_t mid = (lo + hi) / 2;
+    uint8_t r[12];
+    if (index_->readAt(h.rangesAt + mid * 12, r, 12) != 12) return -1;
+    if (cp < get32(r)) hi = mid;
+    else if (cp > get32(r + 4)) lo = mid + 1;
+    else return static_cast<int32_t>(get32(r + 8) + cp - get32(r));
+  }
+  return -1;
+}
+
+int32_t TtfFamily::glyphAt(uint32_t style, uint32_t index) {
+  uint8_t entry[2];
+  return index_->readAt(head_.styles[style].entriesAt + index * 4, entry, 2) == 2 ? static_cast<int32_t>(get16(entry)) : -1;
+}
+
+TtfFamily::Run TtfFamily::runOf(uint32_t style, uint32_t index) const {
+  if (head_.styles[style].formsAt != 0 && index >= head_.styles[style].formsFirst) return Run::of(index, 0);  // from the main file
   const std::vector<Run>& runs = runs_[style];
   const auto at = std::upper_bound(runs.begin(), runs.end(), index, [](uint32_t i, const Run& r) { return i < r.first; });
   return at == runs.begin() ? runs.front() : *(at - 1);
@@ -1184,6 +1471,9 @@ class TtfFamily::Size final : public FontFileSource {
     return true;
   }
 
+  bool inMiddle(uint8_t style, uint32_t cp, uint32_t region) override { return f_->inMiddle(style, cp, region); }
+  int32_t form(uint8_t style, uint32_t index, uint32_t region, bool upright) override { return f_->form(style, index, region, upright); }
+
   // Draws the ones of these glyphs that are new.
   void prepare(uint8_t style, const uint32_t* index, uint32_t count) override {
     if (!openImages()) return;
@@ -1344,7 +1634,7 @@ class TtfFamily::Size final : public FontFileSource {
     memset(head, 0, kHeadBytes);
     memcpy(head, "CPFONT\0\0", 8);
     head[8] = 4;
-    put16(head + 10, 1u | f_->head_.styles[0].flags | (reading_ ? 0u : static_cast<uint32_t>(CpFamily::kSupportSize)));
+    put16(head + 10, 1u | f_->head_.styles[0].flags | (f_->head_.styles[0].formsAt != 0 ? static_cast<uint32_t>(CpFamily::kHasForms) : 0u) | (reading_ ? 0u : static_cast<uint32_t>(CpFamily::kSupportSize)));
     for (uint32_t s = 0; s < kStyles; ++s) {
       const StyleHead& h = f_->head_.styles[s];
       if (h.sources == 0) continue;
@@ -1468,7 +1758,8 @@ class TtfFamily::Size final : public FontFileSource {
       } else if (f_->index_->readAt(h.entriesAt + first * 4, entries, n * 4) != static_cast<int32_t>(n * 4)) {
         return 0;
       }
-      const Run* run = &f_->runOf(style, first);
+      const std::vector<Run>& runs = f_->runs_[style];
+      const Run* run = &*(std::upper_bound(runs.begin() + 1, runs.end(), first, [](uint32_t i, const Run& r) { return i < r.first; }) - 1);
       const Run* const end = f_->runs_[style].data() + f_->runs_[style].size();
       uint32_t done = 0;
       for (uint32_t k = 0; k < n; ++k) {

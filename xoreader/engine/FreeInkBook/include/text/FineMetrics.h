@@ -19,6 +19,12 @@ class FineMetrics {
  public:
   virtual ~FineMetrics() = default;
   virtual int32_t advance16(uint32_t codepoint, uint16_t sizePx, uint8_t styleFlags) = 0;
+  // A Chinese or Japanese full stop, comma or colon that stands in the middle of its
+  // space, so that there is no free half behind it.
+  virtual bool inMiddle(uint32_t codepoint, uint16_t sizePx, uint8_t styleFlags) {
+    (void)codepoint, (void)sizePx, (void)styleFlags;
+    return false;
+  }
   virtual int32_t kerning16(uint32_t left, uint32_t right, uint16_t sizePx, uint8_t styleFlags) = 0;
   // False when no face has a ligature that starts with `codepoint` (a quick
   // answer: layout asks for every character).
