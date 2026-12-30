@@ -43,8 +43,8 @@ Each goal below has its meaning, the work that makes it possible (the enablers),
 |---|---|
 | Own book engine (FreeInkBook, reworked) | Real selectors and the cascade: built-in, reader, book. `!important`, `:not()`, `:has()`, attribute selectors, `::first-letter`, `::before`, `::after`. |
 | Layout of CSS 2.1 for text and pages | Page breaks, orphans and widows, floats, tables with borders and spans, lists, code blocks, borders, small images in a line of text. |
-| Pre-rendered fonts with advanced features | Real small caps, old-style and fraction figures, ligatures (ff, ffi, ffl), kerning between all letters. A computer does the work, so the X4 only reads the result. |
-| Font builder | Makes these fonts from any TTF or OTF file, with a preview that has the pixels of the X4. |
+| TTF and OTF fonts on the device | Real small caps, old-style and fraction figures, ligatures (ff, ffi, ffl), kerning, and the shaping of 16 scripts. The X4 draws each letter once and keeps it on the card. |
+| Font builder | Was the way to all fonts until 2026-12-29. It still makes `.cpfont` files for a firmware with `XO_CPFONT=1`. |
 | Positions in 1/16 pixel | Words have even distances, and justified lines end exactly at the edge. |
 | Line breaks for the whole paragraph | The breaks are chosen together, for the smallest gaps. This costs 2.6 % more layout time. |
 | Repair of damaged chapters | Files that browsers accept also open here. |
@@ -54,15 +54,16 @@ Each goal below has its meaning, the work that makes it possible (the enablers),
 **Known gaps**
 
 - The comparison with KOReader covers 40 random books (`tests/koreader/run.py`): 45 % of the chapter openings are the same, and 23 % differ only in line breaks.
-- The drop caps of the built-in font (Noto Sans) are small, because its largest letters are 18 pt. The XO fonts on the card have large ones. Its small caps have no Cyrillic letters.
-- Fonts inside the book are not used. Code has monospace letters only with an XO family on the card, not with the built-in Noto Sans.
+- **Vertical text is missing** (`writing-mode`). Japanese novels and many books from Taiwan and Hong Kong ask for it. Now they have horizontal lines, readable but not as their makers wanted. It concerns no book of the library of 2026-12-30 (650 files, English and Vietnamese). One of the next two challenges (Human, 2026-12-30).
+- **Fonts inside the book are not used** (`@font-face`: 23 of 650 books on 2026-12-30). The X4 can draw such fonts now, but the engine does not take them from the book. The other of the next two challenges.
+- Small caps: a letter without a designed small capital becomes a smaller capital, with thinner lines. In the built-in Noto Sans these are 46 of 73 Vietnamese letters with marks and all Cyrillic letters, in Bitter Italic 32 Vietnamese letters. Bitter Regular has all of them.
 - Narrow table columns cut words. In novels, this concerns plays that are set as a table.
 - Scripts: Latin, Greek, Cyrillic, Chinese, Japanese and Korean are complete, also when a file stores the marks apart from the letters.
-  - Hebrew and Yiddish are complete, also with vowel points, with the family for the card (`scripts/build-indic-fonts.sh hebrew`). `XO-Bitter-CJK` has the letters without the exact places of the points. Noto Sans has no Hebrew letters.
-  - Arabic, Persian and Urdu are complete, also with all vowel marks, with a family for the card: `scripts/build-indic-fonts.sh arabic` (Noto Naskh), and `urdu` for Urdu in the Nastaliq style.
+  - Hebrew and Yiddish are complete, also with vowel points, with a TTF or OTF font for the script on the card, for example Noto Serif Hebrew. The built-in Noto Sans has no Hebrew letters.
+  - Arabic, Persian and Urdu are complete, also with all vowel marks, with a font for the script on the card: Noto Naskh Arabic, or Noto Nastaliq Urdu for Urdu in the Nastaliq style.
   - A page holds about 7 KB of text. At 8 pt, pages of joined scripts and of Hebrew end early. With all vowel marks, Arabic pages at 10 pt do too.
-  - Hindi, Bengali, Tamil and seven more Indic scripts are complete, with a font for the script on the card (`scripts/build-indic-fonts.sh`, or Manage Fonts). XO fonts and Noto Sans do not have these letters. A family has one script.
-  - Thai, Lao, Khmer and Myanmar are complete with a font family for the script on the card (the same command). It has the word list for the ends of the lines. The normal fonts do not have these letters.
+  - Ten Indic scripts are complete with a font for the script on the card: Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Kannada, Malayalam and Sinhala. Tibetan, Meitei Mayek and the scripts of Java and Bali are not shaped.
+  - Thai, Lao, Khmer and Myanmar are complete with a font for the script on the card, and the word list of the script in `fonts/words` for the ends of the lines.
 - Hyphenation knows 14 languages. Czech is missing, because its patterns are under the GPL. A book cannot turn it on.
 
 ## 2. Delightful: fast and seamless
@@ -143,7 +144,8 @@ The project owner values these two most (2026-12-23). Keep them: a change that n
 
 | Setting | Choices | Default on the X4 | Follows the book by default |
 |---|---|---|---|
-| Font family | Noto Sans, or any `.cpfont` family on the card | Noto Sans | No: fonts of the book are not used |
+| Font family | Noto Sans, or any TTF or OTF font on the card, and one more for each script | Noto Sans | No: fonts of the book are not used |
+| Weight of the text and of bold | 300-700 and 500-900, for variable fonts | 400 and 700 (Bitter: 500 and 700) | - |
 | Text size | The sizes of the family | 14 pt | Yes: all sizes of the book are relative to it |
 | Alignment | Justified, left, book | Justified | Yes: the book's own rules win over it |
 | Line spacing | 7 steps, or the book | The book | Yes |
@@ -163,7 +165,7 @@ The project owner values these two most (2026-12-23). Keep them: a change that n
 | Settings are CSS | Alignment and line spacing are a stylesheet of the reader, between the built-in one and the book. A special rule of the book wins where it should. |
 | Live sample | The settings screen shows a page of the open book, 0.2 s after each change. |
 | The place stays | The same text is on the page after a change of the settings. |
-| Font builder | Own fonts, with own weight and own spacing. |
+| Weights of variable fonts | Thicker or thinner text, kept for each font. |
 
 **Known gaps**
 

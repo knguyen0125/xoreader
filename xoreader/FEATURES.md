@@ -50,11 +50,11 @@ The complete list, with what is missing and why, is [CSS-SUPPORT.md](CSS-SUPPORT
 
 ## 3. Letters of a printed book
 
-The X4 has too little memory for the design tables of a font. So the [font builder](fonts/README.md) does the work on a computer, and the X4 only shows the result.
+The X4 reads TTF and OTF fonts directly. It draws each letter once, and keeps it on the card for the next pages.
 
 | | XOReader | CrossPoint 2.1.0 |
 |---|---|---|
-| Small capitals | Drawn by the font's designer, also with Vietnamese letters. In the built-in font too. | Capitals in a smaller size |
+| Small capitals | Drawn by the font's designer, in the built-in font too. A letter that the designer left out becomes a smaller capital: in the built-in font these are most Vietnamese letters with marks, and Cyrillic. | Capitals in a smaller size |
 | Old-style figures and fractions | Yes | - |
 | Drop caps | Letters in their real size, over two lines, with marks as in Ế and tails as in Q | A letter of the text font, enlarged by the device |
 | Notes, headings and drop caps | Each has a font file in its size | The nearest size |
@@ -64,12 +64,12 @@ The X4 has too little memory for the design tables of a font. So the [font build
 | A font for each script | One font for reading, another for Chinese, for Khmer, for Arabic... The X4 finds them on the card and loads one only when a book has such letters. Titles in menus and in the Library use them too. | One font for all letters |
 | Thai, Lao, Khmer, Myanmar | Yes, with any TTF or OTF font of the script, and one word list for each script in `fonts/words` | - |
 | Indic scripts | Yes, with CrossPoint's shaper | Yes |
-| Hebrew | Yes, with vowel points, and lists, tables and drop caps from the right. A font family for the card. | Yes. Its lists and tables were not compared. |
+| Hebrew | Yes, with vowel points, and lists, tables and drop caps from the right. It needs a font on the card. | Yes. Its lists and tables were not compared. |
 | Arabic, Persian and Urdu | Yes, with vowel marks in their places, numbers inside the sign of a verse, and Urdu in the Nastaliq style. Font families for the card. | Joined letters and direction |
 
-**The best results need an XO font on the SD card.** The built-in Noto Sans has the small capitals and figures, but no large drop caps and no letters for code. Fonts from CrossPoint's "Manage Fonts" also work, without these extra letters.
+**The built-in Noto Sans has everything of this table except the letters of other scripts.** Chinese, Hebrew, Khmer and the others need a font on the SD card.
 
-The font builder makes such a font from any TTF or OTF file. Its page shows the text with the pixels of the X4 before you build it.
+Variable OTF fonts (`CFF2`) and collections (`.ttc`) do not work.
 
 ## 4. Notes open over the page
 
@@ -119,6 +119,7 @@ Reading position, bookmarks and clippings that stay correct after a change of th
 | Topic | CrossPoint | XOReader |
 |---|---|---|
 | Fonts inside a book | On devices with external memory | Not used |
+| Vertical Chinese and Japanese | - | - (both show horizontal lines) |
 | Devices | Many | Tested on the Xteink X4 only |
 | Age | Many users for a long time | One reader until now |
 

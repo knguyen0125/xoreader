@@ -104,7 +104,7 @@ A rule with a selector that is not supported is ignored completely, as CSS deman
 | `@media` | 🟡 | 273 | `all`, `screen`, `not`, `only`. A condition in brackets does not apply. |
 | `@supports` | 🟡 | 201 | Only `(display: flex)`, also with `min-height`. The content of others is ignored. |
 | `@page` | ❌ | 307 | The reader selects the margins |
-| `@font-face` | ❌ | 91 | Fonts inside the book are not used |
+| `@font-face` | ❌ | 23 | Fonts inside the book are not used. Counted again on 2026-12-30, of 650 files: 13 books have OTF files, 12 TTF, one is scrambled. The count of 2026-12-23 was 91. The reason for the difference is not known. |
 | `@import` | ❌ | 1 | |
 | `@namespace`, `@charset` | – | 264 | Not necessary: prefixes work without them |
 
