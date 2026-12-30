@@ -53,9 +53,11 @@ P
 # Letters that are equally high in the font: single, and in common words.
 mkdir -p "$D/words"
 WEIGHT=500 V=1 "$PY" -I tests/ttf/heights.py build/xo/bin/ttf-dump "$D/cache-heights" "$D/variable" || bad=1
+WEIGHT=500 V=1 "$PY" -I tests/ttf/inner.py build/xo/bin/ttf-dump "$D/cache-heights" "$D/variable" || bad=1
 WEIGHT=500 V=9 "$PY" -I tests/ttf/words.py build/xo/bin/xo-render "$D/words" "$D/variable" 10 12 14 16 || bad=1
 WEIGHT=500 "$PY" -W ignore -I tests/ttf/distances.py build/xo/bin/xo-render build/xo/bin/ttf-dump "$D/words" "$D/variable" "$S/bitter-wght500.ttf" "$S/bitter-italic-wght500.ttf" || bad=1
 G="$ROOT/out/gf-repo/ofl"
+[ ! -d "$G/lora" ] || LIMIT=0.002 "$PY" -I tests/ttf/inner.py build/xo/bin/ttf-dump "$D/cache-heights" "$G/crimsonpro" "$G/lora" "$G/literata" "$G/merriweather" "$G/notoserif" || bad=1
 [ ! -d "$G/lora" ] || LIMIT=0.004 "$PY" -I tests/ttf/heights.py build/xo/bin/ttf-dump "$D/cache-heights" "$G/lora" "$G/literata" "$G/merriweather" "$G/sourceserif4" "$G/ebgaramond" "$G/montserrat" || bad=1
 # What each font decides itself: letters that change by weight, and kerning with many classes, tables and axes.
 R="$ROOT/out/gf-repo/ofl"

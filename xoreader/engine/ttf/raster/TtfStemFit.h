@@ -44,6 +44,7 @@ struct StemFitReferences {
   int16_t xHeightRound = 0;
   int16_t capRound = 0;
   int16_t roundUnder = 0;
+  bool letters = false;  ///< XOReader: set by setLetterLines(): each part of a letter stands on the lines, also under a dot
   int16_t capHeight = 0;
   int16_t capRow = 0;
   bool hasXHeight = false;  ///< OS/2 gives an x-height, or the script has a top line

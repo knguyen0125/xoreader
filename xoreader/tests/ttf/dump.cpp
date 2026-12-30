@@ -102,7 +102,7 @@ int main(int argc, char** argv) {
         const auto* g = face->rasterize(cp, px);
         if (g == nullptr || g->pixels == nullptr) continue;
         if (pictures) {  // "p <pt> <character> <width> <height> <x> <y> <levels 0 to 3>"
-          if (cp > 0x7E || g->width == 0) continue;
+          if (g->width == 0 || (cp > 0x7E && !(cp >= 0xC0 && cp < 0x250) && !(cp >= 0x1E00 && cp < 0x1F00))) continue;
           printf("p %d %u %d %d %d %d ", pt, cp, g->width, g->height, g->xoff, g->yoff);
           for (int k = 0; k < g->width * g->height; ++k) putchar(g->pixels[k] == 0 ? '0' : g->pixels[k] < 128 ? '1' : g->pixels[k] < 200 ? '2' : '3');
           putchar('\n');

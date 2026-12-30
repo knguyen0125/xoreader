@@ -212,7 +212,10 @@ struct Run {
 // A contour's runs are cut where the class changes, so a run may wrap round its first point. The walk starts at that
 // point anyway: the edges up to the first change (the head) belong to the run the contour ends with, which takes in
 // their extent when it closes, last, as it would starting at the first change.
-bool findSegments(const FT_Vector* points, const unsigned short* ends, const uint16_t numContours, const int axis,
+inline bool skipped(const uint64_t skip, const uint32_t contour) { return contour < 64 && (skip >> contour & 1) != 0; }
+
+// `skip`: a bit for each contour that is left out (XOReader: a mark, or the letter under it).
+bool findSegments(const FT_Vector* points, const unsigned short* ends, const uint16_t numContours, const uint64_t skip, const int axis,
                   const bool trueType, Segment* segments, uint8_t* count) {
   const Coord u = alongOf(axis);
   const Coord v = acrossOf(axis);
@@ -224,7 +227,7 @@ bool findSegments(const FT_Vector* points, const unsigned short* ends, const uin
     const uint32_t size = static_cast<uint32_t>(ends[c]) + 1 - first;  // load() checked the ends ascend
     const FT_Vector* const contour = points + first;
     first = static_cast<uint32_t>(ends[c]) + 1;
-    if (size < 2) continue;
+    if (size < 2 || skipped(skip, c)) continue;
     // The class of the last edge that has a length: the run the first point is in.
     int8_t last = kNoClass;
     for (uint32_t k = size; k-- > 0 && last == kNoClass;) {
@@ -484,12 +487,12 @@ class KnotMap {
 
 // Fits axis A of the outline in place, whose extent on A is umin..umax, and moves the extent's ends to theirs: the map
 // is monotone, so they stay the ends. Leaves both alone where stemfit.py's fit_axis() returns a reason.
-void fitAxis(FT_Vector* points, const unsigned short* ends, const uint16_t numContours, const uint16_t numPoints,
+void fitAxis(FT_Vector* points, const unsigned short* ends, const uint16_t numContours, const uint64_t skip,
              const int axis, const int32_t umin, const int32_t umax, const bool trueType, const uint32_t ppem26_6,
-             const int32_t standard, const TopLine* tops, const uint8_t topCount, const int32_t under, const Tables& t, int32_t* fittedMin,
+             const int32_t standard, const TopLine* tops, const uint8_t topCount, const int32_t under, const bool letters, const Tables& t, int32_t* fittedMin,
              int32_t* fittedMax) {
   uint8_t segmentCount = 0;
-  if (!findSegments(points, ends, numContours, axis, trueType, t.segments, &segmentCount) || segmentCount == 0) {
+  if (!findSegments(points, ends, numContours, skip, axis, trueType, t.segments, &segmentCount) || segmentCount == 0) {
     return;
   }
   uint8_t count = selectStems(t.items, pairStems(t.segments, segmentCount, ppem26_6, t.partners, t.items));
@@ -520,6 +523,42 @@ void fitAxis(FT_Vector* points, const unsigned short* ends, const uint16_t numCo
       single.vmax = seg.vmax;
       single.strength = static_cast<uint32_t>(seg.vmax - seg.vmin);
       single.flags = kSingle;
+    }
+    if (letters) {
+      // XOReader: each top and bottom of the outline that is near a line. The highest point of "i" and of "ù" is the dot
+      // or the mark, the serifs of "ư" are in one contour with its horn, and a slanted serif is no segment: without
+      // this, the letter under a mark stood a row beside the same letter without one.
+      const auto single = [&](const int32_t edge) {
+        if (nearItem(edge)) return true;
+        if (count == kMaxItems) return false;
+        Item& item = t.items[count++];
+        item = Item{};
+        item.lo = item.hi = static_cast<int16_t>(edge);
+        item.strength = 1;
+        item.flags = kSingle;
+        return true;
+      };
+      uint32_t first = 0;
+      for (uint16_t c = 0; c < numContours; ++c) {
+        const uint32_t end = ends[c], size = end + 1 - first;
+        for (uint32_t k = 0; k < size && size > 2 && !skipped(skip, c); ++k) {
+          const int32_t here = at(points[first + k], u), before = at(points[first + (k + size - 1) % size], u);
+          if (here == before) continue;
+          uint32_t next = (k + 1) % size;  // over points of the same height
+          while (next != k && at(points[first + next], u) == here) next = (next + 1) % size;
+          const int32_t after = at(points[first + next], u);
+          if (here > before && here > after) {
+            for (uint8_t l = 0; l < topCount; ++l) {
+              if (absOf(here - tops[l].pos) > tolerance) continue;
+              if (!single(here)) return;
+              break;
+            }
+          } else if (here < before && here < after && onBase(here) && !single(here)) {
+            return;
+          }
+        }
+        first = end + 1;
+      }
     }
     if (!nearItem(0)) {
       if (count == kMaxItems) return;
@@ -575,7 +614,10 @@ void fitAxis(FT_Vector* points, const unsigned short* ends, const uint16_t numCo
       continue;
     }
     for (uint8_t l = 0; l < topCount; ++l) {
-      if (absOf(item.hi - tops[l].pos) <= tolerance && absOf(tops[l].row - item.hi) <= kBlueReach) {
+      // XOReader: letters count from their line. The serif of "i" is a little lower than "x", and at 19 pt it was 65 units
+      // away from the row, one too many: "i" stood a pixel lower than "n".
+      const int32_t from = letters ? tops[l].pos : item.hi;
+      if (absOf(item.hi - tops[l].pos) <= tolerance && absOf(tops[l].row - from) <= kBlueReach) {
         item.ideal = static_cast<int16_t>(tops[l].row - footOf(item));
         item.flags |= kHighSide;
         break;
@@ -655,9 +697,50 @@ void fitAxis(FT_Vector* points, const unsigned short* ends, const uint16_t numCo
   // 2.11: one map, every point. The reciprocals go in the item table, dead now.
   static_assert(kMaxKnots * sizeof(uint32_t) <= kMaxItems * sizeof(Item), "the reciprocals fit the items' table");
   KnotMap map(t.knots, knots, reinterpret_cast<uint32_t*>(t.items));
-  for (uint32_t i = 0; i < numPoints; ++i) points[i].*u = map(at(points[i], u));
+  uint32_t i = 0;
+  for (uint16_t c = 0; c < numContours; ++c) {
+    for (; i <= ends[c]; ++i) {
+      if (!skipped(skip, c)) points[i].*u = map(at(points[i], u));
+    }
+  }
   *fittedMin = map(umin);
   *fittedMax = map(umax);
+}
+
+// XOReader: the contours of the marks and dots above a letter, a bit for each; 0: none. They start where the letter
+// ends, and not under its height (a colon is one shape). The extents are those of the letter and of its marks.
+uint64_t marksOf(const FT_Vector* points, const unsigned short* ends, const uint16_t numContours, const int32_t xHeight,
+                 int32_t* bodyMin, int32_t* bodyMax, int32_t* markMin, int32_t* markMax) {
+  const auto extent = [&](const uint16_t c, int32_t* lo, int32_t* hi) {
+    const uint32_t first = c == 0 ? 0 : static_cast<uint32_t>(ends[c - 1]) + 1;
+    *lo = *hi = static_cast<int32_t>(points[first].y);
+    for (uint32_t k = first + 1; k <= ends[c]; ++k) {
+      *lo = minOf(*lo, static_cast<int32_t>(points[k].y));
+      *hi = maxOf(*hi, static_cast<int32_t>(points[k].y));
+    }
+  };
+  int32_t lo, hi, top = INT32_MIN;
+  for (uint16_t c = 0; c < numContours; ++c) {
+    extent(c, &lo, &hi);
+    if (lo < xHeight / 2) top = maxOf(top, hi);
+  }
+  if (top < xHeight / 2) return 0;  // no letter under it: a quotation mark
+  uint64_t marks = 0;
+  int32_t least = INT32_MAX, most = INT32_MIN, low = INT32_MAX, high = INT32_MIN;
+  for (uint16_t c = 0; c < numContours; ++c) {
+    extent(c, &lo, &hi);
+    if (lo >= top && lo * 10 >= xHeight * 9) {
+      marks |= uint64_t{1} << c;
+      low = minOf(low, lo);
+      high = maxOf(high, hi);
+    } else {
+      least = minOf(least, lo);
+      most = maxOf(most, hi);
+    }
+  }
+  if (marks == 0) return 0;
+  *bodyMin = least, *bodyMax = most, *markMin = low, *markMax = high;
+  return marks;
 }
 
 }  // namespace
@@ -801,11 +884,43 @@ Status Rasterizer::fit(const StemFitReferences& references, const bool fitX, Epd
     // x first: y then sees the fitted columns.
     // The x fit leaves y and its extent as they are.
     if (fitX) {
-      fitAxis(points, ends, numContours_, numPoints_, 0, xMin, xMax, trueType, ppem_, references.stdWidth[0], tops, 0, 0,
+      fitAxis(points, ends, numContours_, 0, 0, xMin, xMax, trueType, ppem_, references.stdWidth[0], tops, 0, 0, false,
               tables, &xMin, &xMax);
     }
-    fitAxis(points, ends, numContours_, numPoints_, 1, yMin, yMax, trueType, ppem_, references.stdWidth[1], tops,
-            topCount, references.roundUnder, tables, &yMin, &yMax);
+    // XOReader: the letter without its mark first, so that "ì" has the body of "i" and "â" the one of "a". Together, a
+    // mark near the height of the capitals pulled the body with it, or the gap between them counted as a stroke.
+    int32_t bodyMin = yMin, bodyMax = yMax, markMin = 0, markMax = 0;
+    const uint64_t marks = references.letters && references.hasXHeight && numContours_ > 1 && numContours_ <= 64
+                               ? marksOf(points, ends, numContours_, references.xHeight, &bodyMin, &bodyMax, &markMin, &markMax)
+                               : 0;
+    const int32_t top = bodyMax;
+    fitAxis(points, ends, numContours_, marks, 1, bodyMin, bodyMax, trueType, ppem_, references.stdWidth[1], tops,
+            topCount, references.roundUnder, references.letters, tables, &bodyMin, &bodyMax);
+    if (marks != 0) {
+      // Then the mark: it goes with the top of the letter, gets its own rows, and keeps a free one under it.
+      const int32_t gap = markMin - top;
+      const auto move = [&](const int32_t by) {
+        uint32_t p = 0;
+        for (uint16_t c = 0; c < numContours_; ++c) {
+          for (; p <= ends[c]; ++p) {
+            if (skipped(marks, c)) points[p].y += by;
+          }
+        }
+        markMin += by;
+        markMax += by;
+      };
+      move(bodyMax - top);
+      fitAxis(points, ends, numContours_, ~marks, 1, markMin, markMax, trueType, ppem_, references.stdWidth[1], tops, 0, 0, false,
+              tables, &markMin, &markMax);
+      if (gap >= kGapKeep) {
+        int32_t up = 0;
+        while (markMin + up - bodyMax < kMinGap / 2) up += 64;
+        if (up != 0) move(up);
+      }
+      bodyMax = maxOf(bodyMax, markMax);
+    }
+    yMin = bodyMin;
+    yMax = bodyMax;
     box = {xMin, yMin, xMax, yMax};
   }
   return loaded_ = placeBox(metrics, &box);
@@ -819,7 +934,7 @@ int16_t Rasterizer::measuredWidth(const int axis) {
   const auto* ends = reinterpret_cast<const unsigned short*>(block_ + contoursOffset_);
   const Tables tables(block_);
   uint8_t segmentCount = 0;
-  if (!findSegments(points, ends, numContours_, axis, orientation > 0, tables.segments, &segmentCount)) return 0;
+  if (!findSegments(points, ends, numContours_, 0, axis, orientation > 0, tables.segments, &segmentCount)) return 0;
   const uint8_t stems = pairStems(tables.segments, segmentCount, ppem_, tables.partners, tables.items);
   const Item* strongest = nullptr;  // the first of the strongest
   for (uint8_t k = 0; k < stems; ++k) {
@@ -842,7 +957,7 @@ bool Rasterizer::measuredTop(const bool flat, int32_t* top) {
     uint8_t segmentCount = 0;
     const auto* ends = reinterpret_cast<const unsigned short*>(block_ + contoursOffset_);
     if (orientation != 0 &&
-        findSegments(points, ends, numContours_, 1, orientation > 0, tables.segments, &segmentCount)) {
+        findSegments(points, ends, numContours_, 0, 1, orientation > 0, tables.segments, &segmentCount)) {
       for (uint8_t s = 0; s < segmentCount; ++s) {
         if (tables.segments[s].pol != -1) continue;  // a top edge: ink below it
         highest = found ? maxOf(highest, tables.segments[s].pos) : tables.segments[s].pos;
@@ -984,6 +1099,7 @@ void setLetterLines(StemFitReferences* references, const LetterHeight& small, in
                     int32_t capitalRow) {
   constexpr int32_t kLineMax = INT16_MAX - 63;
   references->roundUnder = 0;
+  references->letters = true;
   const auto set = [&](const LetterHeight& h, int32_t row, bool* has, int16_t* flat, int16_t* round, int16_t* to) {
     if ((h.flat <= 0 && h.round <= 0) || h.flat > kLineMax || h.round > kLineMax) return;
     if (row == 0) row = rowOf(h);

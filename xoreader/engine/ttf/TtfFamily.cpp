@@ -22,7 +22,7 @@ namespace {
 
 constexpr uint32_t kIndexVersion = 14;
 // Raise it when the same font gives other pictures. The books keep their pages.
-constexpr uint32_t kImagesVersion = 5;
+constexpr uint32_t kImagesVersion = 9;
 // Raise it when the same font gives other widths: each book prepares its pages again.
 constexpr uint32_t kWidthsVersion = 2;
 constexpr uint32_t kSector = 512;
@@ -1303,6 +1303,8 @@ void TtfFamily::endDraw() {
   if (!raster_) return;
   raster_->engine.release();
   raster_->card.reset();
+  raster_->changes.close();
+  raster_->changesOf = -1;
 }
 
 void TtfFamily::closeFont() {

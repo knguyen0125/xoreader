@@ -135,6 +135,10 @@ class TtfOutlineChanges {
   // `points`: the most of a simple glyph of the font.
   bool open(const TtfPlace& place, uint32_t gvar, uint32_t length, uint32_t points);
   bool ready() const { return gvar_ != 0; }
+  void close() {  // frees the lists: 25 bytes for each point of the largest letter
+    gvar_ = 0;
+    sum_.reset(), one_.reset(), values_.reset(), shared_.reset(), own_.reset(), touched_.reset();
+  }
   // Fills in x(k) and y(k), in 1/1024 of a font unit, for `count` points and
   // then the four phantom points. X, Y: the points in font units; ends: the
   // last point of each contour (none for a compound glyph: its "points" are
