@@ -358,9 +358,9 @@ On 2026-12-29, the first X4 got the trial of TTF fonts (`out/x4-backup/xoreader-
 
 **The next two challenges (Human, 2026-12-30). Each needs a plan and an approval before the work starts:**
 
-- **Fonts inside the book** (`@font-face`, 23 of 650 books on 2026-12-30: one of them has a rule for `body` or `p`, a rule for a class was not examined; files up to 2.3 MB, at most 14 in a book, one book with scrambled fonts, no WOFF). The parts exist: `engine/ttf/` draws them, and `CpFamily` takes more than one font.
+- **Deferred by Human (2026-12-30): not needed now.** Fonts inside the book (`@font-face`, 23 of 650 books on 2026-12-30: one of them has a rule for `body` or `p`, a rule for a class was not examined; files up to 2.3 MB, at most 14 in a book, one book with scrambled fonts, no WOFF). The parts exist: `engine/ttf/` draws them, and `CpFamily` takes more than one font.
 - (Done: vertical Chinese and Japanese, 2026-12-30.) Test it with real books: the library of Human has none.
-- Small, found on the same day: small capitals of Vietnamese letters in Noto Sans (46 of 73) and Bitter Italic (32) are smaller capitals with thinner lines (`TtfFamily.cpp`, `smcp`).
+- (Decided by Human, 2026-12-30: no repair.) Noto Sans, Noto Serif and Bitter Italic have no designed small capitals for 46, 46 and 32 of 73 Vietnamese letters, and none for Cyrillic. These letters stay reduced capitals with thinner lines: small capitals must come from the font.
 
 **The next firmware collects layout changes** (work of 2026-12-23, agreed with Human). Done: nine CSS rules, chapters ahead by a better rule, defaults that follow the book, the dictionary for drop caps, hyphenation in 14 languages, ruby, small capitals in Noto Sans, a faster gray step. Installed on 2026-12-24. The next installation needs its own approval.
 
