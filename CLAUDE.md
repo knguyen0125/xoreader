@@ -333,7 +333,7 @@ Drive the X4 from the Mac: `scripts/x4-drive.py` flashes, records and sends line
 
 ### Device state now
 
-On 2026-12-30, the first X4 got `out/x4-backup/xoreader-ux-3.bin` (Text Settings with "Fallback Fonts" and lists, the reader menu with tiles). Before it: `xoreader-scripts-7.bin` (all scripts in one book, the menu entry for links). Before it: `xoreader-notes-2.bin` (presses in the word selection, fonts in notes). **The second X4 still has `xoreader-any-font-4.bin`, without all these repairs.** Its selected font is `XO-Bitter-CJK`, a `.cpfont` family that this firmware does not read.
+On 2026-12-30, the first X4 got `out/x4-backup/xoreader-ux-3.bin` (Text Settings with "Fallback Fonts" and lists, the reader menu with tiles). Before it: `xoreader-scripts-7.bin` (all scripts in one book, the menu entry for links). Before it: `xoreader-notes-2.bin` (presses in the word selection, fonts in notes). The second X4 got the same build on the same day. Its font is Bitter (TTF), selected by Human.
 
 On 2026-12-30, the first X4 got `out/x4-backup/xoreader-any-font-4.bin` (any TTF font). Its card has 49 font families more, from Google Fonts in their original form and some others, and two damaged ones for tests in `/Test Books/Fonts`. The build before it was `xoreader-vertical-3.bin`; its notes follow.
 
