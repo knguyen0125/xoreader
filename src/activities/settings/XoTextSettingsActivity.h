@@ -31,7 +31,7 @@ class XoTextSettingsActivity final : public UiTabListActivity {
  private:
   enum class Tab : uint8_t { Font, Layout, Style, Count };
   // What the list shows. All but Main are lists behind a row: Back goes back.
-  enum class View : uint8_t { Main, Fonts, Languages, Pick, NoFont, MoreFonts };
+  enum class View : uint8_t { Main, Fonts, Languages, Pick, NoFont, MoreFonts, Choice };
   enum class Row : uint8_t {
     Size,
     RegularWeight,
@@ -59,6 +59,7 @@ class XoTextSettingsActivity final : public UiTabListActivity {
     GetMoreFonts,
     Family,          // `arg`: in families_
     KindFont,        // `arg`: in kindFonts_, -1: automatic
+    Choice,          // `arg`: a value of the setting kind_ (a Row), in the view Choice
     Note,            // text, not for the selection
   };
   struct Line {
@@ -68,6 +69,7 @@ class XoTextSettingsActivity final : public UiTabListActivity {
   // The values of a row that changes in its place.
   struct Values {
     int count = 0, now = 0;
+    int special = -1;  // "Book's Style" or "Automatic": no step of a scale, so this row opens a list
     std::function<std::string(int)> name;
     std::function<void(int)> set;
   };
@@ -106,6 +108,8 @@ class XoTextSettingsActivity final : public UiTabListActivity {
   // Changing a value in its row: Up and Down step, Confirm keeps it, Back takes the old one.
   void step(int direction);
   void endAdjust(bool keep);
+  void endChoice(bool keep);
+  void drawScreen();  // into the frame buffer, without a refresh
   void changed(bool slow = false);  // a setting has a new value: draw the sample again
   int sampleKindNow() const;
   // The sample needs an open book of the engine: the one of the reader below, or a
@@ -120,7 +124,7 @@ class XoTextSettingsActivity final : public UiTabListActivity {
     int ring, arg;
   };
   std::vector<Place> trail_;
-  int kind_ = 0;            // of Pick and NoFont
+  int kind_ = 0;            // of Pick and NoFont; in Choice: the row
   uint32_t bookKinds_ = 0;  // the scripts in the open book
   std::vector<std::string> families_;  // the first one: the font of the firmware
   std::vector<std::string> kindFonts_;
@@ -129,7 +133,7 @@ class XoTextSettingsActivity final : public UiTabListActivity {
   std::vector<std::string> labels_, values_;
   std::vector<freeink::ui::ListItem> items_;
   bool adjusting_ = false;
-  int before_ = 0;  // the value when the change began
+  int before_ = 0;  // the value when the change or the list began
   ThemeMetrics metrics_ = {};
   int sampleTop_ = 0;
   int sampleHeight_ = 0;

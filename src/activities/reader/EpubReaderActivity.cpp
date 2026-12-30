@@ -4352,6 +4352,7 @@ bool EpubReaderActivity::prepareXo() {
   }
   if (book->wantsFonts()) {
     xoPreparing = false;
+    redrawPageXo(*book, true);  // the page stays on the screen, with "Loading" over it
     pageBufferStale = true;
     reopenForFontsXo();
     return true;

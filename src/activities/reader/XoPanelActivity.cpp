@@ -501,6 +501,8 @@ void XoPanelActivity::renderPanel() {
     const bool boxes = book->reader().panelFewFonts() && !again_;
     again_ = again_ || boxes;
     if ((!book->wantsFonts() && !boxes) || ++rounds > 2) break;
+    drawPage();  // it stays on the screen, with "Loading" over it
+    drawMark();
     book = XoReaderBook::readyFonts(renderer);
     if (book == nullptr) {
       cancel_ = true;

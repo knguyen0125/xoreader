@@ -20,6 +20,7 @@
 #include "ReaderLineSpacing.h"
 #include "RecentBooksStore.h"
 #include "SdCardFontSystem.h"
+#include "activities/reader/XoTtfFont.h"
 #include "activities/reader/EpubReaderActivity.h"
 #include "activities/reader/XoFontWeights.h"
 #include "activities/reader/XoScriptFonts.h"
@@ -215,6 +216,7 @@ void XoTextSettingsActivity::onEnter() {
 void XoTextSettingsActivity::onExit() {
   UiTabListActivity::onExit();
   if (adjusting_) SETTINGS.saveToFile();
+  if (view_ == View::Choice) valuesOf(static_cast<Row>(kind_)).set(before_);  // nobody confirmed the value
   if (!overReader_) XoReaderBook::close();
 }
 
@@ -295,6 +297,14 @@ void XoTextSettingsActivity::rebuildRows() {
     case View::MoreFonts:
       lines_ = {{Row::Note}};
       break;
+    case View::Choice: {
+      const Values v = valuesOf(static_cast<Row>(kind_));
+      lines_.push_back({Row::Choice, v.special});
+      for (int i = 0; i < v.count; ++i) {
+        if (i != v.special) lines_.push_back({Row::Choice, i});
+      }
+      break;
+    }
   }
   labels_.assign(lines_.size(), std::string());
   values_.assign(lines_.size(), std::string());
@@ -304,6 +314,10 @@ void XoTextSettingsActivity::rebuildRows() {
     items_[i].label = labels_[i].c_str();
     items_[i].actionValue = static_cast<int16_t>(i);
     items_[i].enabled = lines_[i].row != Row::Note;
+  }
+  if (view_ == View::Main && tab_ == Tab::Font) {  // the fonts for other scripts are a section of their own
+    const auto first = std::find_if(lines_.begin(), lines_.end(), [](const Line& l) { return l.row == Row::Language || l.row == Row::OtherLanguages; });
+    if (first != lines_.end()) items_[static_cast<size_t>(first - lines_.begin())].sectionHeading = tr(STR_FALLBACK_FONTS);
   }
 }
 
@@ -315,6 +329,8 @@ std::string XoTextSettingsActivity::labelOf(const Line& line) const {
       return families_[line.arg].empty() ? tr(STR_NOTO_SANS) : families_[line.arg];
     case Row::KindFont:
       return line.arg < 0 ? tr(STR_AUTOMATIC) : kindFonts_[line.arg];
+    case Row::Choice:
+      return const_cast<XoTextSettingsActivity*>(this)->valuesOf(static_cast<Row>(kind_)).name(line.arg);
     case Row::Note:
       if (view_ == View::NoFont) return std::string(kScriptNames[kind_]) + ": " + tr(STR_LANGUAGE_HAS_NO_FONT);
       return view_ == View::Languages ? tr(STR_NO_LANGUAGE_FONTS) : tr(STR_HOW_TO_ADD_FONTS);
@@ -358,6 +374,7 @@ XoTextSettingsActivity::Values XoTextSettingsActivity::valuesOf(const Row row) {
       v.now = SETTINGS.lineSpacing < v.count ? SETTINGS.lineSpacing : static_cast<int>(CrossPointSettings::LINE_SPACING_120);
       v.name = [](int i) { return std::string(I18N.get(LINE_SPACING_IDS[i])); };
       v.set = [](int i) { SETTINGS.lineSpacing = static_cast<uint8_t>(i); };
+      v.special = CrossPointSettings::LINE_SPACING_BOOK;
       break;
     case Row::Indent:
       v.count = CrossPointSettings::PARAGRAPH_INDENT_BOOK + 1;
@@ -366,12 +383,14 @@ XoTextSettingsActivity::Values XoTextSettingsActivity::valuesOf(const Row row) {
         return i == 0 ? std::string(tr(STR_STATE_OFF)) : i == CrossPointSettings::PARAGRAPH_INDENT_BOOK ? std::string(tr(STR_BOOK_S_STYLE)) : std::to_string(i);
       };
       v.set = [](int i) { SETTINGS.paragraphIndentSpaces = static_cast<uint8_t>(i); };
+      v.special = CrossPointSettings::PARAGRAPH_INDENT_BOOK;
       break;
     case Row::Alignment:
       v.count = static_cast<int>(std::size(kAlignment));
       v.now = alignmentIndex();
       v.name = [](int i) { return std::string(I18N.get(kAlignment[i])); };
       v.set = [](int i) { SETTINGS.paragraphAlignment = kAlignmentValue[i]; };
+      v.special = v.count - 1;
       break;
     case Row::WordSpacing: {
       constexpr int kMin = CrossPointSettings::WORD_SPACING_MIN, kStep = CrossPointSettings::WORD_SPACING_STEP;
@@ -394,6 +413,7 @@ XoTextSettingsActivity::Values XoTextSettingsActivity::valuesOf(const Row row) {
       v.now = std::min<int>(SETTINGS.verticalText, 2);
       v.name = [](int i) { return std::string(i == 0 ? tr(STR_AUTOMATIC) : i == 1 ? tr(STR_STATE_ON) : tr(STR_STATE_OFF)); };
       v.set = [](int i) { SETTINGS.verticalText = static_cast<uint8_t>(i); };
+      v.special = 0;
       break;
     case Row::ScreenMargin: {
       constexpr int kMin = CrossPointSettings::SCREEN_MARGIN_MIN, kStep = CrossPointSettings::SCREEN_MARGIN_STEP;
@@ -431,9 +451,11 @@ std::string XoTextSettingsActivity::valueOf(const Line& line) {
       return families_[line.arg].empty() ? tr(STR_BUILT_IN) : "";
     case Row::KindFont:
       return xoScripts::choice(kind_) == (line.arg < 0 ? std::string() : kindFonts_[line.arg]) ? tr(STR_SELECTED) : "";
+    case Row::Choice:
+      return line.arg == before_ ? tr(STR_SELECTED) : "";
     default: {
       const Values v = valuesOf(line.row);
-      return v.count > 0 ? v.name(v.now) : "";
+      return v.count > 0 ? v.name(v.now) + (v.special >= 0 ? kOpens : "") : "";
     }
   }
 }
@@ -520,6 +542,7 @@ void XoTextSettingsActivity::open(const View view, const int arg) {
     while (row < listCount() && !selectable(row)) ++row;
     for (int i = 0; i < listCount(); ++i) {  // to the selected font
       if ((view == View::Fonts && lines_[i].row == Row::Family && families_[lines_[i].arg] == SETTINGS.sdFontFamilyName) ||
+          (view == View::Choice && lines_[i].arg == before_) ||
           (view == View::Pick && lines_[i].arg >= 0 && kindFonts_[lines_[i].arg] == xoScripts::choice(kind_))) {
         row = i;
       }
@@ -558,6 +581,13 @@ int XoTextSettingsActivity::sampleKindNow() const {
 
 void XoTextSettingsActivity::select(const int index) {
   moveRingTo(index + 1);
+  if (view_ == View::Choice && index >= 0 && index < listCount()) {
+    const Values v = valuesOf(static_cast<Row>(kind_));
+    if (v.now != lines_[index].arg) {
+      v.set(lines_[index].arg);
+      sampleDue_ = millis() + 250;  // several fast presses give one sample
+    }
+  }
   const int kind = sampleKindNow();
   if (kind == sampleKind_ && kind >= 0 && sampleDue_ != 0) sampleDue_ = millis() + 500;
   if (kind != sampleKind_) {
@@ -588,7 +618,7 @@ bool XoTextSettingsActivity::handleCustomInput() {
 
 bool XoTextSettingsActivity::handleButtons() {
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-    adjusting_ ? endAdjust(false) : back();
+    adjusting_ ? endAdjust(false) : view_ == View::Choice ? endChoice(false) : back();
     return true;
   }
   if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
@@ -658,6 +688,19 @@ void XoTextSettingsActivity::endAdjust(const bool keep) {
   requestUpdate();
 }
 
+// The sample shows the value under the selection. Confirm keeps it, Back takes the old one.
+void XoTextSettingsActivity::endChoice(const bool keep) {
+  const Values v = valuesOf(static_cast<Row>(kind_));
+  const int row = ringPos() - 1;
+  const int now = keep && row >= 0 && row < listCount() ? lines_[row].arg : before_;
+  const bool other = now != v.now;
+  v.set(now);
+  SETTINGS.saveToFile();
+  sampleDue_ = 0;
+  if (other || !keep) sampleStale_ = true;
+  back();
+}
+
 void XoTextSettingsActivity::changed(const bool slow) {
   if (!adjusting_) SETTINGS.saveToFile();
   if (slow) sampleDue_ = millis() + 700;
@@ -711,10 +754,17 @@ void XoTextSettingsActivity::activateIndex(const int index) {
       xoScripts::choose(kind_, line.arg < 0 ? std::string() : kindFonts_[line.arg]);
       changed();
       break;
+    case Row::Choice:
+      endChoice(true);
+      break;
     default: {
       const Values v = valuesOf(line.row);
       if (v.count == 0) return;
       before_ = v.now;
+      if (v.special >= 0) {
+        open(View::Choice, static_cast<int>(line.row));
+        return;
+      }
       adjusting_ = true;
       requestUpdate();
       break;
@@ -776,14 +826,31 @@ void XoTextSettingsActivity::layoutSample() {
     // The font of the script has no index yet. That needs the memory of the book.
     XoReaderBook::close();
     sampleReady_ = false;
+    drawScreen();  // "Loading" shows over it, in the place of the sample
     XoReaderBook::readyFont(kind >= 0 ? kind : letterKinds::kOther, mainDir(), renderer);
   }
 }
 
 void XoTextSettingsActivity::render(RenderLock&& lock) {
   // The layout uses the frame buffer as memory: before anything is drawn.
-  if (sampleStale_.exchange(false)) layoutSample();
+  if (sampleStale_.exchange(false)) {
+    int top, right, bottom, left;
+    EpubReaderActivity::pageMargins(renderer, false, &top, &right, &bottom, &left);
+    const XoReaderBook::Layout wanted = EpubReaderActivity::layoutXo(top, right, bottom, left);
+    if (wanted.ttf && !xoTtf::ready(wanted.fontDir, wanted.weights, renderer)) {  // up to 30 s
+      sampleReady_ = false;
+      drawScreen();
+    }
+    layoutSample();
+  }
   UiListActivity::render(std::move(lock));
+}
+
+void XoTextSettingsActivity::drawScreen() {
+  renderer.clearScreen();
+  drawChrome();
+  renderUi();
+  drawFooter();
 }
 
 void XoTextSettingsActivity::drawChrome() {
@@ -792,6 +859,7 @@ void XoTextSettingsActivity::drawChrome() {
   if (view_ == View::Fonts) title = tr(STR_FONT);
   if (view_ == View::Languages) title = tr(STR_OTHER_LANGUAGES);
   if (view_ == View::MoreFonts) title = tr(STR_GET_MORE_FONTS);
+  if (view_ == View::Choice) title = I18N.get(nameOf(static_cast<Row>(kind_)));
   if (view_ == View::Pick || view_ == View::NoFont) {
     own = std::string(tr(STR_FONT)) + ": " + (kind_ == letterKinds::kOther ? tr(STR_OTHER_LETTERS) : kScriptNames[kind_]);
     title = own.c_str();
@@ -812,7 +880,7 @@ void XoTextSettingsActivity::drawFooter() {
     confirm = "";
   } else if (toggleOf(lines_[row].row) != nullptr) {
     confirm = tr(STR_TOGGLE);
-  } else if (lines_[row].row < Row::Font) {
+  } else if (lines_[row].row < Row::Font && valuesOf(lines_[row].row).special < 0) {
     confirm = tr(STR_CHANGE);
   }
   const auto labels = mappedInput.mapLabels(adjusting_ ? tr(STR_CANCEL) : tr(STR_BACK), confirm, adjusting_ ? "\u2212" : tr(STR_DIR_UP),
