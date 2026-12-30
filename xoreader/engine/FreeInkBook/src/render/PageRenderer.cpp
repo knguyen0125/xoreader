@@ -1,6 +1,7 @@
 // FreeInkBook — Page → 1bpp framebuffer compositor.
 
 #include "render/PageRenderer.h"
+#include "render/WordPlaces.h"
 #include "text/Vertical.h"
 #include "text/Emphasis.h"
 #include "text/Bidi.h"
@@ -360,6 +361,8 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
     record->items[record->count++] = {pixels, static_cast<int16_t>(x), static_cast<int16_t>(y),
                                       static_cast<uint16_t>(w), static_cast<uint8_t>(h), static_cast<uint8_t>(strikes | (standing ? DrawItem::kStanding : 0))};
   };
+  // XOReader: the last word that took its places (WordPlaces.h).
+  int32_t wordLine = INT32_MIN, wordPen = 0, wordEnd = 0;
   for (uint16_t r = 0; r < page.runCount; ++r) {
     const PageTextRun& run = page.runs[r];
     if (run.styleFlags & kStyleInvisible) continue;  // XOReader: visibility: hidden keeps only its space
@@ -403,6 +406,41 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
     // The run's stored kerning: the next pair, and the codepoints to skip before it.
     uint16_t kernAt = 0;
     uint32_t kernSkip = run.kernCount > 0 ? run.kerns[0] : UINT32_MAX;
+    // XOReader: the letters of a word take their pixels together (WordPlaces.h).
+    const bool together = fine != nullptr && !run.rtl && !run.combine && !page.vertical && run.letterSpacingQ != kShapedRun;
+    const auto pixelOf = [](int32_t p16) { return p16 >= 0 ? (p16 + 8) >> 4 : -((-p16 + 8) >> 4); };
+    const auto inWord = [](uint32_t cp) { return cp > 0x20 && cp != 0xA0 && !(cp >= 0x0300 && cp <= 0x036F) && cp < 0x2E80; };
+    WordPlaces places;
+    uint32_t placed = 0;
+    // From the letter `cp` before `at` on: the pen is at its place.
+    const auto planWord = [&](uint32_t cp, uint32_t at, int32_t pen, uint16_t pair, uint32_t skip) {
+      places.clear();
+      placed = 0;
+      const int32_t from = pen;
+      while (inWord(cp) && !places.full()) {
+        int32_t wide = 0, beside = 0;
+        if (!fine->drawn16(monoBlock::glyphFor(cp, run.styleFlags), run.sizePx, run.styleFlags, &wide, &beside)) break;
+        places.add(pixelOf(pen) * 16 - pen + beside);
+        if (at >= run.len) break;
+        const uint32_t next = decodeUtf8(run.text, run.len, at);
+        if (!inWord(next)) break;
+        int32_t kern = 0;
+        if (run.kerns == nullptr) {
+          kern = fine->kerning16(cp, next, run.sizePx, run.styleFlags);
+        } else if (skip == 0) {
+          kern = static_cast<int8_t>(run.kerns[pair * 2 + 1]);
+          ++pair;
+          skip = pair < run.kernCount ? run.kerns[pair * 2] : UINT32_MAX;
+        } else if (skip != UINT32_MAX) {
+          --skip;
+        }
+        pen += wide + run.letterSpacingQ * 4 + kern;
+        cp = next;
+      }
+      // The word before stands on the same line, at the left.
+      places.solve(wordLine == run.baselineY && wordPen < from ? wordEnd : WordPlaces::kLineStart);
+      if (places.count() > 0) wordLine = run.baselineY, wordPen = pen, wordEnd = places.end();
+    };
     const uint32_t shapedBase = run.letterSpacingQ == kShapedRun ? letterKinds::shapedBase(run.text, run.len) : 0;
     while (i < run.len) {
       ShapedGlyph shaped{0, 0, 0, 0};
@@ -424,7 +462,9 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
         pen16 += run.rtl ? -kern : kern;
       }
       if (run.rtl) pen16 -= advanceOf(cp);
-      const int32_t penX = pen16 >= 0 ? (pen16 + 8) >> 4 : -((-pen16 + 8) >> 4);
+      const int32_t penX = pixelOf(pen16);
+      if (together && placed >= places.count()) planWord(cp, i, pen16, kernAt, kernSkip);
+      const int32_t step = together && placed < places.count() ? places.step(placed++) : 0;
       uint8_t faceFlags = 0;
       const uint32_t number = isShaped || fine == nullptr || run.combine ? cp : vertical::number(cp, page.vertical);
       const bool stands = number != cp && fine->stands(number, run.sizePx, run.styleFlags);
@@ -435,7 +475,7 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
         if (missing++ == 0 && firstMissingOut != nullptr) *firstMissingOut = cp;
       }
       if (glyph != nullptr) {
-        int32_t glyphX = penX + glyph->xoff + shaped.dx, glyphY = run.baselineY + glyph->yoff + shaped.dy;
+        int32_t glyphX = penX + step + glyph->xoff + shaped.dx, glyphY = run.baselineY + glyph->yoff + shaped.dy;
         const FrameTarget& to = stands || run.combine ? target : flow;
         if (stands) {
           // The middle of the line is the middle of the letter, and its em box starts at the pen.

@@ -50,6 +50,20 @@ for s in range(4):
 print(f"   variable font against fixed weights: {n} numbers, {other} not the same, at most {worst}/16 px, small capitals {scaled}/16")
 sys.exit(worst > 1 or scaled > 8 or n == 0)
 P
+# Letters that are equally high in the font: single, and in common words.
+mkdir -p "$D/words"
+WEIGHT=500 V=1 "$PY" -I tests/ttf/heights.py build/xo/bin/ttf-dump "$D/cache-heights" "$D/variable" || bad=1
+WEIGHT=500 V=9 "$PY" -I tests/ttf/words.py build/xo/bin/xo-render "$D/words" "$D/variable" 10 12 14 16 || bad=1
+WEIGHT=500 "$PY" -W ignore -I tests/ttf/distances.py build/xo/bin/xo-render build/xo/bin/ttf-dump "$D/words" "$D/variable" "$S/bitter-wght500.ttf" "$S/bitter-italic-wght500.ttf" || bad=1
+G="$ROOT/out/gf-repo/ofl"
+[ ! -d "$G/lora" ] || LIMIT=0.004 "$PY" -I tests/ttf/heights.py build/xo/bin/ttf-dump "$D/cache-heights" "$G/lora" "$G/literata" "$G/merriweather" "$G/sourceserif4" "$G/ebgaramond" "$G/montserrat" || bad=1
+# What each font decides itself: letters that change by weight, and kerning with many classes, tables and axes.
+R="$ROOT/out/gf-repo/ofl"
+[ ! -d "$R/lora" ] || "$PY" -W ignore -I tests/ttf/exchange.py build/xo/bin/ttf-dump "$D/cache-exchange" "$R/sourceserif4/SourceSerif4[opsz,wght].ttf" \
+  "$R/literata/Literata-Italic[opsz,wght].ttf" "$R/../ufl/ubuntusans/UbuntuSans[wdth,wght].ttf" "$R/padyakkeexpandedone/PadyakkeExpandedOne-Regular.ttf" \
+  "$R/robotoflex/RobotoFlex[GRAD,opsz,slnt,wdth,wght].ttf" || bad=1
+# More classes than the table has: small steps, then fewer letters, never no kerning.
+[ ! -d "$R/lora" ] || LIMIT=70 "$PY" -W ignore -I tests/ttf/exchange.py build/xo/bin/ttf-dump "$D/cache-exchange" "$R/voltaire/Voltaire-Regular.ttf" "$R/gamaamli/GaMaamli-Regular.ttf" || bad=1
 if [ -x build/asan/bin/xo-render ]; then
   mkdir -p "$D/otf"
   for s in Regular Bold Italic BoldItalic; do "$PY" -I tests/ttf/make-otf.py "$D/fixed/Bitter-$s.ttf" "$D/otf/Bitter-$s.otf" 2>/dev/null; done

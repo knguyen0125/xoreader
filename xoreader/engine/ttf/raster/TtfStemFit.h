@@ -39,6 +39,11 @@ struct StemFitReferences {
   int16_t stdWidth[2] = {0, 0};  ///< x, y: the strongest stem of 'o' (a script's own characters); 0 when none
   int16_t xHeight = 0;           ///< the x-height line, above the baseline; a shaped script's top line
   int16_t xHeightRow = 0;        ///< the row a stem's top edge near that line goes to
+  // XOReader: the heights of the round letters, which go to the rows of the flat ones, and how far these letters reach
+  // under the baseline. All 0 when not measured (setLetterLines()).
+  int16_t xHeightRound = 0;
+  int16_t capRound = 0;
+  int16_t roundUnder = 0;
   int16_t capHeight = 0;
   int16_t capRow = 0;
   bool hasXHeight = false;  ///< OS/2 gives an x-height, or the script has a top line
@@ -50,6 +55,20 @@ struct StemFitReferences {
 /// The lines at `ppem26_6` (at most kStemFitMaxPpem26_6), from the face's OS/2 values; no standard widths yet, and the
 /// x-height row from the line itself until Rasterizer::measureStemFit() reads 'o'.
 StemFitReferences stemFitLines(const Face& face, uint32_t ppem26_6);
+
+/// XOReader: one group of letters that are equally high: the tops of a flat and of a round one, as they are drawn.
+struct LetterHeight {
+  int32_t flat = 0;   ///< 0: the font does not have it
+  int32_t round = 0;
+  int32_t under = 0;  ///< the bottom of the round one, at most 0
+};
+/// The row for the tops of a group; 0: none.
+int32_t rowOf(const LetterHeight& height);
+/// Replaces the lines of OS/2 by measured ones. A variable font has OS/2's heights for one weight only, and round tops
+/// just outside the tolerance got their row by chance: "r" of Bitter was a pixel lower than "o". `capitals` can be
+/// empty. A row of 0: rowOf() chooses it.
+void setLetterLines(StemFitReferences* references, const LetterHeight& small, int32_t smallRow, const LetterHeight& capitals,
+                    int32_t capitalRow);
 
 /// The shaped script whose characters the face maps, for its glyphs of shaped runs: Default when it maps none of the
 /// fitted scripts' characters, or a shaped script's besides (then those glyphs are not fitted: a glyph ID does not say

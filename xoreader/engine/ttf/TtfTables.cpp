@@ -265,6 +265,49 @@ TtfSwap TtfLayoutTables::swap(const char* feature, const char* language, bool mu
   }
   std::sort(lookups.begin(), lookups.end());
   lookups.erase(std::unique(lookups.begin(), lookups.end()), lookups.end());
+  return swapOf(lookups);
+}
+
+TtfSwap TtfLayoutTables::exchanged(const TtfPlace& place) {
+  if (gsub_ == 0) return {};
+  // A file with a fixed weight has these letters as a normal rule.
+  std::vector<uint16_t> lookups = this->lookups(false, {"rvrn", "rclt"});
+  const uint32_t offset = t_.u32(gsub_) >= 0x00010001 ? t_.u32(gsub_ + 10) : 0;
+  if (offset == 0) return swapOf(lookups);
+  const uint32_t variations = gsub_ + offset, features = gsub_ + t_.u16(gsub_ + 6);
+  // An axis that has no value here is at its default: 0.
+  const auto holds = [&](uint32_t set) {
+    for (uint32_t k = 0, n = t_.u16(set); k < n; ++k) {
+      const uint32_t c = set + t_.u32(set + 2 + 4 * k);
+      if (t_.failed() || t_.u16(c) != 1) return false;  // a condition of a later version: not known
+      const int32_t at = place.at(t_.u16(c + 2));
+      if (at < t_.i16(c + 4) || at > t_.i16(c + 6)) return false;
+    }
+    return !t_.failed();
+  };
+  for (uint32_t k = 0, n = std::min<uint32_t>(t_.u32(variations + 4), 1024); k < n && !t_.failed(); ++k) {
+    const uint32_t conditions = t_.u32(variations + 8 + 8 * k), exchange = t_.u32(variations + 12 + 8 * k);
+    if (conditions != 0 && !holds(variations + conditions)) continue;
+    if (exchange == 0) break;
+    const uint32_t table = variations + exchange;
+    lookups.clear();  // these rules take the place of the normal ones
+    for (uint32_t i = 0, m = t_.u16(table + 4); i < m && !t_.failed(); ++i) {
+      const uint32_t feature = t_.u16(table + 6 + 6 * i), at = table + t_.u32(table + 8 + 6 * i);
+      if (feature >= t_.u16(features)) continue;
+      const uint32_t tag = t_.u32(features + 2 + 6 * feature);
+      bool on = false;  // the features that are on without a wish of the reader
+      for (const uint32_t t : {0x7276726Eu /* rvrn */, 0x72636C74u /* rclt */, 0x726C6967u /* rlig */, 0x63636D70u /* ccmp */, 0x63616C74u /* calt */}) on = on || tag == t;
+      for (uint32_t j = 0, l = on ? t_.u16(at + 2) : 0; j < l && lookups.size() < 256; ++j) lookups.push_back(t_.u16(at + 4 + 2 * j));
+    }
+    break;  // only the first one that is true
+  }
+  std::sort(lookups.begin(), lookups.end());
+  lookups.erase(std::unique(lookups.begin(), lookups.end()), lookups.end());
+  return swapOf(lookups);
+}
+
+TtfSwap TtfLayoutTables::swapOf(const std::vector<uint16_t>& lookups) {
+  TtfSwap out;
   for (const uint16_t lookup : lookups) {
     uint32_t l = 0;
     for (uint32_t k = 0, n = subtableCount(gsub_, lookup, &l); k < n && out.parts_.size() < 32 && !t_.failed(); ++k) {

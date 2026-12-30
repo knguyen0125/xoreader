@@ -178,14 +178,31 @@ class TtfFamily : public std::enable_shared_from_this<TtfFamily> {
   bool beginDraw();
   void endDraw();
   void closeFont();  // the file stays open from page to page
-  bool draw(uint32_t style, const Run& run, uint16_t glyph, int pt, uint8_t* record, const uint8_t** image);
+  // Letters that must be equally high. Chinese characters and other scripts are not in a
+  // group: the heights of "o" and "O" would move their strokes.
+  enum class Group : uint8_t { Other, Letters, SmallCapitals, Figures };
+  bool draw(uint32_t style, const Run& run, uint16_t glyph, int pt, Group group, uint8_t* record, const uint8_t** image);
+  Group groupOf(uint32_t style, uint32_t index);
+  uint16_t ownGlyph(uint32_t style, uint32_t cp, uint8_t source);  // 0: another source has it, or none
+  struct GroupPart {
+    uint32_t from;  // from this character on, until the next part
+    Group group;
+  };
+  // The private characters: small capitals, old-style figures, ligatures, letters for code.
+  static constexpr GroupPart kGroups[] = {{0, Group::Letters},        {0x30, Group::Figures},   {0x3A, Group::Letters}, {0x590, Group::Other},
+                                          {0x1E00, Group::Letters},   {0x2000, Group::Other},   {0xE800, Group::SmallCapitals},
+                                          {0xEB00, Group::Letters},   {0xEC80, Group::Other},   {0xFB00, Group::Letters}, {0xFB07, Group::Other}};
+  // Their first glyphs in one style: new letters come style after style.
+  uint32_t groupStart_[sizeof(kGroups) / sizeof(kGroups[0])] = {};
+  uint32_t groupStyle_ = UINT32_MAX;
 
   std::shared_ptr<TtfStorage> storage_;
   std::vector<TtfSource> sources_;
   Memory memory_;
   Weights weights_;
   uint32_t identity_ = 0;  // of the font files
-  uint32_t images() const;  // of the pictures: the font and the weight
+  uint32_t widths() const;  // of the pages: the font and the weight
+  uint32_t images() const;  // of the pictures: also their version
   IndexHead head_{};
   std::unique_ptr<TtfFile> index_;
   std::vector<Run> runs_[kStyles];

@@ -10,12 +10,13 @@
 
 namespace xo {
 
-constexpr uint32_t kMostAxes = 8;
-
-// The place of the weight in the space of the font, 2.14 for each axis.
+// The place of the weight in the space of the font, 2.14. All other axes stay at 0,
+// so a font can have any number of them (Roboto Flex has 13).
 struct TtfPlace {
-  uint8_t axes = 0;  // 0: no variable font, or no weight axis
-  int16_t at[kMostAxes] = {};
+  uint16_t axes = 0;  // 0: no variable font, or no weight axis
+  uint16_t weightAxis = 0;
+  int16_t weight = 0;
+  int32_t at(uint32_t axis) const { return axes != 0 && axis == weightAxis ? weight : 0; }
   uint16_t least = 0, most = 0;  // of the axis, in the numbers of CSS
 };
 
@@ -25,7 +26,7 @@ TtfPlace ttfPlace(R& r, uint32_t fvar, uint32_t avar, uint32_t weight) {
   TtfPlace place;
   if (fvar == 0) return place;
   const uint32_t first = fvar + r.u16(fvar + 4), count = r.u16(fvar + 8), size = r.u16(fvar + 10);
-  if (count == 0 || count > kMostAxes || size < 20) return place;
+  if (count == 0 || size < 20) return place;
   int32_t which = -1;
   for (uint32_t k = 0; k < count; ++k) {
     if (r.u32(first + k * size) == 0x77676874) which = static_cast<int32_t>(k);  // wght
@@ -51,8 +52,9 @@ TtfPlace ttfPlace(R& r, uint32_t fvar, uint32_t avar, uint32_t weight) {
       break;
     }
   }
-  place.axes = static_cast<uint8_t>(count);
-  place.at[which] = static_cast<int16_t>(n);
+  place.axes = static_cast<uint16_t>(count);
+  place.weightAxis = static_cast<uint16_t>(which);
+  place.weight = static_cast<int16_t>(n);
   place.least = static_cast<uint16_t>(least >> 16);
   place.most = static_cast<uint16_t>(most >> 16);
   return place;
@@ -85,7 +87,7 @@ class TtfChanges {
       int64_t part = 0x10000;
       for (uint32_t a = 0; a < place.axes; ++a) {
         const uint32_t v = regions + 4 + (k * place.axes + a) * 6;
-        part = part * ttfPart(place.at[a], r.i16(v), r.i16(v + 2), r.i16(v + 4)) >> 16;
+        part = part * ttfPart(place.at(a), r.i16(v), r.i16(v + 2), r.i16(v + 4)) >> 16;
       }
       parts_[k] = static_cast<int32_t>(part);
     }
@@ -254,9 +256,9 @@ bool TtfOutlineChanges::load(R& r, uint32_t glyph, const P* at, uint32_t count, 
     for (uint32_t a = 0; a < axes && part != 0; ++a) {
       const int32_t p = r.i16(peak + 2 * a);
       const int32_t lo = middle != 0 ? r.i16(middle + 2 * a) : std::min<int32_t>(p, 0), hi = middle != 0 ? r.i16(middle + 2 * (axes + a)) : std::max<int32_t>(p, 0);
-      part = part * ttfPart(place_.at[a], lo, p, hi) >> 16;
-      if (middle == 0 && p != 0 && place_.at[a] != p) {  // without a middle, the change grows from 0 to the peak, then ends
-        const int32_t v = place_.at[a];
+      part = part * ttfPart(place_.at(a), lo, p, hi) >> 16;
+      if (middle == 0 && p != 0 && place_.at(a) != p) {  // without a middle, the change grows from 0 to the peak, then ends
+        const int32_t v = place_.at(a);
         if (v == 0 || (v < 0) != (p < 0) || (p > 0 ? v > p : v < p)) part = 0;
       }
     }

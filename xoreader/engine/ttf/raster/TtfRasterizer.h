@@ -146,6 +146,11 @@ class Rasterizer {
   /// the last load() (and embolden()), which is 'o': into `references`, which stemFitLines() made. After a failed
   /// load() it changes nothing.
   void measureStemFit(StemFitReferences* references);
+  /// XOReader: the top and the bottom of the last load() (and embolden()), from the baseline. False: it has no points.
+  bool extent(int32_t* top, int32_t* bottom) const;
+  /// XOReader: two times the middle of the ink from left to right (26.6, from the origin of the glyph): the center of
+  /// the area inside the points.
+  int32_t middleOfInk() const;
   /// A shaped script's references (design 2.13), measured on its own characters as `bold` draws them: its standard
   /// widths and its top line. Shaped: the face's script (shapedScriptOf()) first. Loads each character, so the glyph
   /// to draw is loaded after it. A face with no rules for it gets references whose `fits` is false. Transient on an

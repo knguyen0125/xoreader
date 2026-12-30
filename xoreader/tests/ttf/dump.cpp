@@ -2,6 +2,9 @@
 //   ttf-dump FOLDER CACHE SIZE STYLE   lines "c <character> <advance>", "l <left> <right> <to>",
 //                                      "k <left> <right> <value>" (kerning in 1/16 px)
 //   ttf-dump FONT.cpfont - SIZE STYLE  the same for a .cpfont file
+//   ttf-dump FOLDER CACHE rows STYLE   "r <pt> <character> <top> <bottom> <advance>" for 8 to 22 pt: the first and
+//                                      the last row with black pixels, for tests/ttf/heights.py
+//   ttf-dump FOLDER CACHE pictures STYLE   the pictures of the letters, for tests/ttf/distances.py
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -82,6 +85,38 @@ int main(int argc, char** argv) {
           const int32_t index = at >= 0 ? ttf->form(style, static_cast<uint32_t>(at), region, upright) : -1;
           if (index >= 0) printf("f %u %d %u %d\n", region, upright ? 1 : 0, cp, ttf->glyphAt(style, static_cast<uint32_t>(index)));
         }
+      }
+    }
+    return 0;
+  }
+  if (const bool pictures = std::string(argv[3]) == "pictures"; pictures || std::string(argv[3]) == "rows") {
+    const auto style = static_cast<uint8_t>(atoi(argv[4]));
+    for (int pt = 8; pt <= 22; ++pt) {
+      xo::CpFamily family;
+      std::string error;
+      if (!xo::loadTtfDir(family, argv[1], argv[2], pt, &error)) return fprintf(stderr, "%s\n", error.c_str()), 1;
+      const auto px = static_cast<uint16_t>((pt * 150 + 36) / 72);
+      auto* face = family.face(style);
+      for (uint32_t cp = 0x21; cp < 0xEB0A; ++cp) {  // to the small capitals and the old-style figures
+        if ((cp >= 0x250 && cp < 0x1E00) || (cp >= 0x1F00 && cp < 0xE800) || !face->hasGlyph(cp)) continue;
+        const auto* g = face->rasterize(cp, px);
+        if (g == nullptr || g->pixels == nullptr) continue;
+        if (pictures) {  // "p <pt> <character> <width> <height> <x> <y> <levels 0 to 3>"
+          if (cp > 0x7E || g->width == 0) continue;
+          printf("p %d %u %d %d %d %d ", pt, cp, g->width, g->height, g->xoff, g->yoff);
+          for (int k = 0; k < g->width * g->height; ++k) putchar(g->pixels[k] == 0 ? '0' : g->pixels[k] < 128 ? '1' : g->pixels[k] < 200 ? '2' : '3');
+          putchar('\n');
+          continue;
+        }
+        int first = -1, last = -1;
+        for (int y = 0; y < g->height; ++y) {
+          for (int x = 0; x < g->width; ++x) {
+            if (g->pixels[y * g->width + x] < 128) continue;
+            if (first < 0) first = y;
+            last = y;
+          }
+        }
+        if (first >= 0) printf("r %d %u %d %d %d\n", pt, cp, -(g->yoff + first), -(g->yoff + last), family.fine()->advance16(cp, px, style));
       }
     }
     return 0;

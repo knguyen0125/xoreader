@@ -417,8 +417,7 @@ void CpFamily::loadKinds(const Asked& asked) {
 
 uint32_t CpFamily::cachePrint() const {
   uint32_t h = fingerprint_ ^ region_ * 0x9E3779B1u;  // the same letter has another picture in each region
-  for (const auto& f : files_) {
-    if (f->member == 0) continue;
+  for (const auto& f : files_) {  // the reading font too: fingerprint_ says nothing about its pictures
     h = (h ^ f->bytes) * 16777619u;
     h = (h ^ (static_cast<uint32_t>(f->pt) | static_cast<uint32_t>(f->member) << 8)) * 16777619u;
   }
@@ -1597,7 +1596,7 @@ class CpFamily::Face : public freeink::font::RasterFont {
     bitmap_.width = w;
     bitmap_.height = h;
     bitmap_.xoff = rds16(record + 4);
-    bitmap_.yoff = static_cast<int16_t>(-rds16(record + 6));
+    bitmap_.yoff = static_cast<int16_t>(-topOf(rds16(record + 6)));
     bitmap_.advance = static_cast<int16_t>((rd16(record + 2) + 8) >> 4);
     return &bitmap_;
   }
@@ -1622,6 +1621,19 @@ class CpFamily::Fine : public freeink::book::FineMetrics {
     const Letter l = family_->letterFor(sizePx, styleFlags & 3, codepoint);
     int16_t a = 0;
     return l.file != nullptr && family_->advance16(*l.file, styleFlags & 3, l.cp, &a) ? a : 0;  // 1/16 px
+  }
+  bool drawn16(uint32_t codepoint, uint16_t sizePx, uint8_t styleFlags, int32_t* advance, int32_t* beside) override {
+    const Letter l = family_->letterFor(sizePx, styleFlags & 3, codepoint);
+    if (l.file == nullptr) return false;
+    uint8_t copy[16];
+    const uint8_t* record = family_->pageGlyph(*l.file, styleFlags & 3, l.cp);
+    if (record == nullptr) {
+      if (!family_->imageRecord(*l.file, styleFlags & 3, l.cp, copy)) return false;
+      record = copy;
+    }
+    *advance = rds16(record + 2);
+    *beside = besideOf(rds16(record + 6));
+    return true;
   }
   int32_t kerning16(uint32_t left, uint32_t right, uint16_t sizePx, uint8_t styleFlags) override {
     if ((styleFlags & freeink::book::kStyleMono) != 0) return 0;
@@ -1664,7 +1676,7 @@ class CpFamily::Fine : public freeink::book::FineMetrics {
     const Letter l = family_->letterFor(sizePx, styleFlags & 3, cp);
     uint8_t record[16];
     if (l.file == nullptr || !family_->imageRecord(*l.file, styleFlags & 3, l.cp, record)) return false;
-    *above = rds16(record + 6);
+    *above = topOf(rds16(record + 6));
     *below = static_cast<int16_t>(record[1] - *above);
     return true;
   }
@@ -2164,7 +2176,7 @@ bool CpFamily::addFile(const std::string& name, std::unique_ptr<FontFileSource> 
     fingerprint_ = (fingerprint_ ^ static_cast<uint32_t>(f->pt)) * 16777619u;
   }
   f->draws = file->drawsImages();
-  f->bytes = file->size();
+  f->bytes = file->picturesPrint();  // for the kept letters of the last page
   if (made) {  // ready() makes it again for the first text in this size
     f->styles.reset();
     f->open = false;
@@ -2263,7 +2275,7 @@ int16_t CpFamily::capHeight(const SizeFile& f, uint8_t style) {
   int16_t& kept = f.capHeight[style];
   if (kept == 0) {
     uint8_t record[16];
-    kept = imageRecord(f, style, 'H', record) ? rds16(record + 6) : 0;
+    kept = imageRecord(f, style, 'H', record) ? topOf(rds16(record + 6)) : 0;
   }
   return kept;
 }

@@ -20,9 +20,11 @@ namespace xo {
 
 namespace {
 
-constexpr uint32_t kIndexVersion = 12;
-// Raise it when the same font gives other pictures.
-constexpr uint32_t kImagesVersion = 2;
+constexpr uint32_t kIndexVersion = 14;
+// Raise it when the same font gives other pictures. The books keep their pages.
+constexpr uint32_t kImagesVersion = 5;
+// Raise it when the same font gives other widths: each book prepares its pages again.
+constexpr uint32_t kWidthsVersion = 2;
 constexpr uint32_t kSector = 512;
 constexpr uint32_t kRecords = kSector / 16;  // in a page of the image file
 
@@ -538,7 +540,8 @@ std::string TtfFamily::fileName(const char* name) const {
   return "w" + std::to_string(weights_.text) + "_" + std::to_string(weights_.bold) + "_" + name;
 }
 
-uint32_t TtfFamily::images() const { return identity_ ^ (head_.most > head_.least ? (weights_.text | static_cast<uint32_t>(weights_.bold) << 16) * 0x01000193u : 0) ^ kImagesVersion * 0x9E3779B1u; }
+uint32_t TtfFamily::widths() const { return identity_ ^ (head_.most > head_.least ? (weights_.text | static_cast<uint32_t>(weights_.bold) << 16) * 0x01000193u : 0) ^ kWidthsVersion * 0x9E3779B1u; }
+uint32_t TtfFamily::images() const { return widths() ^ kImagesVersion * 0x85EBCA6Bu; }
 
 // index.bin is the index of a font with a fixed weight. For a variable font it
 // has only the header, and each weight has an index of its own.
@@ -718,12 +721,18 @@ bool TtfFamily::makeStyle(TtfFile& out, uint32_t* at, uint32_t style, StyleHead*
       }
       return static_cast<uint32_t>(std::max<int32_t>(0, static_cast<int32_t>(w) + widths.of(outer, inner)));
     }
+    TtfSwap exchange;  // letters that the font exchanges at its weight
+    uint16_t exchanged(uint16_t g) {
+      const uint16_t to = exchange.empty() ? 0 : exchange.of(pages, g);
+      return to != 0 ? to : g;
+    }
     uint32_t cp = 0;
     uint16_t glyph = 0;
     bool more = false, mono = false;
     void read() {
       do more = characters->next(&cp, &glyph);
       while (more && (mono ? cp < 0x20 || cp > 0x7E : isPrivate(cp)));
+      if (more) glyph = exchanged(glyph);
       if (mono) cp += freeink::book::monoBlock::BASE - 0x20;
     }
   };
@@ -793,6 +802,7 @@ bool TtfFamily::makeStyle(TtfFile& out, uint32_t* at, uint32_t style, StyleHead*
         o->widths.open(o->pages, hvar + o->pages.u32(hvar + 4), o->place);
       }
     }
+    o->exchange = TtfLayoutTables(o->pages).exchanged(o->place);
     fonts.push_back(std::move(o));
   }
 
@@ -817,7 +827,7 @@ bool TtfFamily::makeStyle(TtfFile& out, uint32_t* at, uint32_t style, StyleHead*
     known.reserve(count);
     TtfCharacters again(own);
     while (again.next(&cp, &glyph)) {
-      if (wanted(cp) && (known.empty() || known.back().cp < cp) && known.size() < count) known.push_back({static_cast<uint16_t>(cp), glyph});
+      if (wanted(cp) && (known.empty() || known.back().cp < cp) && known.size() < count) known.push_back({static_cast<uint16_t>(cp), fonts[0]->exchanged(glyph)});
     }
   }
   const std::vector<TtfLayoutTables::Ligature> ligatures = tables.ligatures(tables.lookups(false, {"liga", "rlig"}));
@@ -1264,8 +1274,10 @@ struct TtfFamily::Raster {
     bool bold = false;
     uint32_t weight = 0;
     uint32_t ppem = 0;
+    Group group = Group::Other;
+    bool scaled = false;
     ttf::StemFitReferences references;
-  } fits[6];
+  } fits[8];
   uint32_t nextFit = 0;
   // Two sectors of the image files.
   struct Sector {
@@ -1301,7 +1313,44 @@ void TtfFamily::closeFont() {
 }
 
 // Draws a letter. The image stays valid until the next one.
-bool TtfFamily::draw(uint32_t style, const Run& run, uint16_t glyph, int pt, uint8_t* record, const uint8_t** image) {
+TtfFamily::Group TtfFamily::groupOf(uint32_t style, uint32_t index) {
+  const StyleHead& h = head_.styles[style];
+  if (h.formsAt != 0 && index >= h.formsFirst) return Group::Other;
+  if (groupStyle_ != style) {
+    groupStyle_ = UINT32_MAX;
+    // The first glyph of a character from `from` on: the glyphs are in the sequence of the characters.
+    for (uint32_t k = 0; k < std::size(kGroups); ++k) {
+      const uint32_t cp = kGroups[k].from;
+      uint32_t glyph = h.glyphs;
+      for (uint32_t lo = 0, hi = h.ranges; lo < hi;) {
+        const uint32_t mid = (lo + hi) / 2;
+        uint8_t r[12];
+        if (index_->readAt(h.rangesAt + mid * 12, r, 12) != 12) return Group::Other;
+        if (cp > get32(r + 4)) {
+          lo = mid + 1;
+        } else {
+          glyph = get32(r + 8) + (cp > get32(r) ? cp - get32(r) : 0);
+          hi = mid;
+        }
+      }
+      groupStart_[k] = glyph;
+    }
+    groupStyle_ = style;
+  }
+  uint32_t k = std::size(kGroups);
+  while (k > 1 && index < groupStart_[k - 1]) --k;
+  return kGroups[k - 1].group;
+}
+
+uint16_t TtfFamily::ownGlyph(uint32_t style, uint32_t cp, uint8_t source) {
+  const int32_t index = indexOf(style, cp);
+  if (index < 0) return 0;
+  const Run run = runOf(style, static_cast<uint32_t>(index));
+  const int32_t glyph = run.source == source && !run.scaled ? glyphAt(style, static_cast<uint32_t>(index)) : 0;
+  return glyph > 0 ? static_cast<uint16_t>(glyph) : 0;
+}
+
+bool TtfFamily::draw(uint32_t style, const Run& run, uint16_t glyph, int pt, Group group, uint8_t* record, const uint8_t** image) {
   const StyleHead& s = head_.styles[style];
   Raster& r = *raster_;
   const int source = s.file[run.source];
@@ -1367,7 +1416,7 @@ bool TtfFamily::draw(uint32_t style, const Run& run, uint16_t glyph, int pt, uin
   const ttf::StemFitReferences* references = nullptr;
   if (fit) {
     for (const Raster::Fit& f : r.fits) {
-      if (f.source == source && f.ppem == size && f.bold == bold && f.weight == weight) references = &f.references;
+      if (f.source == source && f.ppem == size && f.bold == bold && f.weight == weight && f.group == group && f.scaled == run.scaled) references = &f.references;
     }
     if (references == nullptr) {
       Raster::Fit& f = r.fits[r.nextFit++ % (sizeof(r.fits) / sizeof(r.fits[0]))];
@@ -1379,30 +1428,61 @@ bool TtfFamily::draw(uint32_t style, const Run& run, uint16_t glyph, int pt, uin
         if (bold) r.engine.embolden(ttf::emboldenStrength(size), &m);
         r.engine.measureStemFit(&f.references);
       }
+      if (group != Group::Other) {
+        // The heights of the letters themselves, as they are drawn.
+        const auto measure = [&](uint16_t flat, uint16_t round, uint32_t at) {
+          ttf::LetterHeight height;
+          int32_t top = 0, bottom = 0;
+          for (const uint16_t one : {flat, round}) {
+            if (one == 0 || r.engine.load(bytes, face, one, at, &m) != ttf::Status::Ok) continue;
+            if (bold) r.engine.embolden(ttf::emboldenStrength(at), &m);
+            if (!r.engine.extent(&top, &bottom)) continue;
+            (one == flat ? height.flat : height.round) = top;
+            if (one == round) height.under = std::min<int32_t>(bottom, 0);
+          }
+          return height;
+        };
+        const auto of = [&](char16_t c) { return ttf::glyphIndex(bytes, face, c); };
+        const uint32_t normal = ppem(s, pt, false);
+        // The small capitals of the font, also for capitals that are made small beside them.
+        const uint16_t smallH = group == Group::SmallCapitals ? ownGlyph(style, smallCapsBlock::glyphFor('h'), run.source) : 0;
+        const uint16_t smallO = smallH != 0 ? ownGlyph(style, smallCapsBlock::glyphFor('o'), run.source) : 0;
+        const ttf::LetterHeight small = smallH != 0 ? measure(smallH, smallO, normal) : ttf::LetterHeight{};
+        if (group == Group::Figures) {
+          ttf::setLetterLines(&f.references, measure(of('7'), of('0'), size), 0, {}, 0);
+          f.references.hasCapHeight = false;
+        } else if (group == Group::SmallCapitals && !run.scaled && small.flat > 0) {
+          ttf::setLetterLines(&f.references, small, 0, {}, 0);
+          f.references.hasCapHeight = false;
+        } else {
+          ttf::setLetterLines(&f.references, measure(of('x'), of('o'), size), 0, measure(of('H'), of('O'), size), run.scaled ? ttf::rowOf(small) : 0);
+        }
+      }
       if (bytes.ioError()) return false;
       f.source = source;
       f.ppem = size;
       f.bold = bold;
       f.weight = weight;
+      f.group = group;
+      f.scaled = run.scaled;
       references = &f.references;
     }
   }
-  // Two times the middle of the outline.
-  const auto middle = [&]() -> int32_t {
-    int32_t lo = INT32_MAX, hi = INT32_MIN, x, y;
-    for (uint16_t i = 0; r.engine.outlinePoint(i, &x, &y); ++i) lo = std::min(lo, x), hi = std::max(hi, x);
-    return lo <= hi ? lo + hi : 0;
-  };
   ttf::Status status = load();
-  int32_t shift = 0;
+  int32_t shift = 0, beside = 0;  // in px; in 1/16 px
   if (status == ttf::Status::Ok && references != nullptr && g.width > 0) {
     const bool across = !face.italic && !slant;
-    const int32_t before = across ? middle() : 0;
+    const int32_t before = across ? r.engine.middleOfInk() : 0;
     status = r.engine.fit(*references, across, &g);
     // The stems moved to the pixels, but the width of the letter stays:
     // without this step, the spaces between the letters are uneven.
-    if (status == ttf::Status::Ok && across) shift = (before - middle() + (before >= middle() ? 64 : -64)) / 128;
-    if (status != ttf::Status::Ok) status = load();
+    if (status == ttf::Status::Ok && across) {
+      const int32_t moved = r.engine.middleOfInk() - before;  // two times, in 1/64 px
+      shift = (-moved + (moved <= 0 ? 64 : -64)) / 128;
+      // The rest, less than half a pixel: the renderer counts it in (WordPlaces.h).
+      beside = std::clamp<int32_t>((moved + shift * 128) / 8, -8, 8);
+    }
+    if (status != ttf::Status::Ok) status = load(), beside = 0;
   }
   if (status == ttf::Status::Ok && slant) status = r.engine.slant(&g);
   if (status == ttf::Status::Transient) return false;
@@ -1417,7 +1497,7 @@ bool TtfFamily::draw(uint32_t style, const Run& run, uint16_t glyph, int pt, uin
   record[1] = g.height;
   put16(record + 2, g.width > 0 && g.height > 0 ? (static_cast<uint32_t>(g.width) * g.height + 3) / 4 : 0);
   put16(record + 4, static_cast<uint16_t>(g.left + shift));
-  put16(record + 6, static_cast<uint16_t>(g.top));
+  put16(record + 6, static_cast<uint16_t>(g.top + (g.top > -1024 && g.top < 1024 ? beside * 2048 : 0)));  // CpFont.h, topOf()
   *image = r.engine.output();
   return true;
 }
@@ -1442,7 +1522,8 @@ class TtfFamily::Size final : public FontFileSource {
     directoryEnd_ = (directoryEnd_ + kSector - 1) / kSector * kSector;
   }
 
-  uint32_t size() const override { return f_->images(); }  // another font: other page files
+  uint32_t size() const override { return f_->widths(); }  // another font: other page files
+  uint32_t picturesPrint() const override { return f_->images(); }
   void release() override {
     std::vector<Recent>().swap(recent_);
     file_.reset();
@@ -1543,7 +1624,7 @@ class TtfFamily::Size final : public FontFileSource {
       for (New& n : list) {
         if (f_->stop_ && f_->stop_()) break;
         const uint8_t* image = nullptr;
-        n.ok = f_->draw(style, f_->runOf(style, n.index), n.glyph, pt_, n.record, &image);
+        n.ok = f_->draw(style, f_->runOf(style, n.index), n.glyph, pt_, f_->groupOf(style, n.index), n.record, &image);
         if (!n.ok) continue;
         put32(n.record + 8, w.at());
         const uint32_t t1 = clock();

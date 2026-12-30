@@ -45,7 +45,7 @@ START="$(date +%s)"
 groups_of() {
   case "$1" in
     *.md | docs/* | xoreader/decisions/* | xoreader/scripts/x4-* | xoreader/scripts/stage-x4-sd.sh | .claude/* | .github/*) ;;
-    test/xo_flash_blobs/* | lib/EpdFont/FlashBlobCache.*) echo card ;;
+    test/xo_flash_blobs/* | lib/EpdFont/FlashBlobCache.* | test/xo_fontlist/* | lib/EpdFont/XoFontList.h) echo card ;;
     xoreader/fonts/* | xoreader/scripts/build-builtin-font.sh | lib/EpdFont/*) echo fonts ;;
     xoreader/engine/font/*) echo engine fonts ;;
     lib/XoLibrary/* | lib/LibraryIndex/* | test/xo_library/* | test/library_builder/* | test/xo_release/* | src/network/XoRelease.h) echo library ;;
@@ -202,6 +202,10 @@ echo "== chapters ahead"
 c++ -std=c++17 -Wall -Wextra -Werror tests/prepare-plan/plan.cpp -o build/xo/bin/prepare-plan
 build/xo/bin/prepare-plan || fail=1
 
+echo "== letters of a word"
+c++ -std=c++17 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Iengine/FreeInkBook/include tests/words/places.cpp -o build/xo/bin/word-places
+build/xo/bin/word-places || fail=1
+
 echo "== hyphenation"
 c++ -std=c++17 -O1 -Wall -Wextra -Iengine/FreeInkBook/include tests/hyphenation/words.cpp build/xo/obj/Hyphenator.o build/xo/obj/Languages.o -o build/xo/bin/hyph-words
 build/xo/bin/hyph-words || fail=1
@@ -247,6 +251,10 @@ fi
 if on card && [ -x "$ROOT/../test/xo_flash_blobs/run.sh" ]; then
   echo "== flash store for layout tables"
   "$ROOT/../test/xo_flash_blobs/run.sh" "$ROOT/out/flash-blobs" || fail=1
+fi
+if on card && [ -x "$ROOT/../test/xo_fontlist/run.sh" ]; then
+  echo "== list of the font families"
+  "$ROOT/../test/xo_fontlist/run.sh" "$ROOT/out/font-list" || fail=1
 fi
 if on library && [ -x "$ROOT/../test/xo_release/run.sh" ]; then
   echo "== updates"

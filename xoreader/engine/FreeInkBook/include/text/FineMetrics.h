@@ -19,6 +19,14 @@ class FineMetrics {
  public:
   virtual ~FineMetrics() = default;
   virtual int32_t advance16(uint32_t codepoint, uint16_t sizePx, uint8_t styleFlags) = 0;
+  // For a letter that is drawn: its width, and how far its picture lies to the right
+  // of its true place (1/16 px, less than 0: to the left). The stems of a picture stand
+  // on whole pixels. False: no font has it.
+  virtual bool drawn16(uint32_t codepoint, uint16_t sizePx, uint8_t styleFlags, int32_t* advance, int32_t* beside) {
+    *advance = advance16(codepoint, sizePx, styleFlags);
+    *beside = 0;
+    return true;
+  }
   // Stands this number (vertical::number) in a vertical line? Marks such as brackets
   // stand only with a form of their own.
   virtual bool stands(uint32_t number, uint16_t sizePx, uint8_t styleFlags) {

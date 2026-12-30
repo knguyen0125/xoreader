@@ -251,7 +251,7 @@ A family of TTF or OTF files (ADR 0010, `engine/ttf`). `<folder>` is the hash of
 
 The letters for code (U+EC00 and following) come from a further source, `NotoSansMono.ttf` of the firmware.
 
-**Letters of a size.** A header sector (`XOTI`, version, hash of font and weight, end of the lists). Then for each style a list of `u16`: the sector with the records of 32 letters each, 0: none. A record has 16 bytes: `u8` width, `u8` height, `u16` bytes, `i16` left, `i16` top, `u32` place of the image, `u16` width of the letter in font units, `u16` check sum. The images follow, 2 bits for a pixel, as in a `.cpfont`. An image is written before its record, and a record whose image is behind the end of the file does not count. So a loss of power costs only the last letters.
+**Letters of a size.** A header sector (`XOTI`, version, hash of font and weight, end of the lists). Then for each style a list of `u16`: the sector with the records of 32 letters each, 0: none. A record has 16 bytes: `u8` width, `u8` height, `u16` bytes, `i16` left, `i16` top (plus 2048 for each 1/16 px that the ink lies to the right of its true place), `u32` place of the image, `u16` width of the letter in font units, `u16` check sum. The images follow, 2 bits for a pixel, as in a `.cpfont`. An image is written before its record, and a record whose image is behind the end of the file does not count. So a loss of power costs only the last letters.
 
 ## Backup fonts: `/.crosspoint/xo/`
 
@@ -259,6 +259,7 @@ The letters for code (U+EC00 and following) come from a further source, `NotoSan
 |---|---|
 | `/.crosspoint/xo-script-fonts.txt` | The choice of the reader, one line for each kind: `khmer=NotoSerifKhmer`. A kind without a line is automatic. **Not a cache: the X4 cannot make it again.** |
 | `/.crosspoint/xo-font-weights.txt` | The weights of each reading font: `Bitter Variable=500,700`. The font of the firmware is `(built-in)`. **Not a cache.** |
+| `fontlist.bin` | The font families of the last start (`lib/EpdFont/XoFontList.h`): `u32` "XOFL", `u32` version (1), `u32` a number of all names in the font folders, `u32` number of families, `u32` check sum. For each family: `u8` bit 0 visible folder, bit 1 files without a folder; `u8` length, the name. Another set of names, or a wrong check sum: the X4 looks into each folder and writes it again. |
 | `covers.bin` | `u32` version (2), `u32` number of families. For each: `u32` hash of its folder, `u32` bytes of the font file that was looked at, `u32` the kinds that it has. |
 
 ## Word list

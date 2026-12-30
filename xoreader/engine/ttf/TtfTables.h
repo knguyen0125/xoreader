@@ -102,6 +102,10 @@ class TtfLayoutTables {
   // A feature (locl, vert) for Chinese characters in a language of the font ("JAN ").
   // `must`: nothing when the font does not name the language, else its normal rules.
   TtfSwap swap(const char* feature, const char* language, bool must);
+  // The letters that a variable font exchanges at this place of its axes, for example
+  // "v" and "w" of Literata Italic at normal weights: the first conditions of the font
+  // that are true decide (FeatureVariations), for each feature that is always on.
+  TtfSwap exchanged(const TtfPlace& place);
   // The lookups of a feature, sorted, each once.
   std::vector<uint16_t> lookups(bool gpos, std::initializer_list<const char*> features);
   // A one-to-one substitution (smcp, onum...); 0: none.
@@ -150,6 +154,7 @@ class TtfLayoutTables {
   enum class Pairs : uint8_t { Done, Failed, TooMuch };
   Pairs tryKerning(std::vector<KernChar>& chars, uint32_t scale16, uint32_t upem, const std::function<bool(const void*, uint32_t)>& put, Kerning* out,
                    const std::function<bool(uint32_t, uint32_t)>& progress, uint8_t effort, const std::function<size_t()>& room);
+  TtfSwap swapOf(const std::vector<uint16_t>& lookups);  // their one-to-one substitutions
   uint32_t subtableCount(uint32_t table, uint16_t lookup, uint32_t* list);
   Subtable subtable(bool gpos, uint32_t lookupAt, uint32_t index);
   int32_t coverage(uint32_t at, uint16_t glyph);

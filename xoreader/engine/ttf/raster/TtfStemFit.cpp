@@ -28,6 +28,7 @@ constexpr int32_t kSoftHigh = 42;     // ... from this it is a whole pixel, and 
 constexpr int32_t kStdDiv = 6;        // a stem within min(std / 6, 32) of the standard width takes it
 constexpr int32_t kStdMax = 32;
 constexpr int32_t kTie = 3;           // stems of one glyph whose widths differ by at most this get one fitted width
+constexpr int32_t kRoundShows = 48;  // XOReader: round letters that are this much higher than flat ones get another row
 constexpr int32_t kGapKeep = 16;      // facing stems at least this far apart ...
 constexpr int32_t kMinGap = 64;       // ... stay at least a pixel apart
 constexpr int32_t kCoordMax = 30000;  // a glyph with a coordinate beyond this either way is not fitted
@@ -412,6 +413,11 @@ struct TopLine {
   int32_t row;
 };
 
+// XOReader: the tops of the round letters, above the row of the flat ones only when the difference is large.
+TopLine roundLine(const int32_t flat, const int32_t round, const int32_t row) {
+  return {round, round - flat >= kRoundShows ? row + ((round - flat + 32) & ~63) : row};
+}
+
 // 2.11's map: monotone and piecewise linear through the knots, and beyond the end knots their shift. Points along a
 // contour mostly stay in one knot interval or move to the next, so the interval is held until a value leaves it and the
 // search steps from there. A value on the interval's upper knot (most, on straight strokes) takes that knot's place;
@@ -480,7 +486,7 @@ class KnotMap {
 // is monotone, so they stay the ends. Leaves both alone where stemfit.py's fit_axis() returns a reason.
 void fitAxis(FT_Vector* points, const unsigned short* ends, const uint16_t numContours, const uint16_t numPoints,
              const int axis, const int32_t umin, const int32_t umax, const bool trueType, const uint32_t ppem26_6,
-             const int32_t standard, const TopLine* tops, const uint8_t topCount, const Tables& t, int32_t* fittedMin,
+             const int32_t standard, const TopLine* tops, const uint8_t topCount, const int32_t under, const Tables& t, int32_t* fittedMin,
              int32_t* fittedMax) {
   uint8_t segmentCount = 0;
   if (!findSegments(points, ends, numContours, axis, trueType, t.segments, &segmentCount) || segmentCount == 0) {
@@ -489,6 +495,8 @@ void fitAxis(FT_Vector* points, const unsigned short* ends, const uint16_t numCo
   uint8_t count = selectStems(t.items, pairStems(t.segments, segmentCount, ppem26_6, t.partners, t.items));
   const Coord u = alongOf(axis);
   const int32_t tolerance = toleranceOf(ppem26_6);
+  // XOReader: round letters reach `under` the baseline, large bold ones by more than the tolerance.
+  const auto onBase = [&](const int32_t pos) { return pos <= tolerance && pos >= -maxOf(tolerance, under + 2); };
   const auto nearItem = [&](const int32_t pos) {
     for (uint8_t k = 0; k < count; ++k) {
       if (t.items[k].lo - kNear <= pos && pos <= t.items[k].hi + kNear) return true;
@@ -501,7 +509,7 @@ void fitAxis(FT_Vector* points, const unsigned short* ends, const uint16_t numCo
       const Segment& seg = t.segments[s];
       if (seg.used) continue;
       bool want = (seg.pol == 1 && seg.pos - umin <= kEdge) || (seg.pol == -1 && umax - seg.pos <= kEdge) ||
-                  (seg.pol == 1 && absOf(seg.pos) <= tolerance);
+                  (seg.pol == 1 && onBase(seg.pos));
       for (uint8_t l = 0; l < topCount && !want; ++l) want = seg.pol == -1 && absOf(seg.pos - tops[l].pos) <= tolerance;
       if (!want || nearItem(seg.pos)) continue;
       if (count == kMaxItems) return;
@@ -562,7 +570,7 @@ void fitAxis(FT_Vector* points, const unsigned short* ends, const uint16_t numCo
     Item& item = t.items[k];
     item.ideal = static_cast<int16_t>(roundPixel(item.lo));
     if (axis != 1) continue;
-    if (absOf(item.lo) <= tolerance) {  // on the baseline (a low edge at +32 would round a row up)
+    if (onBase(item.lo)) {  // on the baseline (a low edge at +32 would round a row up)
       item.ideal = 0;
       continue;
     }
@@ -616,7 +624,7 @@ void fitAxis(FT_Vector* points, const unsigned short* ends, const uint16_t numCo
   if (umin < t.knots[0].from) {
     const Knot first = t.knots[0];
     int32_t to = minOf(umin, first.to - ((first.from - umin) >> 1));
-    if (axis == 1 && absOf(umin) <= tolerance) to = minOf(0, first.to);  // the baseline
+    if (axis == 1 && onBase(umin)) to = minOf(0, first.to);  // the baseline
     std::memmove(&t.knots[1], &t.knots[0], knots * sizeof(Knot));
     t.knots[0] = {umin, to};
     ++knots;
@@ -778,10 +786,12 @@ Status Rasterizer::fit(const StemFitReferences& references, const bool fitX, Epd
     orientation = box.yMax - box.yMin >= 32768 ? orientationNow() : sum > 0 ? -1 : sum < 0 ? 1 : 0;
   }
   if (orientation != 0) {
-    TopLine tops[2];
+    TopLine tops[4];
     uint8_t topCount = 0;
     if (references.hasXHeight) tops[topCount++] = {references.xHeight, references.xHeightRow};
     if (references.hasCapHeight) tops[topCount++] = {references.capHeight, references.capRow};
+    if (references.xHeightRound > 0) tops[topCount++] = roundLine(references.xHeight, references.xHeightRound, references.xHeightRow);
+    if (references.capRound > 0) tops[topCount++] = roundLine(references.capHeight, references.capRound, references.capRow);
     const Tables tables(block_);
     const bool trueType = orientation > 0;
     auto xMin = static_cast<int32_t>(box.xMin);
@@ -791,11 +801,11 @@ Status Rasterizer::fit(const StemFitReferences& references, const bool fitX, Epd
     // x first: y then sees the fitted columns.
     // The x fit leaves y and its extent as they are.
     if (fitX) {
-      fitAxis(points, ends, numContours_, numPoints_, 0, xMin, xMax, trueType, ppem_, references.stdWidth[0], tops, 0,
+      fitAxis(points, ends, numContours_, numPoints_, 0, xMin, xMax, trueType, ppem_, references.stdWidth[0], tops, 0, 0,
               tables, &xMin, &xMax);
     }
     fitAxis(points, ends, numContours_, numPoints_, 1, yMin, yMax, trueType, ppem_, references.stdWidth[1], tops,
-            topCount, tables, &yMin, &yMax);
+            topCount, references.roundUnder, tables, &yMin, &yMax);
     box = {xMin, yMin, xMax, yMax};
   }
   return loaded_ = placeBox(metrics, &box);
@@ -923,6 +933,68 @@ void Rasterizer::measureStemFit(StemFitReferences* references) {
   if (references->hasXHeight && top > 0 && absOf(top - references->xHeight) <= 64) {
     references->xHeightRow = static_cast<int16_t>((top + kXHeightBias) & ~63);
   }
+}
+
+bool Rasterizer::extent(int32_t* top, int32_t* bottom) const {
+  if (loaded_ != Status::Ok || numPoints_ == 0) return false;
+  const auto* points = reinterpret_cast<const FT_Vector*>(block_ + pointsOffset_);
+  *top = *bottom = static_cast<int32_t>(points[0].y);
+  for (uint16_t i = 1; i < numPoints_; ++i) {
+    *top = maxOf(*top, static_cast<int32_t>(points[i].y));
+    *bottom = minOf(*bottom, static_cast<int32_t>(points[i].y));
+  }
+  *top += bottom_ * 64;
+  *bottom += bottom_ * 64;
+  return true;
+}
+
+int32_t Rasterizer::middleOfInk() const {
+  if (loaded_ != Status::Ok || numPoints_ == 0) return 0;
+  const auto* points = reinterpret_cast<const FT_Vector*>(block_ + pointsOffset_);
+  const auto* ends = reinterpret_cast<const unsigned short*>(block_ + contoursOffset_);
+  int64_t area = 0, moment = 0;
+  auto lo = static_cast<int64_t>(points[0].x), hi = lo;
+  uint32_t i = 0;
+  for (uint16_t c = 0; c < numContours_; ++c) {
+    for (uint32_t before = ends[c]; i <= ends[c]; before = i++) {
+      const int64_t x0 = points[before].x, y0 = points[before].y, x1 = points[i].x, y1 = points[i].y;
+      const int64_t part = x0 * y1 - x1 * y0;
+      area += part;
+      moment += part * (x0 + x1);
+      lo = x1 < lo ? x1 : lo;
+      hi = x1 > hi ? x1 : hi;
+    }
+  }
+  int64_t middle = area != 0 ? moment * 2 / (area * 3) : lo + hi;
+  if (middle < 2 * lo || middle > 2 * hi) middle = lo + hi;  // contours that cross each other
+  return static_cast<int32_t>(middle) + left_ * 128;
+}
+
+int32_t rowOf(const LetterHeight& height) {
+  if (height.flat <= 0 && height.round <= 0) return 0;
+  if (height.flat <= 0 || height.round <= 0 || height.round - height.flat >= kRoundShows) {
+    return ((height.flat > 0 ? height.flat : height.round) + kXHeightBias) & ~63;
+  }
+  // The round tops choose, as in FreeType: they are most of the small letters.
+  const int32_t row = (maxOf(height.flat, height.round) + kXHeightBias) & ~63;
+  return row - height.flat > kBlueReach ? row - 64 : row;
+}
+
+void setLetterLines(StemFitReferences* references, const LetterHeight& small, int32_t smallRow, const LetterHeight& capitals,
+                    int32_t capitalRow) {
+  constexpr int32_t kLineMax = INT16_MAX - 63;
+  references->roundUnder = 0;
+  const auto set = [&](const LetterHeight& h, int32_t row, bool* has, int16_t* flat, int16_t* round, int16_t* to) {
+    if ((h.flat <= 0 && h.round <= 0) || h.flat > kLineMax || h.round > kLineMax) return;
+    if (row == 0) row = rowOf(h);
+    *has = true;
+    *flat = static_cast<int16_t>(h.flat > 0 ? h.flat : h.round);
+    *round = static_cast<int16_t>(maxOf(h.round, 0));
+    *to = static_cast<int16_t>(row);
+    if (h.under < 0 && h.under > -kRoundShows) references->roundUnder = static_cast<int16_t>(maxOf(references->roundUnder, -h.under));
+  };
+  set(small, smallRow, &references->hasXHeight, &references->xHeight, &references->xHeightRound, &references->xHeightRow);
+  set(capitals, capitalRow, &references->hasCapHeight, &references->capHeight, &references->capRound, &references->capRow);
 }
 
 }  // namespace ttf

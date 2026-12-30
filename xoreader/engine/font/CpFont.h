@@ -27,12 +27,20 @@
 
 namespace xo {
 
+// The top of a picture, in a record: in px, plus 2048 for each 1/16 px that the picture
+// lies to the right of the true place of the letter (TTF fonts, TtfFamily::draw).
+inline int32_t besideOf(int16_t top) { return (top + 1024) >> 11; }
+inline int16_t topOf(int16_t top) { return static_cast<int16_t>(top - besideOf(top) * 2048); }
+
 // Random access to one font file.
 class FontFileSource {
  public:
   virtual ~FontFileSource() = default;
   virtual int32_t readAt(uint32_t offset, void* dst, uint32_t len) = 0;
   virtual uint32_t size() const = 0;
+  // Another number when the letters look different. size() names the page files, and
+  // these stay good when only the pictures change.
+  virtual uint32_t picturesPrint() const { return size(); }
   // Optional: `len` bytes from `offset` as memory that needs no RAM (a copy in
   // flash). `key` tells the content. nullptr: read them into RAM. unmap() ends it.
   virtual const uint8_t* map(uint32_t offset, uint32_t len, uint32_t key) {
