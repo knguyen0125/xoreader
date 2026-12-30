@@ -75,6 +75,10 @@ struct LayoutParams {
   // XOReader: reader settings that no stylesheet can express. The defaults
   // change nothing.
   bool evenLines = true;         // XOReader: choose the line breaks of a justified paragraph together
+  // XOReader: vertical lines, for Chinese and Japanese books (text/Vertical.h).
+  // ByBook: when the CSS of the chapter asks for them.
+  enum class Vertical : uint8_t { ByBook, On, Off };
+  Vertical vertical = Vertical::ByBook;
   bool dropCaps = true;          // false: a ::first-letter drop cap is an ordinary letter
   bool smallCaps = true;         // false: small caps show as the letters of the book's text
   bool oldstyleFigures = true;   // false: figures as high as capitals, also where the CSS asks for old-style ones
@@ -149,6 +153,7 @@ struct PageTextRun {
   // One byte with lineGoesOn: a page has up to 304 runs.
   bool rtl : 1;
   uint8_t emphasis : 5;  // marks beside the letters (text/Emphasis.h); 0: none
+  bool combine : 1;      // in a vertical line: all letters stand in the space of one (text-combine-upright)
 };
 
 // One placed image. `href` is the container path of the image entry,
@@ -189,6 +194,11 @@ struct Page {
   // first character on this page.
   uint32_t charStart;
   uint32_t firstChar;
+  // XOReader: the lines of this page go from the top to the bottom, the first one
+  // at the right. The runs have their places on a page that lies on its side: its
+  // x goes down the page, its y to the left. Images and links have the places on
+  // the page itself.
+  bool vertical = false;
 };
 
 class PageSink {

@@ -386,6 +386,7 @@ void setTextOptions(const XoReaderBook::Layout& layout, xo::Options* options) {
   options->lineHeight = layout.lineHeight;
   options->bookStyle = layout.bookStyle;
   options->focusReading = layout.focusReading;
+  options->vertical = layout.vertical;
   options->dropCaps = layout.dropCaps;
   options->smallCaps = layout.smallCaps;
   options->oldstyleFigures = layout.oldstyleFigures;
@@ -1008,6 +1009,7 @@ bool XoReaderBook::drawPage(GfxRenderer& renderer, size_t index, uint32_t page, 
   drawnTextEnd_ = reader_->openPageEnd();
   drawnImages_ = reader_->openPageHasImages();
   drawnToLeft_ = reader_->openPageGoesLeft();
+  drawnVertical_ = reader_->openPageData().vertical;
   drawHighlights(renderer, index);
   const size_t storeUsed = fonts_->pageStoreUsed(), storeCap = fonts_->pageStoreCap();
   grayPageOpen_ = grays && (base || drawnImages());
@@ -1113,7 +1115,7 @@ XoReaderBook::PageWords XoReaderBook::pageWords(GfxRenderer& renderer, size_t in
     words.text.reserve(found.size() * 6);
     for (const auto& w : found) {
       if (words.text.size() > 0xFF00) break;  // textAt has 16 bits; a page has about 1 KB
-      words.words.push_back({w.x, w.baselineY, w.width, w.sizePx, static_cast<uint16_t>(words.text.size()), w.hyphen,
+      words.words.push_back({w.x, w.baselineY, w.width, w.sizePx, w.height, static_cast<uint16_t>(words.text.size()), w.hyphen,
                              w.from, w.to});
       words.text += reader_->openPageWordText(w);
       words.text += '\0';
@@ -1153,6 +1155,15 @@ void XoReaderBook::drawHighlights(GfxRenderer& renderer, const size_t index) {
       }
     }
     const int16_t y = static_cast<int16_t>(w.baselineY - w.sizePx * 7 / 8);
+    if (w.height > 0) {  // a vertical line: the next word is below
+      const bool below = found == range && box.width > 0 && w.x - 2 == box.x && y >= box.y && y - (box.y + box.height) < w.sizePx * 3;
+      if (!below) flush();
+      range = found;
+      if (found == SIZE_MAX) continue;
+      if (box.width == 0) box = {static_cast<int16_t>(w.x - 2), y, static_cast<int16_t>(w.width + 4), 0};
+      box.height = static_cast<int16_t>(y + w.height - box.y);
+      continue;
+    }
     const int16_t height = static_cast<int16_t>(w.sizePx * 7 / 8 + w.sizePx / 3);
     // In Hebrew text the next word is at the left.
     const bool toLeft = w.x < box.x && box.x - (w.x + w.width) < w.sizePx * 3;

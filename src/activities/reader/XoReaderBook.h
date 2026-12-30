@@ -42,6 +42,7 @@ class XoReaderBook {
     bool hyphenate = false;
     bool bookStyle = true;
     bool focusReading = false;
+    uint8_t vertical = 0;  // vertical lines in Chinese and Japanese books: 0 as the book asks, 1 always, 2 never
     bool dropCaps = true;
     bool smallCaps = true;
     bool oldstyleFigures = true;
@@ -153,6 +154,7 @@ class XoReaderBook {
                      const std::function<bool()>& pressed);
   // The page that drawPage drew last has an image.
   bool drawnImages() const { return drawnImages_ && !layout_.dotImages; }
+  bool drawnVertical() const { return drawnVertical_; }  // its lines go down, the first one is at the right
   bool drawnToLeft() const { return drawnToLeft_; }  // a page in Hebrew or Arabic
 
   // --- Notes and words (XoPanelActivity). Screen coordinates, portrait. ----
@@ -165,6 +167,9 @@ class XoReaderBook {
   struct Word {
     int16_t x, baselineY, width;
     uint16_t sizePx;
+    int16_t height;   // of a word in a vertical line, else 0
+    int16_t top() const { return static_cast<int16_t>(baselineY - sizePx * 7 / 8); }
+    int16_t tall() const { return static_cast<int16_t>(height > 0 ? height : sizePx * 7 / 8 + sizePx / 3); }
     uint16_t textAt;  // in PageWords::text, up to its zero byte
     bool hyphen;      // goes on in the next word (cut at the line end)
     uint32_t from, to;  // its place in the chapter's text; from = to: none
@@ -267,6 +272,7 @@ class XoReaderBook {
   uint32_t drawnTextEnd_ = 0;
   bool drawnImages_ = false;
   bool drawnToLeft_ = false;
+  bool drawnVertical_ = false;
   bool grayPageOpen_ = false;  // drawPage left the page open for drawPageGrays
   std::vector<Link> links_;
   bool cacheDeleted_ = false;

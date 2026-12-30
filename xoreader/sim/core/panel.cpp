@@ -1,6 +1,7 @@
 // XOReader: the panel, a small text laid out alone and drawn over a page:
 // an endnote (from its own bytes in the note file) or a dictionary
 // definition. See Reader::openNote and Reader::openPanelText in reader.h.
+#include <text/Vertical.h>
 #include "reader.h"
 
 
@@ -503,6 +504,7 @@ bool Reader::layoutPanel(PanelSource& source, const char* href, bool bookStyle, 
   }
   if (box.sizePt > 0) params.baseSizePx = static_cast<uint16_t>((box.sizePt * 150 + 36) / 72);
   params.chapterFlags = 0;
+  params.vertical = LayoutParams::Vertical::Off;  // a panel is low and wide
   params.stylesheet = bookStyle && options.bookStyle ? &sheet_ : nullptr;
   // The reader's settings, and no back links (they make no sense here).
   MemBlock sheetBlock;
@@ -605,22 +607,6 @@ Reader::PanelPlace Reader::placePanel(int16_t markTop, int16_t markBottom, int16
   const int space = (p.atTop ? markTop - areaTop : areaBottom - markBottom) - 2 * PanelPlace::kGap;
   p.maxHeight = p.height = static_cast<int16_t>(std::min<int>(maxHeight, space));
   return p;
-}
-
-void Reader::hideLinesOutside(int16_t from, int16_t to) {
-  if (!pageOpen_) return;
-  auto* runs = const_cast<PageTextRun*>(openPage_.runs);
-  const uint16_t n = openPage_.runCount;
-  for (uint16_t i = 0; i < n; ++i) {
-    // The line of a superscript: larger text, with its baseline a little lower.
-    const PageTextRun* line = &runs[i];
-    for (uint16_t k = 0; k < n; ++k) {
-      const int up = runs[k].baselineY - runs[i].baselineY;
-      if (runs[k].sizePx > line->sizePx && up > 0 && up < runs[k].sizePx * 3 / 4) line = &runs[k];
-    }
-    const int top = line->baselineY - line->sizePx * 15 / 16, bottom = line->baselineY + line->sizePx / 3;
-    if (top < from || bottom > to) runs[i].styleFlags |= kStyleInvisible;
-  }
 }
 
 std::string Reader::cleanMarkup(const std::string& in, bool html) {
@@ -909,7 +895,8 @@ static bool lineHasRtl(const Page& page, uint32_t r) {
 }
 
 // The width of a run in 1/16 px: the way of the pen in PageRenderer::renderText.
-static int32_t runWidth16(const PageTextRun& run, freeink::book::FineMetrics& fine) {
+static int32_t runWidth16(const PageTextRun& run, freeink::book::FineMetrics& fine, bool vertical) {
+  if (run.combine) return run.sizePx * 16;
   int32_t width16 = 0;
   freeink::book::ShapedGlyph g;
   const bool shaped = run.letterSpacingQ == freeink::book::kShapedRun;
@@ -918,10 +905,62 @@ static int32_t runWidth16(const PageTextRun& run, freeink::book::FineMetrics& fi
   for (uint32_t i = shaped ? run.len : 0; i < run.len;) {
     const uint32_t cp = decode(run.text, run.len, i);
     if (prev != 0) width16 += fine.kerning16(prev, cp, run.sizePx, run.styleFlags);
-    width16 += fine.advance16(cp, run.sizePx, run.styleFlags) + run.letterSpacingQ * 4;
+    width16 += fine.advance16(freeink::book::vertical::number(cp, vertical), run.sizePx, run.styleFlags) + run.letterSpacingQ * 4;
     prev = cp;
   }
   return width16;
+}
+
+void Reader::hideLinesOutside(int16_t from, int16_t to) {
+  if (!pageOpen_) return;
+  auto* runs = const_cast<PageTextRun*>(openPage_.runs);
+  const uint16_t n = openPage_.runCount;
+  if (openPage_.vertical) {  // each line goes over the edge: it ends or starts there, between two letters
+    for (uint16_t r = 0; r < n; ++r) {
+      PageTextRun& run = runs[r];
+      const int32_t from16 = from * 16, to16 = to * 16, all16 = runWidth16(run, *params_.fine, true);
+      if (run.x * 16 >= from16 && run.x * 16 + all16 <= to16) continue;
+      const bool whole = run.combine || run.rtl || run.letterSpacingQ == freeink::book::kShapedRun;
+      if (whole || run.x * 16 >= to16 || run.x * 16 + all16 <= from16) {
+        run.styleFlags |= kStyleInvisible;
+        continue;
+      }
+      int32_t pen16 = run.x * 16;
+      uint32_t first = 0, end = 0, prev = 0;
+      int32_t start16 = pen16;
+      for (uint32_t i = 0; i < run.len;) {
+        const uint32_t at = i, cp = decode(run.text, run.len, i);
+        if (prev != 0) pen16 += params_.fine->kerning16(prev, cp, run.sizePx, run.styleFlags);
+        prev = cp;
+        if (pen16 < from16) first = i;
+        const int32_t next16 = pen16 + params_.fine->advance16(freeink::book::vertical::number(cp, true), run.sizePx, run.styleFlags) + run.letterSpacingQ * 4;
+        if (pen16 < from16) start16 = next16;
+        if (at >= first && next16 <= to16) end = i;
+        pen16 = next16;
+      }
+      if (end <= first) {
+        run.styleFlags |= kStyleInvisible;
+        continue;
+      }
+      run.text += first;
+      run.len = static_cast<uint16_t>(end - first);
+      run.x = static_cast<int16_t>(start16 / 16);
+      run.kerns = nullptr;  // they count from the old start
+      run.kernCount = 0;
+      run.place = PageTextRun::kNoPlace;
+    }
+    return;
+  }
+  for (uint16_t i = 0; i < n; ++i) {
+    // The line of a superscript: larger text, with its baseline a little lower.
+    const PageTextRun* line = &runs[i];
+    for (uint16_t k = 0; k < n; ++k) {
+      const int up = runs[k].baselineY - runs[i].baselineY;
+      if (runs[k].sizePx > line->sizePx && up > 0 && up < runs[k].sizePx * 3 / 4) line = &runs[k];
+    }
+    const int top = line->baselineY - line->sizePx * 15 / 16, bottom = line->baselineY + line->sizePx / 3;
+    if (top < from || bottom > to) runs[i].styleFlags |= kStyleInvisible;
+  }
 }
 
 // The place of each character of a run, and the place after it.
@@ -1008,7 +1047,7 @@ void Reader::openPageWords(std::vector<PageWord>* out) {
     }
     size_t nth = 0;  // character of the run
     // The pen moves as in PageRenderer::renderText.
-    int32_t pen16 = run.x * 16 + (run.rtl ? runWidth16(run, *params_.fine) : 0);
+    int32_t pen16 = run.x * 16 + (run.rtl ? runWidth16(run, *params_.fine, openPage_.vertical) : 0);
     int32_t end16 = pen16;  // of the last character: its far side
     uint32_t prev = 0;
     uint16_t kernAt = 0;
@@ -1110,7 +1149,8 @@ void Reader::openPageWords(std::vector<PageWord>* out) {
         word.from = places.empty() ? 0 : places[nth].first;
         word.to = places.empty() ? 0 : places[nth].second;
       }
-      const int32_t advance16 = params_.fine->advance16(cp, run.sizePx, run.styleFlags) + run.letterSpacingQ * 4;
+      const int32_t advance16 = run.combine ? run.sizePx * 16 / std::max<int32_t>(1, run.len)
+                                            : params_.fine->advance16(freeink::book::vertical::number(cp, openPage_.vertical), run.sizePx, run.styleFlags) + run.letterSpacingQ * 4;
       pen16 += run.rtl ? -advance16 : advance16;
       end16 = pen16;
       prev = cp;
@@ -1126,6 +1166,15 @@ void Reader::openPageWords(std::vector<PageWord>* out) {
         (r + 1 == openPage_.runCount || openPage_.runs[r + 1].baselineY != run.baselineY)) {
       out->back().hyphen = true;
     }
+  }
+  // The page with vertical lines stands up: a word goes down from its top.
+  for (PageWord& w : *out) {
+    if (!openPage_.vertical) break;
+    const int top = w.x, length = w.width;
+    w.x = static_cast<int16_t>(options_.pageWidth - w.baselineY - w.sizePx * (100 - freeink::book::vertical::kTopPct) / 100);
+    w.width = static_cast<int16_t>(w.sizePx);
+    w.height = static_cast<int16_t>(length);
+    w.baselineY = static_cast<int16_t>(top + w.sizePx * 7 / 8);
   }
 }
 
@@ -1228,8 +1277,8 @@ bool Reader::openPageText(uint32_t from, uint32_t to, std::string* out, bool lin
         space = first > end;  // "A lamp": the page shows no space there
       } else if (first > end) {
         const int32_t least = noSpaces(last) && noSpaces(firstHere) ? size * 16 / 5 : size * 3 / 2;  // a tenth of an em, or a fifth
-        const int32_t end16 = before->x * 16 + runWidth16(*before, *params_.fine);
-        space = run.x * 16 > end16 + least || (toLeft && before->x * 16 > run.x * 16 + runWidth16(run, *params_.fine) + least);
+        const int32_t end16 = before->x * 16 + runWidth16(*before, *params_.fine, openPage_.vertical);
+        space = run.x * 16 > end16 + least || (toLeft && before->x * 16 > run.x * 16 + runWidth16(run, *params_.fine, openPage_.vertical) + least);
       }
       if (space && out->size() > 0 && out->back() != ' ' && text[0] != ' ') *out += ' ';
     }

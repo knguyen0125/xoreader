@@ -142,6 +142,7 @@ int main(int argc, char** argv) {
     else if (arg == "--no-book-style") options.bookStyle = false;
     else if (arg == "--focus") options.focusReading = true;
     else if (arg == "--no-drop-caps") options.dropCaps = false;
+    else if (arg == "--vertical" && a + 1 < argc) options.vertical = static_cast<uint8_t>(atoi(argv[++a]));  // 0 as the book asks, 1 always, 2 never
     else if (arg == "--no-small-caps") options.smallCaps = false;
     else if (arg == "--no-oldstyle") options.oldstyleFigures = false;
     else if (arg == "--no-ligatures") options.ligatures = false;

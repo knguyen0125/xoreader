@@ -135,6 +135,9 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
                           {0, PARAGRAPH_INDENT_MAX, 1}, "paragraphIndentSpaces", StrId::STR_CAT_READER)
            .withTextSettings());
 #if XO_ENGINE
+  emit(SettingInfo::Enum(StrId::STR_VERTICAL_TEXT, &CrossPointSettings::verticalText,
+                         {StrId::STR_AUTOMATIC, StrId::STR_STATE_ON, StrId::STR_STATE_OFF}, "verticalText", StrId::STR_CAT_READER)
+           .withTextSettings());
   emit(SettingInfo::Toggle(StrId::STR_DROP_CAPS, &CrossPointSettings::dropCaps, "dropCaps", StrId::STR_CAT_READER)
            .withTextSettings());
   emit(SettingInfo::Toggle(StrId::STR_SMALL_CAPS, &CrossPointSettings::smallCaps, "smallCaps", StrId::STR_CAT_READER)

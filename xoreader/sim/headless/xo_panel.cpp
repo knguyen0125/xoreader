@@ -86,6 +86,7 @@ int main(int argc, char** argv) {
     else if (arg == "--boxes") placesOf = boxes = true;
     else if (arg == "--size" && a + 1 < argc) options.sizePt = static_cast<uint16_t>(atoi(argv[++a]));
     else if (arg == "--clip") clip = true;
+    else if (arg == "--vertical" && a + 1 < argc) options.vertical = static_cast<uint8_t>(atoi(argv[++a]));
     else if (arg == "--show" && a + 2 < argc) { chapter = atoi(argv[++a]); page = atoi(argv[++a]); }
     else if (arg == "--text" && a + 1 < argc) textFile = argv[++a];
     else if (arg == "--out" && a + 1 < argc) outDir = argv[++a];
@@ -169,6 +170,12 @@ int main(int argc, char** argv) {
       boxes.fill(l.x, l.y + l.height, l.width, 1, 0);
     }
     for (const auto& w : words) {
+      if (w.height > 0) {  // a vertical line: the box of the word
+        const int y = w.baselineY - w.sizePx * 7 / 8;
+        boxes.fill(w.x, y, w.width, 1, 120), boxes.fill(w.x, y + w.height - 1, w.width, 1, 120);
+        boxes.fill(w.x, y, 1, w.height, 120), boxes.fill(w.x + w.width, y, 1, w.height, 120);
+        continue;
+      }
       boxes.fill(w.x, w.baselineY + 4, w.width, 1, 120);
       boxes.fill(w.x, w.baselineY + 1, 1, 6, 0);
     }

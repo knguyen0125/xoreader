@@ -54,8 +54,8 @@ Each goal below has its meaning, the work that makes it possible (the enablers),
 **Known gaps**
 
 - The comparison with KOReader covers 40 random books (`tests/koreader/run.py`): 45 % of the chapter openings are the same, and 23 % differ only in line breaks.
-- **Vertical text is missing** (`writing-mode`). Japanese novels and many books from Taiwan and Hong Kong ask for it. Now they have horizontal lines, readable but not as their makers wanted. It concerns no book of the library of 2026-12-30 (650 files, English and Vietnamese). One of the next two challenges (Human, 2026-12-30).
-- **Fonts inside the book are not used** (`@font-face`: 23 of 650 books on 2026-12-30). The X4 can draw such fonts now, but the engine does not take them from the book. The other of the next two challenges.
+- Vertical text (since 2026-12-30) needs a test with real books: the library has none. `vertical-lr`, `text-orientation` and four combined digits are missing. A full page of Chinese takes about 0.4 s to draw.
+- **Fonts inside the book are not used** (`@font-face`: 23 of 650 books on 2026-12-30). The X4 can draw such fonts now, but the engine does not take them from the book. The next challenge.
 - Small caps: a letter without a designed small capital becomes a smaller capital, with thinner lines. In the built-in Noto Sans these are 46 of 73 Vietnamese letters with marks and all Cyrillic letters, in Bitter Italic 32 Vietnamese letters. Bitter Regular has all of them.
 - Narrow table columns cut words. In novels, this concerns plays that are set as a table.
 - Scripts: Latin, Greek, Cyrillic, Chinese, Japanese and Korean are complete, also when a file stores the marks apart from the letters.

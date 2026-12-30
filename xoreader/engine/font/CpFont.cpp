@@ -1,6 +1,7 @@
 #include "CpFont.h"
 
 #include <OtShaper.h>
+#include <text/Vertical.h>
 #include <text/Bidi.h>
 #include <text/Indic.h>
 
@@ -374,7 +375,10 @@ void CpFamily::setLanguage(const char* language) {
   const auto is = [language](const char* two) {
     return language != nullptr && (language[0] | 0x20) == two[0] && (language[1] | 0x20) == two[1] && (language[2] == 0 || language[2] == '-' || language[2] == '_');
   };
-  region_ = freeink::book::letterKinds::regionOf(language);
+  if (const uint8_t region = freeink::book::letterKinds::regionOf(language); region != region_) {
+    region_ = region;  // the same number is another glyph now
+    forgetForms();
+  }
   sharedKind_ = -1;
   for (const auto& s : kScripts) sharedKind_ = is(s.language) ? s.script : sharedKind_;
 }
@@ -1341,8 +1345,9 @@ void CpFamily::prewarmPage(const freeink::book::Page& page) {
       }
       i += k;
       if (run.rtl) cp = freeink::book::bidi::mirror(cp);
-      cp = freeink::book::monoBlock::glyphFor(cp, run.styleFlags);
-      const Letter letter = letterFor(run.sizePx, run.styleFlags & 3, cp);
+      const uint32_t standing = freeink::book::vertical::number(cp, page.vertical && !run.combine) & freeink::book::letterKinds::kFormUpright;
+      cp = freeink::book::monoBlock::glyphFor(cp, run.styleFlags) | standing;
+      const Letter letter = letterFor(run.combine ? freeink::book::vertical::combinedSize(run.sizePx, run.len) : run.sizePx, run.styleFlags & 3, cp);
       const SizeFile* f = letter.file;
       if (f == nullptr) break;
       cp = letter.cp;
@@ -1569,6 +1574,12 @@ class CpFamily::Fine : public freeink::book::FineMetrics {
  public:
   explicit Fine(CpFamily* family) : family_(family) {}
   int32_t advance16(uint32_t codepoint, uint16_t sizePx, uint8_t styleFlags) override {
+    if ((codepoint & freeink::book::letterKinds::kFormUpright) != 0) {
+      const bool upright = stands(codepoint, sizePx, styleFlags);
+      codepoint &= ~freeink::book::letterKinds::kFormBits;
+      if (!upright) return advance16(codepoint, sizePx, styleFlags);  // a quote without a form for it lies on its side
+      return std::max<int32_t>(advance16(codepoint, sizePx, styleFlags), sizePx * 16);  // one em, also for a letter that is narrow in a horizontal line
+    }
     codepoint = freeink::book::monoBlock::glyphFor(codepoint, styleFlags);
     const Letter l = family_->letterFor(sizePx, styleFlags & 3, codepoint);
     int16_t a = 0;
@@ -1578,6 +1589,26 @@ class CpFamily::Fine : public freeink::book::FineMetrics {
     if ((styleFlags & freeink::book::kStyleMono) != 0) return 0;
     const Letter a = family_->letterFor(sizePx, styleFlags & 3, left), b = family_->letterFor(sizePx, styleFlags & 3, right);
     return a.file != nullptr && a.file == b.file ? family_->kern(*a.file, styleFlags & 3, a.cp, b.cp) : 0;  // 4.4 fixed point = 1/16 px
+  }
+  bool stands(uint32_t number, uint16_t sizePx, uint8_t styleFlags) override {
+    namespace kinds = freeink::book::letterKinds;
+    if ((number & kinds::kFormUpright) == 0) return false;
+    const uint32_t cp = number & ~kinds::kFormBits;
+    if (freeink::book::vertical::wayOf(cp) == freeink::book::vertical::kStands) return true;
+    // Chinese has the colon upright, Japanese on its side.
+    if ((cp == 0xFF1A || cp == 0xFF1B) && (styleFlags & freeink::book::kStyleJapanese) == 0 && family_->region_ != kinds::kJapan) return true;
+    for (const Asked& a : asked_) {
+      if (a.number == number && a.sizePx == sizePx && a.style == styleFlags) return a.stands;
+    }
+    const Letter l = family_->letterFor(sizePx, styleFlags & 3, kinds::kFormUpright | freeink::book::monoBlock::glyphFor(cp, styleFlags));
+    bool found = false;
+    if (l.file != nullptr && (l.cp & kinds::kFormUpright) != 0) {
+      const uint8_t id = family_->resolveStyle(*l.file, styleFlags & 3);
+      const Style* s = family_->styleTables(*l.file, id);
+      found = s != nullptr && !s->failed && family_->indexOf(*l.file, id, *s, l.cp) != family_->indexOf(*l.file, id, *s, l.cp & ~kinds::kFormUpright);
+    }
+    asked_[nextAsked_++ % (sizeof(asked_) / sizeof(asked_[0]))] = {number, sizePx, styleFlags, found};
+    return found;
   }
   bool inMiddle(uint32_t cp, uint16_t sizePx, uint8_t styleFlags) override {
     namespace kinds = freeink::book::letterKinds;
@@ -1614,7 +1645,7 @@ class CpFamily::Fine : public freeink::book::FineMetrics {
     const SizeFile* best = nullptr;
     for (const auto& f : family_->files_) {  // from small to large
       if (f->member != 0 || (text != nullptr && f->px <= text->px)) continue;
-      if (family_->capHeight(*f, styleFlags & 3) <= capPx + capPx / 32) best = f.get();
+      if (family_->capHeight(*f, styleFlags & 3) <= capPx + capPx / 24) best = f.get();
     }
     return best != nullptr ? static_cast<uint16_t>(best->px) : 0;
   }
@@ -1642,9 +1673,21 @@ class CpFamily::Fine : public freeink::book::FineMetrics {
     }
     return false;
   }
+  void forgetStanding() {
+    for (Asked& a : asked_) a = Asked{};
+  }
 
  private:
   CpFamily* family_;
+  // The last answers of stands(): a page asks for each bracket at each draw.
+  struct Asked {
+    uint32_t number = 0;
+    uint16_t sizePx = 0;
+    uint8_t style = 0;
+    bool stands = false;
+  };
+  Asked asked_[16];
+  uint32_t nextAsked_ = 0;
 };
 
 // --- Shaping (Indic scripts) -------------------------------------------------
@@ -2151,6 +2194,13 @@ bool CpFamily::hasSizePx(uint16_t sizePx) const {
     if (f->member == 0 && f->px == sizePx) return true;
   }
   return false;
+}
+
+void CpFamily::forgetForms() {
+  std::vector<GlyphSlot>().swap(glyphCache_);
+  keptBuf_ = nullptr;
+  lastKey_ = 0;
+  if (fine_) fine_->forgetStanding();
 }
 
 freeink::book::FineMetrics* CpFamily::fine() {

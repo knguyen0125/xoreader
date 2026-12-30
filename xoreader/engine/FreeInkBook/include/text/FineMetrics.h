@@ -19,6 +19,12 @@ class FineMetrics {
  public:
   virtual ~FineMetrics() = default;
   virtual int32_t advance16(uint32_t codepoint, uint16_t sizePx, uint8_t styleFlags) = 0;
+  // Stands this number (vertical::number) in a vertical line? Marks such as brackets
+  // stand only with a form of their own.
+  virtual bool stands(uint32_t number, uint16_t sizePx, uint8_t styleFlags) {
+    (void)sizePx, (void)styleFlags;
+    return (number & (4u << 21)) != 0;
+  }
   // A Chinese or Japanese full stop, comma or colon that stands in the middle of its
   // space, so that there is no free half behind it.
   virtual bool inMiddle(uint32_t codepoint, uint16_t sizePx, uint8_t styleFlags) {

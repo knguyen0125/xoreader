@@ -56,8 +56,15 @@ def one(seed):
     try:
         book = os.path.join(d, "b.epub")
         subprocess.run([sys.executable, "-I", os.path.join(ROOT, "tests/fuzz/make.py"), str(seed), book] + (["--damage"] if damage else []), check=True)
+        # Every fourth book is a Japanese one with vertical lines.
+        upright = []
+        if seed % 4 == 1:
+            subprocess.run([sys.executable, "-I", os.path.join(ROOT, "tests/cjk/turn.py"), book, book + "v", "ja"], check=False, stderr=subprocess.DEVNULL)
+            if os.path.exists(book + "v") and os.path.getsize(book + "v") > 100:  # a damaged ZIP file stays as it is
+                os.replace(book + "v", book)
+            upright = ["--vertical", "1"]
         size = str(random.Random(seed).choice([8, 10, 12, 14, 14, 16, 20, 28, 38]))
-        tracking = ["--tracking", str(seed % 11 - 5)]  # all steps of the setting
+        tracking = ["--tracking", str(seed % 11 - 5)]  + upright  # all steps of the setting
         check, e = run("xo-check", tracking + ["--size", size, "--out", d + "/k", book])
         if e:
             faults.append(e)

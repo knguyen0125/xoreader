@@ -63,7 +63,7 @@ XoPanelActivity::Box XoPanelActivity::boxOf(const size_t index) const {
     x = l.x - 3, y = l.y - 1, w = l.width + 6, h = l.height + 2;
   } else {
     const auto& word = words_.words[index];
-    x = word.x - 2, y = word.baselineY - word.sizePx * 7 / 8, w = word.width + 4, h = word.sizePx * 7 / 8 + word.sizePx / 3;
+    x = word.x - 2, y = word.top(), w = word.width + 4, h = word.tall();
   }
   // Inside the screen.
   const int right = std::min(x + w, renderer.getScreenWidth()), end = std::min(y + h, renderer.getScreenHeight());
@@ -145,6 +145,22 @@ void XoPanelActivity::finishClip() {
 
 // The nearest item on the next line in `direction`.
 void XoPanelActivity::moveLine(const int direction) {
+  const XoReaderBook* book = XoReaderBook::current();
+  if (book != nullptr && book->drawnVertical()) {  // the next line is at the left
+    const Box from = boxOf(selected_);
+    size_t best = selected_;
+    int bestX = 0, bestY = 0;
+    for (size_t i = 0; i < count(); ++i) {
+      const Box b = boxOf(i);
+      const int dx = (from.x + from.width - (b.x + b.width)) * direction;
+      if (dx <= from.width / 2) continue;
+      const int dy = std::abs(b.y + b.height / 2 - (from.y + from.height / 2));
+      if (best == selected_ || dx < bestX - from.width / 2 || (dx < bestX + from.width / 2 && dy < bestY)) best = i, bestX = dx, bestY = dy;
+    }
+    if (best == selected_ && turnPage(direction)) return;
+    selected_ = best;
+    return;
+  }
   const Box from = boxOf(selected_);
   const int fromX = from.x + from.width / 2, fromY = from.y + from.height;
   size_t best = selected_;
@@ -294,7 +310,10 @@ void XoPanelActivity::loop() {
   const bool right = mappedInput.wasPressed(Button::Right);
   const bool up = mappedInput.wasPressed(Button::Up);
   const bool down = mappedInput.wasPressed(Button::Down);
-  const int step = right ? 1 : left ? -1 : down ? 2 : up ? -2 : 0;
+  // In a vertical line the next word is below, and the next line at the left.
+  const XoReaderBook* shown = XoReaderBook::current();
+  const bool lines = view_ == View::Select && shown != nullptr && shown->drawnVertical();
+  const int step = lines ? (down ? 1 : up ? -1 : left ? 2 : right ? -2 : 0) : right ? 1 : left ? -1 : down ? 2 : up ? -2 : 0;
   if (step != 0 && (ready_ || moving_) && moveCount_ < kMaxMoves) moves_[moveCount_++] = static_cast<int8_t>(step);
   if (!ready_) return;
   moving_ = false;

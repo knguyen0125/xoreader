@@ -69,7 +69,7 @@ Version 7 (`kFormatVersion`). The writer does not know the number of pages at th
 | Field | Type | Notes |
 |---|---|---|
 | firstChar | `u32` | Place of the first character on the page |
-| runCount, imageCount, linkCount | `u16` × 3 | |
+| runCount, imageCount, linkCount | `u16` × 3 | Bit 15 of runCount: the page has vertical lines. Its runs have their places on a page that lies on its side: x goes down, y goes to the left. Images and links have the places on the page itself. |
 | runs | | See below |
 | images | | See below |
 | links | | See below |
@@ -81,7 +81,7 @@ A *place* counts the characters of the XHTML body with all white space, without 
 | Field | Type | Notes |
 |---|---|---|
 | x, baselineY | `i16` × 2 | Pixels |
-| sizePx | `u16` | Text size in pixels, in the lower 13 bits. 0x2000: the text goes from right to left; it is in reading order, and its first character stands at the right end. 0x8000: a paragraph starts here, or a line after a `<br>` (a clipping has a new line). 0x4000: the underline or line-through goes on to the next run. |
+| sizePx | `u16` | Text size in pixels, in the lower 11 bits. 0x1000: one more byte follows the 12 bytes of the run: bits 0-4 the marks beside the letters (`text/Emphasis.h`), bit 5 all letters stand in the space of one. 0x2000: the text goes from right to left; it is in reading order, and its first character stands at the right end. 0x8000: a paragraph starts here, or a line after a `<br>` (a clipping has a new line). 0x4000: the underline or line-through goes on to the next run. |
 | style | `u8` | 1 bold, 2 italic, 4 underline, 8 superscript, 16 subscript, 32 monospace (ASCII letters come from U+EC00), 64 line-through, 128 invisible (only its space) |
 | letterSpacing | `i8` | 1/4 pixel |
 | textBytes | `u16` | |

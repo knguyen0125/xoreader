@@ -732,6 +732,15 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
     else if (valueIs("auto")) decl->hyphens = 1;
   } else if (propIs("font-family")) {
     decl->mono = namesMonospace(value, valueLen) ? 1 : 0;
+  } else if (propIs("writing-mode") || propIs("-webkit-writing-mode") || propIs("-epub-writing-mode")) {
+    if (valueIs("vertical-rl") || valueIs("tb-rl") || valueIs("tb")) decl->writingMode = 1;
+    else if (valueIs("vertical-lr") || valueIs("tb-lr")) decl->writingMode = 2;
+    else if (valueIs("horizontal-tb") || valueIs("lr-tb") || valueIs("lr") || valueIs("rl-tb")) decl->writingMode = 0;
+  } else if (propIs("text-combine-upright") || propIs("-webkit-text-combine") || propIs("-webkit-text-combine-upright") || propIs("-epub-text-combine") ||
+             propIs("text-combine") || propIs("-epub-text-combine-upright") || propIs("-epub-text-combine-horizontal") || propIs("text-combine-horizontal")) {
+    if (valueIs("none")) decl->combine = 0;
+    else if (valueIs("all") || valueIs("horizontal")) decl->combine = 1;
+    else if (containsWord(value, valueLen, "digits")) decl->combine = containsWord(value, valueLen, "3") ? 3 : containsWord(value, valueLen, "4") ? 4 : 2;
   } else if (propIs("text-emphasis") || propIs("text-emphasis-style") || propIs("-webkit-text-emphasis") || propIs("-webkit-text-emphasis-style") ||
              propIs("-epub-text-emphasis") || propIs("-epub-text-emphasis-style")) {
     const auto has = [&](const char* word) { return containsWord(value, valueLen, word); };
@@ -1250,6 +1259,8 @@ void CssDecl::applyOver(const CssDecl& over) {
   if (over.heightEm >= 0) heightEm = over.heightEm;
   if (over.hyphens >= 0) hyphens = over.hyphens;
   if (over.quotes >= 0) quotes = over.quotes;
+  if (over.writingMode >= 0) writingMode = over.writingMode;
+  if (over.combine >= 0) combine = over.combine;
   if (over.emphasis >= 0) emphasis = over.emphasis;
   if (over.emphasisUnder >= 0) emphasisUnder = over.emphasisUnder;
   if (over.mono >= 0) mono = over.mono;

@@ -77,6 +77,7 @@ struct DrawItem {
   uint16_t w;
   uint8_t h;
   uint8_t strikes;  // 2 for synthetic bold
+  static constexpr uint8_t kStanding = 0x80;  // in strikes: on the page itself, not on the one that lies on its side
 };  // 12 bytes on the X4
 struct DrawList {
   DrawItem* items = nullptr;
@@ -90,6 +91,7 @@ struct DrawList {
   // The faces give packed images as glyph pixels when they can (resolve()
   // then returns the image): draw them packed. Works without `items` too.
   bool packed = false;
+  bool vertical = false;  // Page::vertical
 };
 
 class PageRenderer {
@@ -105,7 +107,8 @@ class PageRenderer {
                              uint32_t* firstMissingOut = nullptr, FineMetrics* fine = nullptr,
                              DrawList* record = nullptr);
   // XOReader: draws a complete DrawList (the page's text) into `target`.
-  static void replay(const DrawList& list, const FrameTarget& target);
+  static void replay(const DrawList& list, const FrameTarget& page);
+  static FrameTarget turned(const FrameTarget& page);  // for a page with vertical lines
 
   // Draws the page's images (streaming decode + Bayer dither). `source`/
   // `zip` are the open book; scratch is released before returning.

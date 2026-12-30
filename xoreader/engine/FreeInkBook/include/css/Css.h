@@ -118,6 +118,8 @@ struct CssDecl {
   int16_t vertShift = 0;          // XOReader: vertical-align as a length: % of em upwards
   int8_t hyphens = -1;            // XOReader: -1 unset, 0 no hyphens (none, manual), 1 as the reader's setting (inherited)
   int8_t mono = -1;               // XOReader: font-family: -1 unset, 1 monospace, 0 another one (inherited)
+  int8_t writingMode = -1;        // XOReader: -1 unset, 0 horizontal, 1 vertical-rl, 2 vertical-lr (only of html and body)
+  int8_t combine = -1;            // XOReader: text-combine-upright: -1 unset, 0 none, 1 all, 2 to 4: so many digits (inherited)
   int8_t emphasis = -1;           // XOReader: text-emphasis-style: -1 unset, 0 none, else emphasis::Shape and kOpen (inherited)
   int8_t emphasisUnder = -1;      // XOReader: text-emphasis-position: -1 unset, 0 over, 1 under (inherited)
   int8_t quotes = -1;             // XOReader: -1 unset, 0 none, 1 quotation marks (inherited)

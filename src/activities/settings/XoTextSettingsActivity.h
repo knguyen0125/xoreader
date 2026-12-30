@@ -44,6 +44,7 @@ class XoTextSettingsActivity final : public UiTabListActivity {
     WordSpacing,
     LetterSpacing,
     ScreenMargin,
+    Vertical,
     DropCaps,
     SmallCaps,
     OldstyleNumbers,

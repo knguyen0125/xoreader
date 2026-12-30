@@ -302,6 +302,7 @@ class CpFamily {
   uint32_t chosen_ = 0, used_ = 0, wanted_ = 0;
   uint8_t adding_ = 0;  // the member that addFile() fills
   uint8_t region_ = 0;  // of the book (letterKinds::Region)
+  void forgetForms();   // what is known about letters, when the region changes
   int32_t indexOf(const SizeFile& f, uint8_t style, const Style& s, uint32_t cp) const;  // of a letter with its form
   int8_t sharedKind_ = -1;  // the script of an Indic language, or -1
   bool askingKind_ = false;

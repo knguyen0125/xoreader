@@ -138,6 +138,8 @@ StrId XoTextSettingsActivity::nameOf(const Row row) {
       return StrId::STR_BOLD_WEIGHT;
     case Row::ScreenMargin:
       return StrId::STR_SCREEN_MARGIN;
+    case Row::Vertical:
+      return StrId::STR_VERTICAL_TEXT;
     case Row::DropCaps:
       return StrId::STR_DROP_CAPS;
     case Row::SmallCaps:
@@ -251,6 +253,9 @@ void XoTextSettingsActivity::rebuildRows() {
       if (tab_ == Tab::Layout) {
         for (const Row row : kLayout) lines_.push_back({row});
       } else if (tab_ == Tab::Style) {
+        // Only for a book with Chinese or Japanese text.
+        constexpr uint32_t kHan = 1u << letterKinds::kChinese | 1u << letterKinds::kJapanese;
+        if (!overReader_ || (bookKinds_ & kHan) != 0) lines_.push_back({Row::Vertical});
         for (const Row row : kStyle) lines_.push_back({row});
       } else {
         lines_.push_back({Row::Font});
@@ -384,6 +389,12 @@ XoTextSettingsActivity::Values XoTextSettingsActivity::valuesOf(const Row row) {
       v.set = [](int i) { SETTINGS.tracking = static_cast<uint8_t>(CrossPointSettings::TRACKING_NONE - kLimit + i); };
       break;
     }
+    case Row::Vertical:
+      v.count = 3;
+      v.now = std::min<int>(SETTINGS.verticalText, 2);
+      v.name = [](int i) { return std::string(i == 0 ? tr(STR_AUTOMATIC) : i == 1 ? tr(STR_STATE_ON) : tr(STR_STATE_OFF)); };
+      v.set = [](int i) { SETTINGS.verticalText = static_cast<uint8_t>(i); };
+      break;
     case Row::ScreenMargin: {
       constexpr int kMin = CrossPointSettings::SCREEN_MARGIN_MIN, kStep = CrossPointSettings::SCREEN_MARGIN_STEP;
       v.count = (CrossPointSettings::SCREEN_MARGIN_MAX - kMin) / kStep + 1;

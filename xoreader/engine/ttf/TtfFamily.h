@@ -194,6 +194,15 @@ class TtfFamily : public std::enable_shared_from_this<TtfFamily> {
     }
     return count > 0;
   }
+  // The last answers of form(): kana and common characters are on each page, and
+  // a page asks for them at each draw. 4 KB, only for a font with forms.
+  struct KnownForm {
+    uint32_t key = 0;   // the letter, the style, the region; 0: free
+    int32_t index = -1;
+  };
+  static constexpr uint32_t kKnownForms = 512;
+  std::unique_ptr<KnownForm[]> knownForms_;
+  int32_t findForm(uint32_t style, uint32_t index, uint32_t region, bool upright);
   // The tables of the forms that were asked for last.
   const StyleHead* formsOf_ = nullptr;
   uint32_t formsRegion_ = 0, formsTable_[2] = {};

@@ -55,6 +55,7 @@ struct Options {
   // Settings that are no CSS (freeink::book::LayoutParams has the details).
   bool bookStyle = true;         // false: only the built-in stylesheet and the reader's settings
   bool focusReading = false;     // the first letters of each word in bold
+  uint8_t vertical = 0;          // vertical lines in Chinese and Japanese books: 0 as the book asks, 1 always, 2 never
   bool dropCaps = true;
   bool smallCaps = true;
   bool oldstyleFigures = true;
@@ -237,6 +238,7 @@ class Reader {
   struct PageWord {
     int16_t x, baselineY, width;
     uint16_t sizePx;
+    int16_t height = 0;        // in a vertical line: how far it goes down from its top; else 0
     uint16_t run, start;       // its first byte, in the open page
     uint16_t lastRun, end;     // after its last byte (a word can have more styles, thus more runs)
     bool hyphen;               // cut at the line end: the next word is its second part

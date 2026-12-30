@@ -68,6 +68,7 @@ std::string userStylesheetText(const Options& o) {
 void setTextOptions(const Options& o, LayoutParams* p) {
   p->embeddedStyles = o.bookStyle;
   p->focusReading = o.focusReading;
+  p->vertical = static_cast<LayoutParams::Vertical>(o.vertical > 2 ? 0 : o.vertical);
   p->dropCaps = o.dropCaps;
   p->evenLines = o.evenLines;
   p->smallCaps = o.smallCaps;

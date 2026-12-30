@@ -11,6 +11,7 @@
 #include "layout/ChapterLayout.h"
 
 #include <algorithm>
+#include "text/Vertical.h"
 #include "text/Emphasis.h"
 #include "text/MissingGlyph.h"
 
@@ -811,7 +812,28 @@ class LayoutEngine : public XmlHandler {
     delete[] static_cast<MathLevel*>(blocks[ChapterLayoutSession::kParkedBlocks - 1]);
   }
 
+  // The page of the layout. For vertical lines it lies on its side.
+  struct Sheet {
+    int16_t pageWidth, pageHeight, marginLeft, marginRight, marginTop, marginBottom;
+  };
+  Sheet sheet_{};
+  bool vertical_ = false;
+  void turnPage() {
+    vertical_ = true;
+    sheet_ = {params_.pageHeight, params_.pageWidth, params_.marginTop, params_.marginBottom, params_.marginRight, params_.marginLeft};
+    pageY_ = sheet_.marginTop;
+  }
+  // Images and links go to their place on the page itself.
+  template <typename Box>
+  void standUp(Box& b) const {
+    const auto x = static_cast<int16_t>(sheet_.pageHeight - b.y - b.height);
+    b.y = b.x;
+    b.x = x;
+    std::swap(b.width, b.height);
+  }
+
   bool init() {
+    sheet_ = {params_.pageWidth, params_.pageHeight, params_.marginLeft, params_.marginRight, params_.marginTop, params_.marginBottom};
     Arena& buf = bufArena_ != nullptr ? *bufArena_ : scratch_;
     parText_ = static_cast<char*>(buf.alloc(kParTextCap, 1));
     breaks_ = static_cast<char*>(buf.alloc(kParTextCap, 1));
@@ -848,7 +870,7 @@ class LayoutEngine : public XmlHandler {
       return false;
     }
     pageArena_.init(pageBlock, kPageArenaCap);
-    pageY_ = params_.marginTop;
+    pageY_ = sheet_.marginTop;
 
     ElemState root;
     root.sizePct = 100;
@@ -861,7 +883,7 @@ class LayoutEngine : public XmlHandler {
     root.vertShift = 0;
     root.noHyphens = root.noQuotes = root.mono = false;
     root.han = kHanUnset;
-    root.emphasis = 0;
+    root.emphasis = root.combine = 0;
     hasMono_ = params_.font->covers(monoBlock::BASE + 1);
     root.whiteSpace = 0;
     root.orphans = root.widows = 0;
@@ -941,11 +963,16 @@ class LayoutEngine : public XmlHandler {
       }
       return;
     }
-    if (strcmp(local, "html") == 0) stack_[0].dir = dirAttr(atts);
+    if (strcmp(local, "html") == 0) {
+      stack_[0].dir = dirAttr(atts);
+      if (cssDepth_ == 0) cssOpen("html", atts);  // books name it in selectors: html.vrtl p
+    }
     if (strcmp(local, "body") == 0) {
       inBody_ = true;
       // Books style body{} heavily (font-size, text-align); apply it as the
       // root of the element stack.
+      int8_t writing = -1;
+      if (vertical::possible(params_.language) && params_.vertical == LayoutParams::Vertical::ByBook && cssDepth_ == 1) writing = cssCascade(nullptr, false).writingMode;
       cssOpen("body", atts);
       {
         const CssStylesheet* sheets[4] = {&uaSheet_, params_.userStylesheet, params_.stylesheet,
@@ -959,6 +986,8 @@ class LayoutEngine : public XmlHandler {
         if (*v >= kCssOfWidth && *v < kCssOfRoot) *v = 0;
         if (*v > kCssOfRoot + 50) *v = kCssOfRoot + 50;  // in px or pt, too
       }
+      if (bodyDecl.writingMode >= 0) writing = bodyDecl.writingMode;
+      if (vertical::possible(params_.language) && (params_.vertical == LayoutParams::Vertical::On || (params_.vertical == LayoutParams::Vertical::ByBook && writing == 1))) turnPage();
       bodyDecl = withWidths(bodyDecl);
       pushState(bodyDecl, true);
       if (const uint8_t dir = dirAttr(atts); dir != kDirUnset && bodyDecl.direction < 0) stack_[stackTop_].dir = dir;
@@ -1471,7 +1500,7 @@ class LayoutEngine : public XmlHandler {
       if (spanCount_ > 1 && spans_[spanCount_ - 1].start == parLen_) {
         const Span &a = spans_[spanCount_ - 2], &b = spans_[spanCount_ - 1];
         if (a.flags == b.flags && a.sizePct == b.sizePct && a.link == b.link && a.vertShift == b.vertShift && a.letterSpacingPct == b.letterSpacingPct &&
-            a.noWrap == b.noWrap && a.lineThrough == b.lineThrough && a.noHyphens == b.noHyphens && a.han == b.han && a.emphasis == b.emphasis && b.marginBeforeRootPct == 0) {
+            a.noWrap == b.noWrap && a.lineThrough == b.lineThrough && a.noHyphens == b.noHyphens && a.han == b.han && a.emphasis == b.emphasis && a.combine == b.combine && b.marginBeforeRootPct == 0) {
           --spanCount_;
         }
       }
@@ -1729,7 +1758,7 @@ class LayoutEngine : public XmlHandler {
     if (base != kNoRuby && base < parLen_ && rubyCount_ < kMaxRuby && rubyPoolUsed_ + n <= kRubyPool && rubyPoolShown_ + shown <= kRubyPoolShown && inlineCount_ < kMaxInline &&
         genCount_ < kMaxGen && !para_.preserved && parLen_ + 8 < kParTextCap && placeStepCount_ < kMaxPlaceSteps) {
       Ruby r{base, static_cast<uint16_t>(parLen_), rubyPoolUsed_, n, 0, 0, rubyPlace_, false, static_cast<uint8_t>(shown)};
-      const PageTextRun run{rubyText_, shown, 0, 0, rubySizePx(base), static_cast<uint8_t>(spanAt(base).flags & ~kStyleMono), 0, PageTextRun::kNoPlace, nullptr, 0, false, false, false, 0};
+      const PageTextRun run{rubyText_, shown, 0, 0, rubySizePx(base), static_cast<uint8_t>(spanAt(base).flags & ~kStyleMono), 0, PageTextRun::kNoPlace, nullptr, 0, false, false, false, 0, false};
       r.w = static_cast<int16_t>(runWidth(run));
       const int32_t lack = r.w - measureRange(base, parLen_);
       if (r.w <= params_.baseSizePx * 6) {
@@ -1815,7 +1844,7 @@ class LayoutEngine : public XmlHandler {
                           static_cast<uint8_t>((spanAt(r.from).flags & (StyleBold | StyleItalic)) | StyleSuperscript),
                           0,
                           static_cast<uint16_t>(delta < PageTextRun::kNoPlace ? delta : PageTextRun::kNoPlace),
-                          nullptr, 0, false, false, false, 0};
+                          nullptr, 0, false, false, false, 0, false};
     return true;
   }
 
@@ -2141,6 +2170,9 @@ class LayoutEngine : public XmlHandler {
     bool lineThrough : 1;
     bool noHyphens : 1;            // XOReader: hyphens: none
     uint8_t han : 2;               // XOReader: the language of Chinese characters
+    // XOReader: text-combine-upright. kCombine and more: what the CSS says. When the
+    // paragraph is complete: so many letters in the space of one, or 0.
+    uint8_t combine : 3;
     int8_t vertShift = 0;          // XOReader: vertical-align as a length, % of em upwards; 0: as sup and sub
   };
 
@@ -2149,7 +2181,8 @@ class LayoutEngine : public XmlHandler {
     uint8_t shape = s.emphasis & emphasis::kShape;
     if (shape == 0) return 0;
     if (shape == emphasis::kByDirection) shape = emphasis::kCircle;
-    const bool under = (s.emphasis & emphasis::kSideSet) != 0 ? (s.emphasis & emphasis::kUnder) != 0 : s.han == kHanChinese;
+    if (vertical_ && (s.emphasis & emphasis::kShape) == emphasis::kByDirection) shape = emphasis::kSesame;
+    const bool under = vertical_ ? false : (s.emphasis & emphasis::kSideSet) != 0 ? (s.emphasis & emphasis::kUnder) != 0 : s.han == kHanChinese;
     return static_cast<uint8_t>(shape | (s.emphasis & emphasis::kOpen) | (under ? emphasis::kUnder : 0));
   }
   bool inRuby(uint32_t byte) const {
@@ -2184,6 +2217,7 @@ class LayoutEngine : public XmlHandler {
     uint8_t listStyle;  // XOReader: list-style-type (CssDecl::listStyle values)
     int8_t letterSpacingPct;   // XOReader: letter-spacing in % of em (inherited)
     int8_t vertShift;          // XOReader: as in Span
+    uint8_t combine;           // XOReader: CssDecl::combine (inherited)
     uint8_t emphasis;          // XOReader: text-emphasis (inherited)
     bool noHyphens;            // XOReader: hyphens: none (inherited)
     bool noQuotes;             // XOReader: quotes: none (inherited)
@@ -2262,6 +2296,7 @@ class LayoutEngine : public XmlHandler {
       next.vertShift = static_cast<int8_t>(shift > 100 ? 100 : shift < -100 ? -100 : shift);
     }
     if (decl.hyphens >= 0) next.noHyphens = decl.hyphens == 0;
+    if (decl.combine >= 0) next.combine = static_cast<uint8_t>(decl.combine);
     if (decl.emphasis >= 0) next.emphasis = static_cast<uint8_t>((next.emphasis & (emphasis::kUnder | emphasis::kSideSet)) | decl.emphasis);
     if (decl.emphasisUnder >= 0) next.emphasis = static_cast<uint8_t>((next.emphasis & ~emphasis::kUnder) | emphasis::kSideSet | (decl.emphasisUnder == 1 ? emphasis::kUnder : 0));
     if (decl.quotes >= 0) next.noQuotes = decl.quotes == 0;
@@ -2298,9 +2333,9 @@ class LayoutEngine : public XmlHandler {
       int32_t total = parent.insetPx + inset;
       // XOReader: a negative margin may start left of the text, but not
       // past the page edge.
-      if (total < -params_.marginLeft) total = -params_.marginLeft;
+      if (total < -sheet_.marginLeft) total = -sheet_.marginLeft;
       // The limit is for deep nesting, not for a column (a float, a table cell).
-      const int32_t mostLeft = parent.insetPx > params_.pageWidth / 2 ? parent.insetPx : params_.pageWidth / 2;
+      const int32_t mostLeft = parent.insetPx > sheet_.pageWidth / 2 ? parent.insetPx : sheet_.pageWidth / 2;
       next.insetPx = static_cast<int16_t>(total > mostLeft ? mostLeft : total);
       // XOReader: right inset, and centered blocks (a % width or max-width
       // with auto side margins, as SE's dedication and epigraph pages).
@@ -2310,7 +2345,7 @@ class LayoutEngine : public XmlHandler {
                                  100;
       int32_t right = parent.rightInsetPx + rightInset;
       int32_t left = next.insetPx;
-      const int32_t content = params_.pageWidth - params_.marginLeft - params_.marginRight;
+      const int32_t content = sheet_.pageWidth - sheet_.marginLeft - sheet_.marginRight;
       const int8_t widthPct = decl.maxWidthPct > 0 ? decl.maxWidthPct : decl.widthPct;
       // A width or max-width as a length, for blocks of text. A narrower one
       // than the text needs is for something else (a line, an ornament).
@@ -2362,7 +2397,7 @@ class LayoutEngine : public XmlHandler {
     // XOReader: a % text-indent is a share of the text width: store it in
     // % of the element's em, as the rest of the engine expects.
     if (decl.textIndentSet && decl.textIndentWidth == 1) {
-      const int32_t width = params_.pageWidth - params_.marginLeft - params_.marginRight - next.insetPx -
+      const int32_t width = sheet_.pageWidth - sheet_.marginLeft - sheet_.marginRight - next.insetPx -
                             next.rightInsetPx;
       const int32_t em = sizePxForPct(next.sizePct);
       const int32_t emPct = em > 0 ? width * decl.textIndentPct / em : 0;
@@ -2404,6 +2439,30 @@ class LayoutEngine : public XmlHandler {
     const ElemState& s = stack_[stackTop_];
     return static_cast<uint8_t>((s.flags & ~(kStyleSmallCaps | kStyleAllSmallCaps)) | (s.mono ? kStyleMono : 0));
   }
+  static constexpr uint8_t kCombine = 5;  // all; 6: two digits, 7: up to four digits
+  uint8_t spanCombine() const {
+    const uint8_t c = vertical_ ? stack_[stackTop_].combine : 0;
+    return static_cast<uint8_t>(c == 0 ? 0 : c == 1 ? kCombine : c == 2 ? 6 : 7);
+  }
+  // How many letters a span of text-combine-upright has: more than four stay a line of their own.
+  void countCombined() {
+    for (uint16_t k = 0; vertical_ && k < spanCount_; ++k) {
+      Span& s = spans_[k];
+      if (s.combine < kCombine) continue;
+      const uint32_t to = k + 1 < spanCount_ ? spans_[k + 1].start : parLen_;
+      uint32_t letters = 0;
+      bool digits = true;
+      for (uint32_t i = s.start; i < to && letters < 6; ++letters) {
+        const uint32_t cp = decodeUtf8(parText_, to, i);
+        digits = digits && cp >= '0' && cp <= '9';
+        if (cp <= ' ' || inlineFor(cp) != nullptr || cp >= kShapedBase || vertical::wayOf(cp) == vertical::kStands) letters = 6;
+      }
+      const uint32_t most = s.combine == 6 ? 2 : 3;  // no font file is small enough for four
+      s.combine = letters <= most && (s.combine == kCombine || digits) ? static_cast<uint8_t>(letters) : 0;
+    }
+  }
+  // For the space between letters: combined ones are like one Chinese character.
+  static uint32_t asLetter(uint32_t cp, const Span& span) { return span.combine != 0 ? 0x4E00 : cp; }
   bool hasMono_ = false;  // the font has monospace letters
   // For the font: the bit of a subscript says there that Chinese characters are Japanese.
   static uint8_t fontFlags(const Span& s) {
@@ -2421,6 +2480,7 @@ class LayoutEngine : public XmlHandler {
     }
     if (!han && !kana) return;
     const uint8_t here = kana ? static_cast<uint8_t>(kHanJapanese) : hanOf(params_.language);
+    countCombined();
     for (uint16_t k = 0; k < spanCount_; ++k) {
       if (spans_[k].han == kHanUnset) spans_[k].han = here;
     }
@@ -2444,10 +2504,10 @@ class LayoutEngine : public XmlHandler {
     const bool noHyphens = stack_[stackTop_].noHyphens || stack_[stackTop_].mono;
     const bool noWrap = stack_[stackTop_].whiteSpace == kNoWrap;
     const bool lineThrough = stack_[stackTop_].lineThrough;
-    const uint8_t han = stack_[stackTop_].han, marks = stack_[stackTop_].emphasis;
+    const uint8_t han = stack_[stackTop_].han, marks = stack_[stackTop_].emphasis, combine = spanCombine();
     if (last.flags == flags && last.sizePct == sizePct && last.link == currentLink_ &&
         last.letterSpacingPct == spacing && last.noWrap == noWrap && last.lineThrough == lineThrough &&
-        last.vertShift == vertShift && last.noHyphens == noHyphens && last.han == han && last.emphasis == marks &&
+        last.vertShift == vertShift && last.noHyphens == noHyphens && last.han == han && last.emphasis == marks && last.combine == combine &&
         marginBeforeRootPct == 0) {
       return;
     }
@@ -2460,6 +2520,7 @@ class LayoutEngine : public XmlHandler {
       last.vertShift = vertShift;
       last.noHyphens = noHyphens;
       last.han = han;
+      last.combine = combine;
       last.emphasis = marks;
       last.link = currentLink_;
       last.marginBeforeRootPct = static_cast<uint16_t>(
@@ -2473,7 +2534,7 @@ class LayoutEngine : public XmlHandler {
         if (spanCount_ == 0 || spanCount_ == kMaxSpans) return;  // the next text starts with this style
       }
       spans_[spanCount_++] = {static_cast<uint16_t>(parLen_), flags, marks, sizePct,
-                              marginBeforeRootPct, currentLink_, spacing, noWrap, lineThrough, noHyphens, han, vertShift};
+                              marginBeforeRootPct, currentLink_, spacing, noWrap, lineThrough, noHyphens, han, combine, vertShift};
       pendingMarginRootPct_ = 0;
     }
   }
@@ -2657,7 +2718,7 @@ class LayoutEngine : public XmlHandler {
       spans_[spanCount_++] = {0, spanFlags(), stack_[stackTop_].emphasis, currentSizePct(),
                               currentPendingMarginRootPct(), currentLink_, stack_[stackTop_].letterSpacingPct,
                               stack_[stackTop_].whiteSpace == kNoWrap, stack_[stackTop_].lineThrough,
-                              stack_[stackTop_].noHyphens || stack_[stackTop_].mono, stack_[stackTop_].han, stack_[stackTop_].vertShift};
+                              stack_[stackTop_].noHyphens || stack_[stackTop_].mono, stack_[stackTop_].han, spanCombine(), stack_[stackTop_].vertShift};
       pendingMarginRootPct_ = 0;
     }
     if (lead) notePlace();
@@ -2889,7 +2950,7 @@ class LayoutEngine : public XmlHandler {
     para_.spaceBeforePct = decl.marginTopPct >= 0 ? static_cast<uint16_t>(decl.marginTopPct) : 0;
     pullUp(decl.marginTopNegPct);
     if (decl.marginTopWidthPct > 0) {  // XOReader: % of the text width
-      const int32_t px = (params_.pageWidth - params_.marginLeft - params_.marginRight) * decl.marginTopWidthPct / 100;
+      const int32_t px = (sheet_.pageWidth - sheet_.marginLeft - sheet_.marginRight) * decl.marginTopWidthPct / 100;
       if (px > carryBeforePx_) carryBeforePx_ = px;
     }
     para_.spaceAfterPct =
@@ -3006,7 +3067,7 @@ class LayoutEngine : public XmlHandler {
     // reader's default spacing; at least half the font size.
     if (para_.lineHeightPct > 0) {
       int32_t h = static_cast<int32_t>(sizePx) * para_.lineHeightPct / 100;
-      const int32_t most = (params_.pageHeight - params_.marginTop - params_.marginBottom) / 2;  // two lines on a page
+      const int32_t most = (sheet_.pageHeight - sheet_.marginTop - sheet_.marginBottom) / 2;  // two lines on a page
       if (h > most) h = most;
       return static_cast<int16_t>(h < static_cast<int32_t>(sizePx) / 2 ? sizePx / 2 : h);
     }
@@ -3036,7 +3097,7 @@ class LayoutEngine : public XmlHandler {
 
   int32_t marginBeforePx(const Span& span) const {
     const int32_t px = static_cast<int32_t>(params_.baseSizePx) * span.marginBeforeRootPct / 100;
-    const int32_t most = (params_.pageWidth - params_.marginLeft - params_.marginRight) / 4;
+    const int32_t most = (sheet_.pageWidth - sheet_.marginLeft - sheet_.marginRight) / 4;
     return px < most ? px : most;  // the letter after it stays on the page
   }
 
@@ -3059,7 +3120,7 @@ class LayoutEngine : public XmlHandler {
     // as SE's chapter titles, dedication and epigraph pages expect.
     // Also after a page break that the book asks for (CSS 2.1, 13.3.3).
     const bool empty = runCount_ == 0 && imageCount_ == 0;
-    if (pageY_ > params_.marginTop || (empty && (pageCount_ == 0 || forcedTop_))) pageY_ += dy;
+    if (pageY_ > sheet_.marginTop || (empty && (pageCount_ == 0 || forcedTop_))) pageY_ += dy;
   }
 
   // --- images ----------------------------------------------------------------
@@ -3099,12 +3160,13 @@ class LayoutEngine : public XmlHandler {
     }
     scratch_.release(marked);
     if (resolved == nullptr || info.kind == ImageInfo::Kind::Unknown || info.width == 0 || info.height == 0) return false;
+    if (vertical_) std::swap(info.width, info.height);  // it stands on a page that lies on its side
 
     const ElemState& state = stack_[stackTop_];
     const int32_t em = sizePxForPct(currentSizePct());
-    int32_t contentW = params_.pageWidth - params_.marginLeft - params_.marginRight - state.insetPx - state.rightInsetPx;
+    int32_t contentW = sheet_.pageWidth - sheet_.marginLeft - sheet_.marginRight - state.insetPx - state.rightInsetPx;
     if (contentW < em) contentW = em;
-    const int32_t contentH = params_.pageHeight - params_.marginTop - params_.marginBottom;
+    const int32_t contentH = sheet_.pageHeight - sheet_.marginTop - sheet_.marginBottom;
     const auto attribute = [&](const char* name) {
       const char* v = attrLocal(atts, name);
       const int px = v != nullptr && strchr(v, '%') == nullptr ? atoi(v) : 0;
@@ -3164,7 +3226,7 @@ class LayoutEngine : public XmlHandler {
       return;
     }
     const ElemState& state = stack_[stackTop_];
-    const int32_t contentW = params_.pageWidth - params_.marginLeft - params_.marginRight - state.insetPx - state.rightInsetPx;
+    const int32_t contentW = sheet_.pageWidth - sheet_.marginLeft - sheet_.marginRight - state.insetPx - state.rightInsetPx;
     if (decl.floatLeft > 0 && w <= contentW * 6 / 10 && pendingFloats_ < 2 && !inTableRows()) {
       pendingFloat_[pendingFloats_++] = {hash, static_cast<int16_t>(w), static_cast<int16_t>(h), decl.floatLeft == 1};
       return;
@@ -3246,7 +3308,7 @@ class LayoutEngine : public XmlHandler {
       const int side = f.left ? 0 : 1;
       if (floatOn(side, pageY_)) clearFloats(static_cast<uint8_t>(1u << side));
       if ((runCount_ > 0 || imageCount_ > 0) &&
-          (pageY_ + f.h > params_.pageHeight - params_.marginBottom || imageCount_ >= kMaxImagesPerPage)) {
+          (pageY_ + f.h > sheet_.pageHeight - sheet_.marginBottom || imageCount_ >= kMaxImagesPerPage)) {
         emitPage();
         noteTop();
       }
@@ -3257,8 +3319,8 @@ class LayoutEngine : public XmlHandler {
       img.href = name;
       img.width = static_cast<uint16_t>(f.w);
       img.height = static_cast<uint16_t>(f.h);
-      img.x = static_cast<int16_t>(f.left ? params_.marginLeft + para_.indentPx
-                                          : params_.pageWidth - params_.marginRight - para_.rightIndentPx - f.w);
+      img.x = static_cast<int16_t>(f.left ? sheet_.marginLeft + para_.indentPx
+                                          : sheet_.pageWidth - sheet_.marginRight - para_.rightIndentPx - f.w);
       img.y = pageY_;
       float_[side].w = static_cast<int16_t>(f.w + gap);
       float_[side].bottomY = static_cast<int16_t>(pageY_ + f.h + gap / 2);
@@ -3271,8 +3333,8 @@ class LayoutEngine : public XmlHandler {
   void placeImage(uint32_t hash, int32_t w, int32_t h, int32_t ownTop) {
     clearFloats();
     const int32_t inset = stack_[stackTop_].insetPx;
-    const int32_t contentW = params_.pageWidth - params_.marginLeft - params_.marginRight - inset - stack_[stackTop_].rightInsetPx;
-    const bool hasContent = runCount_ > 0 || imageCount_ > 0 || pageY_ > params_.marginTop;
+    const int32_t contentW = sheet_.pageWidth - sheet_.marginLeft - sheet_.marginRight - inset - stack_[stackTop_].rightInsetPx;
+    const bool hasContent = runCount_ > 0 || imageCount_ > 0 || pageY_ > sheet_.marginTop;
     // XOReader: the containing block's top margin (figure: margin 1em auto),
     // collapsed with a carried one; dropped at a page top.
     const int32_t pendingBefore = pendingSpaceBeforePx();
@@ -3281,12 +3343,12 @@ class LayoutEngine : public XmlHandler {
     // Dropped at the top of a continued page; kept at the start of the
     // chapter file (title page: margin-top 3em), as for paragraphs.
     if (!hasContent && pageCount_ > 0) before = 0;
-    if ((pageY_ + before + h > params_.pageHeight - params_.marginBottom || imageCount_ >= kMaxImagesPerPage) &&
+    if ((pageY_ + before + h > sheet_.pageHeight - sheet_.marginBottom || imageCount_ >= kMaxImagesPerPage) &&
         hasContent) {
       before = 0;
       emitPage();
       // XOReader: a heading came along, and the image does not fit below it.
-      if (!stopParse && pageY_ > params_.marginTop && pageY_ + h > params_.pageHeight - params_.marginBottom) emitPage(false);
+      if (!stopParse && pageY_ > sheet_.marginTop && pageY_ + h > sheet_.pageHeight - sheet_.marginBottom) emitPage(false);
       if (stopParse) return;
     }
 
@@ -3306,7 +3368,7 @@ class LayoutEngine : public XmlHandler {
     img.href = name;
     img.width = static_cast<uint16_t>(w);
     img.height = static_cast<uint16_t>(h);
-    img.x = static_cast<int16_t>(params_.marginLeft + inset + (contentW - w) / 2);
+    img.x = static_cast<int16_t>(sheet_.marginLeft + inset + (contentW - w) / 2);
     img.y = pageY_;
     startPage(sourceChars_);
     pageY_ = static_cast<int16_t>(pageY_ + h + params_.baseSizePx / 2);
@@ -3661,9 +3723,10 @@ class LayoutEngine : public XmlHandler {
     if (cp == '\n' || cp == 0xAD || cp == 0x200B || cp == 0x2060 || cp == 0xFEFF) return 0;
     if (const Inline* image = inlineFor(cp)) return image->w * 16;
     const uint16_t sizePx = spanSizePx(span);
+    if (span.combine != 0) return sizePx * 16 / span.combine;
     const uint8_t flags = static_cast<uint8_t>(fontFlags(span) | extraFlags);
     FineMetrics* fine = params_.fine;
-    int32_t adv = fine != nullptr ? fine->advance16(cp, sizePx, flags)
+    int32_t adv = fine != nullptr ? fine->advance16(vertical::number(cp, vertical_), sizePx, flags)
                                   : params_.font->advance(cp, sizePx, flags) * 16;
     if (adv == 0 && missingGlyph::showsBox(cp) && !params_.font->covers(cp)) {
       adv = missingGlyph::advance16(sizePx);  // XOReader: drawn as a box
@@ -3721,7 +3784,7 @@ class LayoutEngine : public XmlHandler {
       }
       const uint32_t cp = decodeShaped(to, i, span);
       width += advance16For(cp, prev, span, extra, prev == 0 || sameFont(*prevSpan, prevExtra, span, extra));
-      prev = cp;
+      prev = asLetter(cp, span);
       prevSpan = &span;
       prevExtra = extra;
     }
@@ -3770,9 +3833,9 @@ class LayoutEngine : public XmlHandler {
   int32_t firstLineIndent(uint16_t sizePx) const {
     constexpr int32_t kEdge = 4;  // px between the text and the edge of the page
     const int32_t indent = para_.hangPx > 0 ? -para_.hangPx : static_cast<int32_t>(sizePx) * para_.textIndentPct / 100;
-    const int32_t space = params_.marginLeft + para_.indentPx - kEdge;
+    const int32_t space = sheet_.marginLeft + para_.indentPx - kEdge;
     if (indent < 0) return -indent > space ? -(space > 0 ? space : 0) : indent;
-    const int32_t line = params_.pageWidth - params_.marginLeft - params_.marginRight - para_.indentPx - para_.rightIndentPx;
+    const int32_t line = sheet_.pageWidth - sheet_.marginLeft - sheet_.marginRight - para_.indentPx - para_.rightIndentPx;
     if (indent > 0 && line < sizePx * 8) {
       // A narrow column (a table cell): the first word is not cut for it.
       uint32_t end = 0;
@@ -3973,11 +4036,11 @@ class LayoutEngine : public XmlHandler {
     }
 
     const int32_t baseMaxWidth =
-        params_.pageWidth - params_.marginLeft - params_.marginRight - para_.indentPx - para_.rightIndentPx;
+        sheet_.pageWidth - sheet_.marginLeft - sheet_.marginRight - para_.indentPx - para_.rightIndentPx;
     // XOReader: white-space: nowrap: no break inside the span, unless it is
     // longer than a line.
     for (uint16_t s = 0; s < spanCount_; ++s) {
-      if (!spans_[s].noWrap) continue;
+      if (!spans_[s].noWrap && spans_[s].combine == 0) continue;
       const uint32_t from = spans_[s].start, to = s + 1 < spanCount_ ? spans_[s + 1].start : parLen_;
       if (to < from + 2 || measureRange(from, to) > baseMaxWidth) continue;
       for (uint32_t k = from; k + 1 < to; ++k) {
@@ -4116,7 +4179,7 @@ class LayoutEngine : public XmlHandler {
       }
       lineWidth += adv;
       lineWidth16 += adv16;
-      prevCp = cp;
+      prevCp = asLetter(cp, shapeSpan);
       prevSpan = &shapeSpan;
       prevExtra = extra;
       if (cp != ' ' && cp != '\n') inkWidth16 = lineWidth16;
@@ -4320,14 +4383,17 @@ class LayoutEngine : public XmlHandler {
         if (above > rec.above) rec.above = static_cast<int16_t>(above);
         if (below > rec.below) rec.below = static_cast<int16_t>(below);
       }
+      const Span& here = spanAt(at);
       if (cp == ' ') {
         ++rec.spaceCount;
-      } else if (prev != 0 && isCjk(prev) && isCjk(cp) &&
-                 compression(prev, cp, spanAt(at)) == 0) {  // compressed pairs don't stretch
+      } else if (here.combine != 0 && at > here.start) {
+        continue;  // no gap between combined letters
+      } else if (prev != 0 && isCjk(prev) && isCjk(asLetter(cp, here)) &&
+                 compression(prev, cp, here) == 0) {  // compressed pairs don't stretch
         if (isHangul(prev) && isHangul(cp)) ++rec.hangulGaps;
         else ++rec.cjkGaps;
       }
-      prev = cp;
+      prev = asLetter(cp, here);
     }
     // The marks of text-emphasis need room, as a reading does.
     for (uint16_t k = 0; k < spanCount_; ++k) {
@@ -4501,14 +4567,18 @@ class LayoutEngine : public XmlHandler {
         // The tail of J and Q, the dot of Ậ: do they reach the letters of the line below?
         if (below + 2 > lineHeight - params_.fine->capHeight(sizePx, para_.baseFlags)) ++para_.dropCapBeside;
       }
-      const int32_t before = para_.dropCapBefore != 0 ? params_.font->advance(para_.dropCapBefore, para_.dropCapPx, para_.baseFlags) : 0;
-      para_.dropCapW = static_cast<int16_t>(before + params_.font->advance(para_.dropCapCp, para_.dropCapPx, para_.baseFlags) +
+      const auto wide = [&](uint32_t cp) -> int32_t {
+        if (cp == 0) return 0;
+        return vertical_ && params_.fine != nullptr ? round16(params_.fine->advance16(vertical::number(cp, true), para_.dropCapPx, para_.baseFlags))
+                                                    : params_.font->advance(cp, para_.dropCapPx, para_.baseFlags);
+      };
+      para_.dropCapW = static_cast<int16_t>(wide(para_.dropCapBefore) + wide(para_.dropCapCp) +
                                             sizePx / 4);
     }
     placeFloats();
     // A float that leaves too little space for text: go below it.
     if (floatOn(0, pageY_) || floatOn(1, pageY_)) {
-      const int32_t left = params_.pageWidth - params_.marginLeft - params_.marginRight - para_.indentPx - para_.rightIndentPx -
+      const int32_t left = sheet_.pageWidth - sheet_.marginLeft - sheet_.marginRight - para_.indentPx - para_.rightIndentPx -
                            (floatOn(0, pageY_) ? float_[0].w : 0) - (floatOn(1, pageY_) ? float_[1].w : 0);
       if (left < sizePx * 5) clearFloats();
     }
@@ -4546,7 +4616,7 @@ class LayoutEngine : public XmlHandler {
     // it would go on for ever.
     bool moved = false;
     while (idx < lineCount_ && !failed_ && !stopParse) {
-      const int32_t availPx = (params_.pageHeight - params_.marginBottom) - pageY_;
+      const int32_t availPx = (sheet_.pageHeight - sheet_.marginBottom) - pageY_;
       uint32_t avail = 0;
       for (int32_t used = 0; idx + avail < lineCount_; ++avail) {
         const LineRec& rec = lines_[idx + avail];
@@ -4554,7 +4624,7 @@ class LayoutEngine : public XmlHandler {
         if (used > availPx) break;
       }
       const uint32_t remaining = lineCount_ - idx;
-      const bool hasContent = runCount_ > 0 || pageY_ > params_.marginTop;
+      const bool hasContent = runCount_ > 0 || pageY_ > sheet_.marginTop;
 
       // A drop cap needs its lines on this page, also when the paragraph has fewer.
       if (idx == 0 && !moved && para_.dropCapCp != 0 && hasContent && availPx < para_.dropCapLines * lineHeight + capAbove) {
@@ -4577,10 +4647,10 @@ class LayoutEngine : public XmlHandler {
       // the shrunken share would leave a runt at this page's bottom, push the
       // whole paragraph to the next page instead. (A 3-line paragraph with
       // 2 lines of room goes 0+3, not 2+1 or 1+2.)
-      const uint32_t widows = para_.widows > 0 ? para_.widows : params_.widowLines;
-      const uint32_t orphans = para_.orphans > 0 ? para_.orphans : params_.orphanLines;
+      const uint32_t widows = para_.widows > 0 ? para_.widows : vertical_ ? 1 : params_.widowLines;  // no such rule in vertical text
+      const uint32_t orphans = para_.orphans > 0 ? para_.orphans : vertical_ ? 1 : params_.orphanLines;
       while (take < remaining && remaining - take < widows && take > 1) --take;
-      if (idx == 0 && !moved && take < remaining && take < orphans && hasContent && pageY_ > params_.marginTop) {
+      if (idx == 0 && !moved && take < remaining && take < orphans && hasContent && pageY_ > sheet_.marginTop) {
         moved = true;
         emitPage();
         continue;
@@ -4683,7 +4753,7 @@ class LayoutEngine : public XmlHandler {
     startsLine_ = behind == 0 ? firstLine && !continued_ : parText_[behind - 1] == '\n';
     pageY_ = static_cast<int16_t>(pageY_ + rec.above);
 
-    const int32_t baseMaxWidth = params_.pageWidth - params_.marginLeft - params_.marginRight - para_.indentPx -
+    const int32_t baseMaxWidth = sheet_.pageWidth - sheet_.marginLeft - sheet_.marginRight - para_.indentPx -
                                  para_.rightIndentPx - rec.left - rec.right;
     const int32_t textIndentPx =
         para_.dropCapCp != 0     ? (placeIdx_ < para_.dropCapBeside ? para_.dropCapW : 0)  // XOReader: beside the cap
@@ -4709,7 +4779,7 @@ class LayoutEngine : public XmlHandler {
     TextAlign align = para_.align;
     if (align == TextAlign::Start || (align == TextAlign::Justify && !justify)) align = paraRtl_ ? TextAlign::Right : TextAlign::Left;
     else if (align == TextAlign::End) align = paraRtl_ ? TextAlign::Left : TextAlign::Right;
-    int32_t x = params_.marginLeft + para_.indentPx + rec.left +
+    int32_t x = sheet_.marginLeft + para_.indentPx + rec.left +
                 (paraRtl_ ? 0 : textIndentPx);
     if (align == TextAlign::Right) {
       x += leftover;
@@ -4789,10 +4859,10 @@ class LayoutEngine : public XmlHandler {
           continue;
         }
         const bool compGap = linePrev != 0 && compression(linePrev, cp, *span) != 0;
-        const bool cjkGap = linePrev != 0 && !compGap && justify && isCjk(linePrev) &&
-                            isCjk(cp) &&
+        const bool cjkGap = linePrev != 0 && !compGap && justify && isCjk(linePrev) && !(span->combine != 0 && charStart > span->start) &&
+                            isCjk(asLetter(cp, *span)) &&
                             (hangulStretch || !(isHangul(linePrev) && isHangul(cp)));
-        const bool mixGap = linePrev != 0 && crossesScripts(linePrev, cp);
+        const bool mixGap = linePrev != 0 && crossesScripts(linePrev, asLetter(cp, *span));
         // After a tab (more spaces than the source has), a run counts its
         // places again.
         const bool afterTab = (linePrev == ' ' || !para_.preserved) && countsAgain(charStart);
@@ -4805,7 +4875,7 @@ class LayoutEngine : public XmlHandler {
           segLevel = level;
           segExtra = extra;
         }
-        linePrev = cp;
+        linePrev = asLetter(cp, *span);
         i = next;
       }
       close(rec.end, false, false, false, false);
@@ -4883,7 +4953,7 @@ class LayoutEngine : public XmlHandler {
     for (uint32_t at = rec.start; at < rec.end; ++at) {
       const uint16_t place = placeInPage(at, rec.end);
       if (place != PageTextRun::kNoPlace) {
-        const int32_t left = params_.marginLeft + para_.indentPx + rec.left;
+        const int32_t left = sheet_.marginLeft + para_.indentPx + rec.left;
         lineProbe({pageFirstChar_ + place, placeOf(lastByte) + 1 + joinedIn(lastByte, rec.end - lastByte), maxWidth, leftover, gaps, para_.align == TextAlign::Justify,
                    (rec.flags & kLineLast) != 0, hasBidi_, paraRtl_, left});
       }
@@ -5260,10 +5330,11 @@ class LayoutEngine : public XmlHandler {
                           runFlags,
                           shapedCount > 0 ? kShapedRun : static_cast<int8_t>(letterSpacingQ(*sg.span)),
                           placeInPage(sg.start, sg.end),
-                          nullptr, 0, false, false, false, 0};
+                          nullptr, 0, false, false, false, 0, false};
     runs_[runCount_ - 1].lineGoesOn = lineGoesOn_;
     runs_[runCount_ - 1].startsLine = startsLine_;
     runs_[runCount_ - 1].rtl = (sg.level & 1) != 0 && shapedCount == 0;
+    runs_[runCount_ - 1].combine = sg.span->combine != 0;
     if (shapedCount == 0 && (sg.level & 1) == 0 && !inRuby(sg.start)) runs_[runCount_ - 1].emphasis = marksOf(*sg.span);  // a reading takes their place
     startsLine_ = false;
     if (sg.span->link != 0) {
@@ -5467,8 +5538,8 @@ class LayoutEngine : public XmlHandler {
     const int32_t padL = decl.paddingLeftPct > 0 ? em * decl.paddingLeftPct / 100 : 0;
     const int32_t padR = decl.paddingRightPct > 0 ? em * decl.paddingRightPct / 100 : 0;
     const int32_t left = state.insetPx - padL, right = state.rightInsetPx - padR;
-    b.x = static_cast<int16_t>(params_.marginLeft + left);
-    b.w = static_cast<int16_t>(params_.pageWidth - params_.marginLeft - params_.marginRight - left - right);
+    b.x = static_cast<int16_t>(sheet_.marginLeft + left);
+    b.w = static_cast<int16_t>(sheet_.pageWidth - sheet_.marginLeft - sheet_.marginRight - left - right);
     // At least 5 px between a line and the text.
     if (b.line[3] > 0) state.insetPx = static_cast<int16_t>(state.insetPx + b.line[3] + (padL < 5 ? 5 - padL : 0));
     if (b.line[1] > 0) state.rightInsetPx = static_cast<int16_t>(state.rightInsetPx + b.line[1] + (padR < 5 ? 5 - padR : 0));
@@ -5487,7 +5558,7 @@ class LayoutEngine : public XmlHandler {
     const int32_t own = pendingSpaceBeforePx();
     const int32_t before = own > carryBeforePx_ ? own : carryBeforePx_;
     if (lines && (runCount_ > 0 || imageCount_ > 0) &&
-        pageY_ + before + b.line[0] + pad + 2 * lineHeightFor(static_cast<uint16_t>(em)) > params_.pageHeight - params_.marginBottom) {
+        pageY_ + before + b.line[0] + pad + 2 * lineHeightFor(static_cast<uint16_t>(em)) > sheet_.pageHeight - sheet_.marginBottom) {
       emitPage();
     }
     if (lines && !(keep_.on && keep_.page == pageCount_)) keep_ = mark();  // the line stays with the text
@@ -5511,7 +5582,7 @@ class LayoutEngine : public XmlHandler {
     if (boxCount_ == 0 || boxes_[boxCount_ - 1].at != at) return;
     const Box b = boxes_[--boxCount_];
     if (runCount_ == 0 && imageCount_ == 0) return;
-    const int32_t room = params_.pageHeight - params_.marginBottom - pageY_ - b.line[2];
+    const int32_t room = sheet_.pageHeight - sheet_.marginBottom - pageY_ - b.line[2];
     const int32_t pad = b.padBottom < room ? b.padBottom : room;
     if (pad > 0) pageY_ = static_cast<int16_t>(pageY_ + pad);
     if (b.line[2] > 0 && room > 0) {  // with a small line height, the line goes below the letters
@@ -5598,13 +5669,13 @@ class LayoutEngine : public XmlHandler {
         if (end > to) to = end;
       }
       const ElemState& state = stack_[stackTop_];  // of the flex block
-      const int32_t left = params_.marginLeft + state.insetPx, right = params_.pageWidth - params_.marginRight - state.rightInsetPx;
+      const int32_t left = sheet_.marginLeft + state.insetPx, right = sheet_.pageWidth - sheet_.marginRight - state.rightInsetPx;
       const int32_t dx = from < to ? (left + right - from - to) / 2 : 0;
       if (dx > 0) moveRuns(childRun_, dx, 0);
     }
     if (at != centerAt_) return;
     centerAt_ = 0;
-    const int32_t dy = (params_.pageHeight - params_.marginBottom - pageY_) / 2;
+    const int32_t dy = (sheet_.pageHeight - sheet_.marginBottom - pageY_) / 2;
     if (centerPage_ != pageCount_ || dy <= 0) return;  // more than one page
     moveRuns(0, 0, dy);
     for (uint16_t k = 0; k < imageCount_; ++k) images_[k].y = static_cast<int16_t>(images_[k].y + dy);
@@ -5631,7 +5702,7 @@ class LayoutEngine : public XmlHandler {
       const uint32_t cp = decodeUtf8(run.text, run.len, i);
       if (params_.fine != nullptr) {
         if (prev != 0) w16 += params_.fine->kerning16(prev, cp, run.sizePx, run.styleFlags);
-        w16 += params_.fine->advance16(cp, run.sizePx, run.styleFlags);
+        w16 += params_.fine->advance16(vertical::number(cp, vertical_), run.sizePx, run.styleFlags);
       } else {
         w16 += params_.font->advance(cp, run.sizePx, run.styleFlags) * 16;
       }
@@ -5656,7 +5727,7 @@ class LayoutEngine : public XmlHandler {
     const int32_t em = sizePxForPct(currentSizePct());
     const int32_t parentL = stackTop_ > 0 ? stack_[stackTop_ - 1].insetPx : 0;
     const int32_t parentR = stackTop_ > 0 ? stack_[stackTop_ - 1].rightInsetPx : 0;
-    const int32_t avail = params_.pageWidth - params_.marginLeft - params_.marginRight - parentL - parentR;
+    const int32_t avail = sheet_.pageWidth - sheet_.marginLeft - sheet_.marginRight - parentL - parentR;
     const int32_t w = decl.widthPct > 0 ? avail * decl.widthPct / 100 : decl.widthEm > 0 ? em * decl.widthEm / 100 : 0;
     // Without a width, or with little space beside it: an ordinary block.
     if (w < em * 3 || w > avail * 6 / 10) return;
@@ -5703,7 +5774,7 @@ class LayoutEngine : public XmlHandler {
     if (m.run == 0 && m.image == 0) return false;                       // it starts the page
     if (runCount_ == m.run && imageCount_ == m.image) return false;     // nothing after it
     // A large block leaves too much of the page empty: divide it.
-    if (pageY_ - m.topY > (params_.pageHeight - params_.marginTop - params_.marginBottom) / 2) return false;
+    if (pageY_ - m.topY > (sheet_.pageHeight - sheet_.marginTop - sheet_.marginBottom) / 2) return false;
     *out = m;
     return true;
   }
@@ -5730,12 +5801,12 @@ class LayoutEngine : public XmlHandler {
     }
     if (runCount_ == 0 && imageCount_ == 0 && tableDepth_ == 0) {  // only empty space: no page of its own
       for (uint8_t k = 0; k < boxCount_; ++k) {
-        if (boxes_[k].startY != INT16_MAX) boxes_[k].startY = static_cast<int16_t>(params_.marginTop);
+        if (boxes_[k].startY != INT16_MAX) boxes_[k].startY = static_cast<int16_t>(sheet_.marginTop);
       }
       eachMark([&](Mark& m) {
-        if (m.on && m.top && m.page == pageCount_) m.topY = params_.marginTop;
+        if (m.on && m.top && m.page == pageCount_) m.topY = sheet_.marginTop;
       });
-      pageY_ = params_.marginTop;
+      pageY_ = sheet_.marginTop;
       return;
     }
     Mark tail;
@@ -5744,7 +5815,7 @@ class LayoutEngine : public XmlHandler {
     for (uint8_t k = 0; k < boxCount_; ++k) {  // the side lines of open blocks
       Box& b = boxes_[k];
       if (moves && b.page == pageCount_ && b.run >= tail.run && b.image >= tail.image) {
-        b.startY = static_cast<int16_t>(b.startY + params_.marginTop - tail.topY);
+        b.startY = static_cast<int16_t>(b.startY + sheet_.marginTop - tail.topY);
         b.run = static_cast<uint16_t>(b.run - tail.run);
         b.image = static_cast<uint16_t>(b.image - tail.image);
         b.page = pageCount_ + 1;
@@ -5761,14 +5832,18 @@ class LayoutEngine : public XmlHandler {
           if (m.on && m.page == pageCount_ && m.image >= at) m.image = static_cast<uint16_t>(m.image + added);
         });
       }
-      b.startY = static_cast<int16_t>(params_.marginTop);
+      b.startY = static_cast<int16_t>(sheet_.marginTop);
     }
     if (tableDepth_ > 0) tablePageBreak();  // XOReader: table lines on this page
     startPage(sourceChars_);
     pageStarted_ = false;
     const uint32_t firstChar = pageFirstChar_;
     Page page{runs_, moves ? tail.run : runCount_, images_, moves ? tail.image : imageCount_,
-              links_, moves ? tail.link : linkCount_, pageCount_, pageCharStart_, pageFirstChar_};
+              links_, moves ? tail.link : linkCount_, pageCount_, pageCharStart_, pageFirstChar_, vertical_};
+    if (vertical_) {
+      for (uint16_t k = 0; k < page.imageCount; ++k) standUp(images_[k]);
+      for (uint16_t k = 0; k < page.linkCount; ++k) standUp(links_[k]);
+    }
     // A title moves, and only spaces are left: then it moves to the top of this page.
     const bool noPage = moves && noInk(tail.run, tail.image);
     ++pageCount_;
@@ -5793,7 +5868,7 @@ class LayoutEngine : public XmlHandler {
       runCount_ = 0;
       imageCount_ = 0;
       linkCount_ = 0;
-      pageY_ = params_.marginTop;
+      pageY_ = sheet_.marginTop;
     }
     forcedTop_ = false;
     if (tableDepth_ > 0) {
@@ -5839,7 +5914,7 @@ class LayoutEngine : public XmlHandler {
   // new page. Their texts are in the page's arena, which starts again: each
   // one moves down, in the sequence of their addresses.
   void moveTail(const Mark& tail, uint32_t oldFirstChar) {
-    const int16_t dy = static_cast<int16_t>(params_.marginTop - tail.topY);
+    const int16_t dy = static_cast<int16_t>(sheet_.marginTop - tail.topY);
     uint32_t firstChar = tail.place;
     for (uint16_t k = tail.run; k < runCount_; ++k) {
       if (runs_[k].place == PageTextRun::kNoPlace) continue;
@@ -6062,7 +6137,7 @@ class LayoutEngine : public XmlHandler {
           params_.font->covers(figureBlock::OLDSTYLE + (cp - '0'))) {
         cp = figureBlock::OLDSTYLE + (cp - '0');
       }
-      width16 += params_.fine != nullptr ? params_.fine->advance16(cp, sizePx, flags)
+      width16 += params_.fine != nullptr ? params_.fine->advance16(vertical::number(cp, vertical_), sizePx, flags)
                                          : params_.font->advance(cp, sizePx, flags) * 16;
       appendCodepoint(cp);
     }
@@ -6181,16 +6256,16 @@ class LayoutEngine : public XmlHandler {
       t.rtl = stack_[stackTop_].dir == kDirRtl || (stack_[stackTop_].dir == kDirUnset && bookRtl_);
       t.baseLeft = stack_[stackTop_].insetPx;
       t.baseRight = stack_[stackTop_].rightInsetPx;
-      t.avail = static_cast<int16_t>(params_.pageWidth - params_.marginLeft - params_.marginRight - t.baseLeft -
+      t.avail = static_cast<int16_t>(sheet_.pageWidth - sheet_.marginLeft - sheet_.marginRight - t.baseLeft -
                                      t.baseRight);
-      t.pageTopY = static_cast<int16_t>(params_.marginTop);
+      t.pageTopY = static_cast<int16_t>(sheet_.marginTop);
       // XOReader: the table's CSS margins (margin: 1em auto in SE). The top
       // margin collapses with a carried one and is dropped at a page top.
       {
         const int32_t em = sizePxForPct(currentSizePct());
         const int32_t top = decl.marginTopPct >= 0 ? em * decl.marginTopPct / 100 : 0;
         const int32_t before = top > carryBeforePx_ ? top : carryBeforePx_;
-        if (pageY_ > params_.marginTop) advanceY(static_cast<int16_t>(before));
+        if (pageY_ > sheet_.marginTop) advanceY(static_cast<int16_t>(before));
         carryBeforePx_ = 0;
         t.marginBottomPx = static_cast<int16_t>(decl.marginBottomPct >= 0 ? em * decl.marginBottomPct / 100 : 0);
       }
@@ -6201,8 +6276,8 @@ class LayoutEngine : public XmlHandler {
         const int32_t lineH = static_cast<int32_t>(params_.font->lineHeight(static_cast<uint16_t>(em))) *
                               params_.lineSpacingPct / 100;
         const int32_t est = static_cast<int32_t>(info->estLines) * lineH + info->rows * (em / 2 + 2);
-        const int32_t bottom = params_.pageHeight - params_.marginBottom;
-        if (pageY_ > params_.marginTop && pageY_ + est > bottom && est <= bottom - params_.marginTop &&
+        const int32_t bottom = sheet_.pageHeight - sheet_.marginBottom;
+        if (pageY_ > sheet_.marginTop && pageY_ + est > bottom && est <= bottom - sheet_.marginTop &&
             (runCount_ > 0 || imageCount_ > 0)) {
           emitPage();
         }
@@ -6237,7 +6312,7 @@ class LayoutEngine : public XmlHandler {
       // guess (the pre-scan estimate gives each cell an equal share of the
       // width, so it overestimates: continued pages ended one row early).
       if (t->lastRowH > 0) rowH = t->lastRowH;
-      if (pageY_ + rowH > params_.pageHeight - params_.marginBottom && (runCount_ > 0 || imageCount_ > 0)) {
+      if (pageY_ + rowH > sheet_.pageHeight - sheet_.marginBottom && (runCount_ > 0 || imageCount_ > 0)) {
         emitPage();
       }
       advanceY(static_cast<int16_t>(carryBeforePx_));
@@ -6345,7 +6420,7 @@ class LayoutEngine : public XmlHandler {
   // The column lines of a table from vStartY down to `endY` on this page.
   void drawEdges(TableState& t, int32_t endY) {
     if (!t.vActive || endY <= t.vStartY) return;
-    const int32_t left = params_.marginLeft + t.baseLeft;
+    const int32_t left = sheet_.marginLeft + t.baseLeft;
     for (uint8_t k = 0; k <= t.cols && k < 9; ++k) {
       const uint8_t w = t.edge[k];
       if (w == 0 || (t.skip >> k & 1) != 0) continue;
@@ -6362,11 +6437,11 @@ class LayoutEngine : public XmlHandler {
       TableState& t = tables_[d];
       if (t.cols == 0) continue;
       if (t.inRow && t.rowTopLine > 0 && pageCount_ == t.rowTopPage) {
-        addRuleBox(params_.marginLeft + t.baseLeft, t.rowTopY, t.avail, t.rowTopLine);
+        addRuleBox(sheet_.marginLeft + t.baseLeft, t.rowTopY, t.avail, t.rowTopLine);
         t.rowTopLine = 0;
       }
-      drawEdges(t, t.inRow ? params_.pageHeight - params_.marginBottom : t.lastRowBottomY);
-      if (t.vActive) t.vStartY = static_cast<int16_t>(params_.marginTop);
+      drawEdges(t, t.inRow ? sheet_.pageHeight - sheet_.marginBottom : t.lastRowBottomY);
+      if (t.vActive) t.vStartY = static_cast<int16_t>(sheet_.marginTop);
     }
   }
 
@@ -6375,9 +6450,9 @@ class LayoutEngine : public XmlHandler {
   void tableRepeatHeader() {
     for (uint8_t d = 0; d < tableDepth_ && d < kMaxTables; ++d) {
       TableState& t = tables_[d];
-      t.pageTopY = static_cast<int16_t>(params_.marginTop);
+      t.pageTopY = static_cast<int16_t>(sheet_.marginTop);
       if (t.cols == 0 || !t.headStored || t.inHead || !params_.repeatTableHeader) continue;
-      const int32_t dy = params_.marginTop - t.headTopY;
+      const int32_t dy = sheet_.marginTop - t.headTopY;
       for (uint8_t k = 0; k < headRunCount_ && runCount_ < kMaxRunsPerPage; ++k) {
         PageTextRun r = headRuns_[k];
         r.baselineY = static_cast<int16_t>(r.baselineY + dy);
@@ -6388,9 +6463,9 @@ class LayoutEngine : public XmlHandler {
         const PageImage& l = headLines_[k];
         addRuleBox(l.x, l.y + dy, l.width, l.height);
       }
-      t.pageTopY = static_cast<int16_t>(params_.marginTop + t.headHeight);
+      t.pageTopY = static_cast<int16_t>(sheet_.marginTop + t.headHeight);
       pageY_ = t.pageTopY;
-      if (t.vActive) t.vStartY = static_cast<int16_t>(params_.marginTop);
+      if (t.vActive) t.vStartY = static_cast<int16_t>(sheet_.marginTop);
     }
   }
 
@@ -6427,7 +6502,7 @@ class LayoutEngine : public XmlHandler {
     }
     t->headHeight = static_cast<int16_t>(pageY_ - t->headTopY);
     t->headStored = headRunCount_ > 0 && t->headHeight > 0 &&
-                    t->headHeight < (params_.pageHeight - params_.marginTop - params_.marginBottom) / 3;
+                    t->headHeight < (sheet_.pageHeight - sheet_.marginTop - sheet_.marginBottom) / 3;
   }
 
   static constexpr uint8_t kHeadRuns = 32;
@@ -6516,7 +6591,7 @@ class LayoutEngine : public XmlHandler {
   }
   // A line across the table, but not through the cells of the columns in `not_`.
   void rowLine(const TableState& t, int32_t y, uint8_t height, uint8_t not_) {
-    const int32_t left = params_.marginLeft + t.baseLeft;
+    const int32_t left = sheet_.marginLeft + t.baseLeft;
     if (not_ == 0) {
       addRuleBox(left, y, t.avail, height);
       return;
@@ -6537,7 +6612,7 @@ class LayoutEngine : public XmlHandler {
   void tableEnd(const char* local) {
     if (strcmp(local, "table") == 0) {
       if (TableState* t = activeTable()) {
-        const int32_t left = params_.marginLeft + t->baseLeft;
+        const int32_t left = sheet_.marginLeft + t->baseLeft;
         if (t->box[2] > 0 && !t->firstRow) {
           addRuleBox(left, pageY_, t->avail, t->box[2]);
           pageY_ = static_cast<int16_t>(pageY_ + t->box[2]);
@@ -6636,9 +6711,9 @@ class LayoutEngine : public XmlHandler {
     const int32_t thickness = sizePx / 14 > 1 ? sizePx / 14 : 1;
     const int32_t inset = stack_[stackTop_].insetPx;
     const int32_t contentW =
-        params_.pageWidth - params_.marginLeft - params_.marginRight - inset - stack_[stackTop_].rightInsetPx;
+        sheet_.pageWidth - sheet_.marginLeft - sheet_.marginRight - inset - stack_[stackTop_].rightInsetPx;
     const int32_t w = contentW * (decl.widthPct > 0 ? decl.widthPct : 100) / 100;
-    if (pageY_ + top + thickness + bottom > params_.pageHeight - params_.marginBottom &&
+    if (pageY_ + top + thickness + bottom > sheet_.pageHeight - sheet_.marginBottom &&
         (runCount_ > 0 || imageCount_ > 0)) {
       emitPage();
     }
@@ -6655,7 +6730,7 @@ class LayoutEngine : public XmlHandler {
     img.href = name;
     img.width = static_cast<uint16_t>(w);
     img.height = static_cast<uint16_t>(thickness);
-    img.x = static_cast<int16_t>(params_.marginLeft + inset + (contentW - w) / 2);
+    img.x = static_cast<int16_t>(sheet_.marginLeft + inset + (contentW - w) / 2);
     img.y = pageY_;
     startPage(sourceChars_);
     pageY_ = static_cast<int16_t>(pageY_ + thickness);
@@ -6706,7 +6781,7 @@ class LayoutEngine : public XmlHandler {
   // False: the font has nothing larger than the text.
   static bool opensText(uint32_t cp) {  // an opening quote or bracket
     return cp == '"' || cp == '\'' || cp == '(' || cp == '[' || cp == 0xAB || cp == 0xBF || cp == 0xA1 || cp == 0x2018 || cp == 0x201C ||
-           cp == 0x201A || cp == 0x201E || cp == 0x2039;
+           cp == 0x201A || cp == 0x201E || cp == 0x2039 || cjLeadingHalf(cp);
   }
 
   bool dropCapMetrics(uint16_t sizePx, int16_t lineHeight) {
@@ -6746,8 +6821,8 @@ class LayoutEngine : public XmlHandler {
     }
     runs_[runCount_++] = {text,
                           static_cast<uint16_t>(len),
-                          static_cast<int16_t>(paraRtl_ ? params_.pageWidth - params_.marginRight - para_.rightIndentPx - para_.dropCapW + paragraphSizePx() / 4
-                                                        : params_.marginLeft + para_.indentPx),
+                          static_cast<int16_t>(paraRtl_ ? sheet_.pageWidth - sheet_.marginRight - para_.rightIndentPx - para_.dropCapW + paragraphSizePx() / 4
+                                                        : sheet_.marginLeft + para_.indentPx),
                           static_cast<int16_t>(pageY_ + baselineOffset(gridPx_) + (para_.dropCapLines - 1) * lineHeight),
                           para_.dropCapPx,
                           static_cast<uint8_t>(para_.baseFlags & ~(kStyleSmallCaps | kStyleAllSmallCaps)),
@@ -6755,7 +6830,7 @@ class LayoutEngine : public XmlHandler {
                           static_cast<uint16_t>(dropCapNoPlace_ != 2 && dropCapPlace_ - pageFirstChar_ < PageTextRun::kNoPlace
                                                     ? dropCapPlace_ - pageFirstChar_
                                                     : PageTextRun::kNoPlace),
-                          nullptr, 0, false, false, false, 0};
+                          nullptr, 0, false, false, false, 0, false};
     runs_[runCount_ - 1].startsLine = startsLine_;
     runs_[runCount_ - 1].rtl = paraRtl_;
     startsLine_ = false;
@@ -6828,7 +6903,7 @@ class LayoutEngine : public XmlHandler {
       if (*v < kCssOfWidth) continue;
       if (em == 0) {
         const ElemState& parent = stack_[stackTop_];
-        width = params_.pageWidth - params_.marginLeft - params_.marginRight - parent.insetPx - parent.rightInsetPx;
+        width = sheet_.pageWidth - sheet_.marginLeft - sheet_.marginRight - parent.insetPx - parent.rightInsetPx;
         em = sizePxForPct(sizePctFor(parent, d));
       }
       const int32_t pct = width > 0 && em > 0 ? width * (*v - kCssOfWidth) / 10 / em : 0;

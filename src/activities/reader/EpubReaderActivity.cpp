@@ -3992,6 +3992,7 @@ XoReaderBook::Layout EpubReaderActivity::layoutXo(const int marginTop, const int
   layout.trackingPct = SETTINGS.getTrackingPct();
   layout.bookStyle = SETTINGS.embeddedStyle != 0;
   layout.focusReading = SETTINGS.focusReadingEnabled != 0;
+  layout.vertical = SETTINGS.verticalText;
   layout.dropCaps = SETTINGS.dropCaps != 0;
   layout.smallCaps = SETTINGS.smallCaps != 0;
   layout.oldstyleFigures = SETTINGS.oldstyleFigures != 0;

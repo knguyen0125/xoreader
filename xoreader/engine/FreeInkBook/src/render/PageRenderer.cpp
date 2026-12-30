@@ -1,6 +1,7 @@
 // FreeInkBook — Page → 1bpp framebuffer compositor.
 
 #include "render/PageRenderer.h"
+#include "text/Vertical.h"
 #include "text/Emphasis.h"
 #include "text/Bidi.h"
 #include "text/MissingGlyph.h"
@@ -320,15 +321,29 @@ struct LetterBox {
   }
 };
 
+// The page behind `t`, for a page that lies on its side (Page::vertical): its x goes down, its y to the left.
+FrameTarget PageRenderer::turned(const FrameTarget& t) {
+  FrameTarget out = t;
+  out.rotation = t.rotation == FrameRotation::None       ? FrameRotation::PortraitInverted
+                 : t.rotation == FrameRotation::Portrait ? FrameRotation::None
+                 : t.rotation == FrameRotation::UpsideDown ? FrameRotation::Portrait
+                                                           : FrameRotation::UpsideDown;
+  return out;
+}
+
 uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const FrameTarget& target,
                                   uint32_t* firstMissingOut, FineMetrics* fine, DrawList* record) {
   uint32_t missing = 0;
+  // A page with vertical lines lies on its side: what stands on it goes to `target`.
+  const FrameTarget flow = page.vertical ? turned(target) : target;
+  const int32_t pageW = flow.rotation == FrameRotation::Portrait || flow.rotation == FrameRotation::PortraitInverted ? flow.width : flow.height;
   if (record != nullptr) {
     record->count = 0;
     record->recording = record->items != nullptr && record->resolve != nullptr;
+    record->vertical = page.vertical;
     record->complete = false;
   }
-  const auto add = [&](const uint8_t* pixels, int32_t x, int32_t y, int32_t w, int32_t h, int strikes) {
+  const auto add = [&](const uint8_t* pixels, int32_t x, int32_t y, int32_t w, int32_t h, int strikes, bool standing = false) {
     if (record == nullptr || !record->recording) return;
     if (pixels != nullptr && (w == 0 || h == 0)) return;  // a space: nothing to draw
     if (record->count >= record->cap || h > 255 || w > 65535) {
@@ -343,7 +358,7 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
       }
     }
     record->items[record->count++] = {pixels, static_cast<int16_t>(x), static_cast<int16_t>(y),
-                                      static_cast<uint16_t>(w), static_cast<uint8_t>(h), static_cast<uint8_t>(strikes)};
+                                      static_cast<uint16_t>(w), static_cast<uint8_t>(h), static_cast<uint8_t>(strikes | (standing ? DrawItem::kStanding : 0))};
   };
   for (uint16_t r = 0; r < page.runCount; ++r) {
     const PageTextRun& run = page.runs[r];
@@ -351,7 +366,7 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
     int32_t pen16 = run.x * 16;  // XOReader: pen position in 1/16 px
     // XOReader: text from right to left starts at its right end.
     const auto advanceOf = [&](uint32_t cp) {
-      int32_t w = fine != nullptr ? fine->advance16(cp, run.sizePx, run.styleFlags) : fonts.advance(cp, run.sizePx, run.styleFlags) * 16;
+      int32_t w = fine != nullptr ? fine->advance16(vertical::number(cp, page.vertical), run.sizePx, run.styleFlags) : fonts.advance(cp, run.sizePx, run.styleFlags) * 16;
       if (w == 0 && missingGlyph::showsBox(cp)) {  // no font has it: a box, as in the layout
         uint8_t flags = 0;
         RenderFont* font = fonts.fontFor(cp, run.styleFlags, &flags);
@@ -373,6 +388,18 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
     uint32_t i = 0;
     uint32_t prev = 0;
     LetterBox letter;
+    // text-combine-upright: the letters share one em of the line.
+    int32_t combineX16 = 0, combineY = 0, combineStep16 = 0;
+    uint16_t combineSize = run.sizePx;
+    if (run.combine && fine != nullptr) {
+      uint32_t letters = 0;
+      for (uint32_t at = 0; at < run.len; ++letters) decodeUtf8(run.text, run.len, at);
+      combineSize = vertical::combinedSize(run.sizePx, letters);
+      for (uint32_t at = 0; at < run.len;) combineX16 -= fine->advance16(decodeUtf8(run.text, run.len, at), combineSize, run.styleFlags);
+      combineX16 /= 2;
+      combineY = run.x + (run.sizePx * 50 + combineSize * 36 + 50) / 100;
+      combineStep16 = letters > 0 ? run.sizePx * 16 / static_cast<int32_t>(letters) : 0;
+    }
     // The run's stored kerning: the next pair, and the codepoints to skip before it.
     uint16_t kernAt = 0;
     uint32_t kernSkip = run.kernCount > 0 ? run.kerns[0] : UINT32_MAX;
@@ -399,50 +426,74 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
       if (run.rtl) pen16 -= advanceOf(cp);
       const int32_t penX = pen16 >= 0 ? (pen16 + 8) >> 4 : -((-pen16 + 8) >> 4);
       uint8_t faceFlags = 0;
-      const uint32_t drawn = monoBlock::glyphFor(run.rtl ? bidi::mirror(cp) : cp, run.styleFlags);
+      const uint32_t number = isShaped || fine == nullptr || run.combine ? cp : vertical::number(cp, page.vertical);
+      const bool stands = number != cp && fine->stands(number, run.sizePx, run.styleFlags);
+      const uint32_t drawn = monoBlock::glyphFor(run.rtl ? bidi::mirror(cp) : cp, run.styleFlags) | (stands ? letterKinds::kFormUpright : 0);
       RenderFont* font = fonts.fontFor(drawn, run.styleFlags, &faceFlags);
-      const GlyphBitmap* glyph = font != nullptr ? font->rasterize(drawn, run.sizePx) : nullptr;
+      const GlyphBitmap* glyph = font != nullptr ? font->rasterize(drawn, combineSize) : nullptr;
       if (glyph == nullptr && cp != ' ' && cp != 0xA0) {
         if (missing++ == 0 && firstMissingOut != nullptr) *firstMissingOut = cp;
       }
       if (glyph != nullptr) {
         int32_t glyphX = penX + glyph->xoff + shaped.dx, glyphY = run.baselineY + glyph->yoff + shaped.dy;
-        if (cp >= 0x0300 && cp <= 0x036F) letter.placeMark(cp, *glyph, run.baselineY, &glyphX, &glyphY);
+        const FrameTarget& to = stands || run.combine ? target : flow;
+        if (stands) {
+          // The middle of the line is the middle of the letter, and its em box starts at the pen.
+          const int32_t left = pageW - (run.baselineY - run.sizePx * (vertical::kTopPct - 50) / 100) - run.sizePx / 2;
+          glyphX = left + (run.sizePx - glyph->advance) / 2 + glyph->xoff;
+          glyphY = penX + (run.sizePx * vertical::kTopPct + 50) / 100 + glyph->yoff;
+          // A stop at the lower left, in a font without vertical forms: at the upper right.
+          if ((cp == 0x3001 || cp == 0x3002 || cp == 0xFF0C || cp == 0xFF0E) && (glyphX - left) * 2 + glyph->width < run.sizePx * 9 / 10 &&
+              (glyphY - penX) * 2 + glyph->height > run.sizePx * 11 / 10) {
+            glyphX += run.sizePx * 11 / 20;
+            glyphY -= run.sizePx * 11 / 20;
+          }
+        } else if (run.combine) {  // beside each other, in the middle of the line
+          glyphX = pageW - (run.baselineY - run.sizePx * (vertical::kTopPct - 50) / 100) + combineX16 / 16 + glyph->xoff;
+          glyphY = combineY + glyph->yoff;
+          combineX16 += fine->advance16(cp, combineSize, run.styleFlags);
+        }
+        if (cp >= 0x0300 && cp <= 0x036F && !stands) letter.placeMark(cp, *glyph, run.baselineY, &glyphX, &glyphY);
         else letter = LetterBox{glyphX, glyph->width, glyphY, glyphY + glyph->height};
         // Synthetic bold (double-strike, +1 px) when the run wants bold but
         // no bold face is registered; advance stays the measured one.
         const int strikes =
             (run.styleFlags & StyleBold) != 0 && (faceFlags & StyleBold) == 0 ? 2 : 1;
-        add(glyph->pixels, glyphX, glyphY, glyph->width, glyph->height, strikes);
+        add(glyph->pixels, glyphX, glyphY, glyph->width, glyph->height, strikes, stands || run.combine);
         const uint8_t* packed = record != nullptr && record->packed ? record->resolve(glyph->pixels, record->user) : nullptr;
         if (packed != nullptr) {
           for (int s = 0; s < strikes && glyph->width > 0 && glyph->height > 0; ++s) {
-            drawPacked(target, packed, glyph->width, glyph->height, glyphX + s, glyphY,
+            drawPacked(to, packed, glyph->width, glyph->height, glyphX + s, glyphY,
                        record->levelCoverage);
           }
         }
         for (int s = 0; s < strikes && packed == nullptr; ++s) {
-          if (blitGlyphX4(target, *glyph, glyphX + s, glyphY)) continue;
+          if (blitGlyphX4(to, *glyph, glyphX + s, glyphY)) continue;
           for (uint16_t gy = 0; gy < glyph->height; ++gy) {
             const uint8_t* srcRow = glyph->pixels + static_cast<uint32_t>(gy) * glyph->width;
             const int32_t dy = glyphY + gy;
             for (uint16_t gx = 0; gx < glyph->width; ++gx) {
-              inkPixel(target, glyphX + gx + s, dy, srcRow[gx]);
+              inkPixel(to, glyphX + gx + s, dy, srcRow[gx]);
             }
           }
         }
       }
       if (run.emphasis != 0 && emphasis::takesMark(cp)) {
         // Over the letter, or under it: rows of ink around the middle of the mark.
-        const int32_t half = run.sizePx * 13 / 64 + 1, wide = fine != nullptr ? fine->advance16(cp, run.sizePx, run.styleFlags) : run.sizePx * 16;
-        const int32_t midX = penX + wide / 32;
-        const int32_t midY = (run.emphasis & emphasis::kUnder) != 0 ? run.baselineY + run.sizePx * 31 / 100 : run.baselineY - run.sizePx * 107 / 100;
+        const int32_t half = run.sizePx * 13 / 64 + 1, wide = fine != nullptr ? fine->advance16(number, run.sizePx, run.styleFlags) : run.sizePx * 16;
+        int32_t midX = penX + wide / 32;
+        int32_t midY = (run.emphasis & emphasis::kUnder) != 0 ? run.baselineY + run.sizePx * 31 / 100 : run.baselineY - run.sizePx * 107 / 100;
+        if (page.vertical) {  // the mark stands beside its letter
+          const int32_t x = pageW - 1 - midY;
+          midY = midX;
+          midX = x;
+        }
         for (int32_t y = -half; y <= half; ++y) {
           for (int32_t x = -half, from = half + 1; x <= half + 1; ++x) {
             const bool on = x <= half && emphasis::ink(run.emphasis, x * 64 / run.sizePx, y * 64 / run.sizePx);
             if (on && from > half) from = x;
             if (on || from > half) continue;
-            add(nullptr, midX + from, midY + y, x - from, 1, 1);
+            add(nullptr, midX + from, midY + y, x - from, 1, 1, page.vertical);
             for (int32_t k = from; k < x; ++k) inkPixel(target, midX + k, midY + y, 255);
             from = half + 1;
           }
@@ -463,7 +514,7 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
           for (const auto& b : boxes) {
             add(nullptr, b[0], b[1], b[2], b[3], 1);
             for (int32_t y = b[1]; y < b[1] + b[3]; ++y) {
-              for (int32_t x = b[0]; x < b[0] + b[2]; ++x) inkPixel(target, x, y, 255);
+              for (int32_t x = b[0]; x < b[0] + b[2]; ++x) inkPixel(flow, x, y, 255);
             }
           }
         }
@@ -473,7 +524,8 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
       }
       prev = cp;
       if (run.rtl) continue;
-      pen16 += fine != nullptr ? fine->advance16(cp, run.sizePx, run.styleFlags)
+      pen16 += run.combine     ? combineStep16
+               : fine != nullptr ? fine->advance16(number, run.sizePx, run.styleFlags)
                                : fonts.advance(cp, run.sizePx, run.styleFlags) * 16;
       pen16 += run.letterSpacingQ * 4;  // XOReader: letter-spacing
     }
@@ -489,7 +541,7 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
         uint32_t before = 0;
         for (uint32_t at = next.letterSpacingQ == kShapedRun ? next.len : 0; at < next.len;) {
           const uint32_t cp = decodeUtf8(next.text, next.len, at);
-          if (fine != nullptr) nextEnd16 += (before != 0 ? fine->kerning16(before, cp, next.sizePx, next.styleFlags) : 0) + fine->advance16(cp, next.sizePx, next.styleFlags) + next.letterSpacingQ * 4;
+          if (fine != nullptr) nextEnd16 += (before != 0 ? fine->kerning16(before, cp, next.sizePx, next.styleFlags) : 0) + fine->advance16(vertical::number(cp, page.vertical), next.sizePx, next.styleFlags) + next.letterSpacingQ * 4;
           before = cp;
         }
         if (fine != nullptr && nextEnd16 / 16 < run.x && run.x - nextEnd16 / 16 < run.sizePx * 4) lineX = nextEnd16 / 16;
@@ -498,21 +550,24 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
       return next.baselineY == run.baselineY && (next.styleFlags & line) != 0 && next.x > end ? static_cast<int32_t>(next.x) : end;
     };
     if (run.styleFlags & kStyleLineThrough) {  // XOReader: at about half the height of small letters
-      const int32_t y = run.baselineY - run.sizePx / 4;
+      const int32_t y = run.baselineY - run.sizePx * (page.vertical ? vertical::kTopPct - 50 : 25) / 100;
       const int32_t thickness = run.sizePx >= 28 ? 2 : 1;
       const int32_t endX = lineEnd(kStyleLineThrough);
       add(nullptr, lineX, y, endX - lineX, thickness, 1);
       for (int32_t t = 0; t < thickness; ++t) {
-        for (int32_t x = lineX; x < endX; ++x) inkPixel(target, x, y + t, 255);
+        for (int32_t x = lineX; x < endX; ++x) inkPixel(flow, x, y + t, 255);
       }
     }
     if (run.styleFlags & StyleUnderline) {
-      const int32_t y = run.baselineY + (run.sizePx >= 24 ? 3 : 2);
+      // In a vertical line: at the right of Japanese, at the left of Chinese.
+      const int32_t y = !page.vertical ? run.baselineY + (run.sizePx >= 24 ? 3 : 2)
+                        : (run.styleFlags & kStyleJapanese) != 0 ? run.baselineY - run.sizePx * vertical::kTopPct / 100 - 3
+                                                                 : run.baselineY + run.sizePx * (100 - vertical::kTopPct) / 100 + 1;
       const int32_t thickness = run.sizePx >= 28 ? 2 : 1;
       const int32_t endX = lineEnd(StyleUnderline);
       add(nullptr, lineX, y, endX - lineX, thickness, 1);
       for (int32_t t = 0; t < thickness; ++t) {
-        for (int32_t x = lineX; x < endX; ++x) inkPixel(target, x, y + t, 255);
+        for (int32_t x = lineX; x < endX; ++x) inkPixel(flow, x, y + t, 255);
       }
     }
   }
@@ -520,16 +575,18 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
   return missing;
 }
 
-void PageRenderer::replay(const DrawList& list, const FrameTarget& target) {
+void PageRenderer::replay(const DrawList& list, const FrameTarget& page) {
+  const FrameTarget onSide = list.vertical ? turned(page) : page;
   for (uint16_t i = 0; i < list.count; ++i) {
     const DrawItem& it = list.items[i];
+    const FrameTarget& target = (it.strikes & DrawItem::kStanding) != 0 ? page : onSide;
     if (it.pixels == nullptr) {
       for (int32_t y = it.y; y < it.y + it.h; ++y) {
         for (int32_t x = it.x; x < it.x + it.w; ++x) inkPixel(target, x, y, 255);
       }
       continue;
     }
-    for (int s = 0; s < it.strikes; ++s) {
+    for (int s = 0; s < (it.strikes & ~DrawItem::kStanding); ++s) {
       drawPacked(target, it.pixels, it.w, it.h, it.x + s, it.y, list.levelCoverage);
     }
   }

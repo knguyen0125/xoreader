@@ -1088,6 +1088,19 @@ uint32_t TtfFamily::ppem(const StyleHead& s, int pt, bool scaled) const {
 }
 
 int32_t TtfFamily::form(uint32_t style, uint32_t index, uint32_t region, bool upright) {
+  if (head_.styles[style].formsAt == 0 || index > 0xFFFFFF) return -1;
+  if (!knownForms_ && (memory_.left == nullptr || memory_.left() > 48 * 1024)) knownForms_.reset(new (std::nothrow) KnownForm[kKnownForms]);
+  if (!knownForms_) return findForm(style, index, region, upright);
+  const uint32_t key = (index << 8 | style << 5 | region << 2 | (upright ? 2u : 0u)) + 1;
+  KnownForm& k = knownForms_[(key * 0x9E3779B1u) >> 23];
+  if (k.key != key) {
+    k.index = findForm(style, index, region, upright);
+    k.key = key;
+  }
+  return k.index;
+}
+
+int32_t TtfFamily::findForm(uint32_t style, uint32_t index, uint32_t region, bool upright) {
   using namespace freeink::book::letterKinds;
   const StyleHead& h = head_.styles[style];
   if (h.formsAt == 0 || region >= kRegions || index >= h.formsFirst || runOf(style, index).source != 0) return -1;
@@ -1417,6 +1430,7 @@ class TtfFamily::Size final : public FontFileSource {
   void release() override {
     std::vector<Recent>().swap(recent_);
     file_.reset();
+    if (f_->memory_.left != nullptr && f_->memory_.left() < 56 * 1024) f_->knownForms_.reset();
     f_->raster_.reset();  // the next new letter makes it again
   }
   bool drawsImages() const override { return true; }

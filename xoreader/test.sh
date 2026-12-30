@@ -264,6 +264,8 @@ echo "== scripts that need shaping"
 if [ -d "$ROOT/../lib/OtShaper" ]; then
   tests/indic/shaper-patch.sh | cmp -s - engine/shaper/changes.patch || { echo "   engine/shaper is not lib/OtShaper with changes.patch: see tests/indic/shaper-patch.sh"; fail=1; }
 fi
+echo "== Chinese and Japanese, vertical lines"
+tests/cjk/run.sh || fail=1
 fi
 if on stress; then
 if [ -d out/indic-fonts/NotoSerifSinhala ] && [ -f out/indic-fonts/NotoSerifKhmer/khmer.words ] && [ -d out/indic-fonts/NotoNaskhArabic ]; then

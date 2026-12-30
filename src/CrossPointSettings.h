@@ -307,6 +307,7 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   static constexpr uint8_t PARAGRAPH_INDENT_BOOK = PARAGRAPH_INDENT_MAX;  // XOReader: the book's CSS
   // XOReader: typography that a book or its font asks for.
   uint8_t dropCaps = 1;
+  uint8_t verticalText = 0;  // Chinese and Japanese books: 0 as the book asks, 1 always, 2 never
   uint8_t smallCaps = 1;
   uint8_t oldstyleFigures = 1;
   uint8_t ligatures = 1;
