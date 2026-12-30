@@ -62,7 +62,7 @@ The X4 has too little memory for the design tables of a font. So the [font build
 | Fonts from the internet | TTF and OTF files on the X4, in every size, with real small capitals and drop caps. Copy them into the folder `fonts`: a folder for each font is not necessary. For a variable font, you choose the weight of the text and of bold. The font in the firmware is one of these too. | On the X4 only fonts that a computer converted |
 | Hyphens | 14 languages: also Dutch, Danish and Norwegian | 11 languages |
 | A font for each script | One font for reading, another for Chinese, for Khmer, for Arabic... The X4 finds them on the card and loads one only when a book has such letters. Titles in menus and in the Library use them too. | One font for all letters |
-| Thai, Lao, Khmer, Myanmar | Yes, with a font family for the script and its word list | - |
+| Thai, Lao, Khmer, Myanmar | Yes, with any TTF or OTF font of the script, and one word list for each script in `fonts/words` | - |
 | Indic scripts | Yes, with CrossPoint's shaper | Yes |
 | Hebrew | Yes, with vowel points, and lists, tables and drop caps from the right. A font family for the card. | Yes. Its lists and tables were not compared. |
 | Arabic, Persian and Urdu | Yes, with vowel marks in their places, numbers inside the sign of a verse, and Urdu in the Nastaliq style. Font families for the card. | Joined letters and direction |
