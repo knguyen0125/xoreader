@@ -1,5 +1,6 @@
 #include "SdCardFontSystem.h"
 #if XO_ENGINE
+#include "activities/reader/XoScriptFonts.h"
 #include "activities/reader/XoUiFont.h"
 #endif
 
@@ -171,7 +172,11 @@ void SdCardFontSystem::begin(GfxRenderer& renderer, const EpdFontFamily& small, 
   builtinUiFonts_[0] = &small;
   builtinUiFonts_[1] = &ui10;
   builtinUiFonts_[2] = &ui12;
+#if XO_ENGINE && !CROSSPOINT_VECTOR_FONTS
+  registry_.discoverFast();  // at each start: the list of the last time
+#else
   refreshRegistry();
+#endif
   renderer_ = &renderer;
   cpfontVariants_.reserve(MAX_CPFONT_VARIANTS);
 #if CROSSPOINT_VECTOR_FONTS
@@ -251,6 +256,11 @@ void SdCardFontSystem::refreshIfDirty() {
 void SdCardFontSystem::refreshRegistry() {
 #if CROSSPOINT_VECTOR_FONTS
   scanSavedFamilies(/*automaticRetry=*/false);
+#elif XO_ENGINE
+  // A folder can have other files, with the same name: look into each one.
+  SdCardFontRegistry::forgetList();
+  registry_.discoverFast();
+  xoScripts::checkAgain();
 #else
   registry_.discover();
 #endif

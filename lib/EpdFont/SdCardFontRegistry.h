@@ -86,6 +86,13 @@ class SdCardFontRegistry {
 #else
   bool discover();
 #endif
+#if XO_ENGINE && !CROSSPOINT_VECTOR_FONTS
+  // XOReader: discover() without a look into each folder, when the names in the font
+  // folders are the ones of the last time (XoFontList.h). A change inside a folder
+  // needs forgetList() and discover().
+  bool discoverFast();
+  static void forgetList();
+#endif
 
   const std::vector<SdCardFontFamilyInfo>& getFamilies() const { return families_; }
   const SdCardFontFamilyInfo* findFamily(std::string_view name) const;
@@ -124,5 +131,9 @@ class SdCardFontRegistry {
 #else
   static void scanDirectory(const char* dirPath, SdCardFontFamilyInfo& family);
   void scanRoot(const char* rootPath);
+#endif
+#if XO_ENGINE && !CROSSPOINT_VECTOR_FONTS
+  uint32_t namesPrint() const;  // of the names in the font folders
+  void keepList(uint32_t print) const;
 #endif
 };

@@ -43,11 +43,17 @@ struct WordList {
   uint32_t bytes = 0;
 } gWords[freeink::book::indicText::kScripts];
 bool gPrintKnown = false;  // print()
+bool gWordsFresh = false;  // read since the last question of print()
+uint32_t gSeen = 0;        // the names of the families at the last look
+// check()
+bool gChecked = false;
+size_t gCheckAt = 0;
 
 std::string dirOf(const SdCardFontFamilyInfo& family) { return std::string(family.root) + "/" + family.name; }
 
 // The word lists that all fonts share: /fonts/words/khmer.words.
 void readWords() {
+  gWordsFresh = true;
   for (int k = 0; k < freeink::book::indicText::kScripts; ++k) {
     gWords[k] = {};
     if (!freeink::book::indicText::noSpaces(k)) continue;
@@ -157,6 +163,29 @@ void readChoice() {
   }
 }
 
+// Reads what a font has, unless it is still the file of `old`. True: something new. A
+// family without a font gets an entry too (0 bytes), or each start would look again.
+bool look(const SdCardFontFamilyInfo& family, Cover* c, const Cover* old) {
+  HalFile f = firstFile(family);
+  c->bytes = f ? static_cast<uint32_t>(f.fileSize()) : 0;
+  c->kinds = 0;
+  if (old != nullptr && old->bytes == c->bytes) {
+    c->kinds = old->kinds;
+    return false;
+  }
+  if (f) {
+#if XO_CPFONT
+    c->kinds = family.vector ? kindsOfTtf(f) : kindsOfCpfont(f);
+#else
+    c->kinds = kindsOfTtf(f);
+#endif
+  }
+  LOG_INF("XO", "[FONT] %s has the kinds %05x", family.name.c_str(), static_cast<unsigned>(c->kinds));
+  return true;
+}
+
+void writeCovers();
+
 void read() {
   const auto& families = sdFontSystem.registry().getFamilies();
   if (!gRead) {
@@ -173,34 +202,30 @@ void read() {
   }
   // A new family, or another file with its name.
   bool changed = false;
-  static uint32_t seen = 0;
   uint32_t now = static_cast<uint32_t>(families.size()) + 1;
   for (const auto& family : families) now = hashOf(family.name, now);
-  if (now == seen) return;
-  seen = now;
+  if (now == gSeen) return;
+  gSeen = now;
   std::vector<Cover> covers;
   covers.reserve(families.size());
   for (const auto& family : families) {
-    HalFile f = firstFile(family);
-    if (!f) continue;
-    Cover c{hashOf(dirOf(family)), static_cast<uint32_t>(f.fileSize()), 0};
-    const auto old = std::find_if(gCovers.begin(), gCovers.end(), [&](const Cover& o) { return o.name == c.name && o.bytes == c.bytes; });
+    const uint32_t name = hashOf(dirOf(family));
+    const auto old = std::find_if(gCovers.begin(), gCovers.end(), [&](const Cover& o) { return o.name == name; });
+    // To open a font takes 35 ms. check() looks at the ones that have an entry.
     if (old != gCovers.end()) {
-      c.kinds = old->kinds;
-    } else {
-      #if XO_CPFONT
-      c.kinds = family.vector ? kindsOfTtf(f) : kindsOfCpfont(f);
-#else
-      c.kinds = kindsOfTtf(f);
-#endif
-      changed = true;
-      LOG_INF("XO", "[FONT] %s has the kinds %05x", family.name.c_str(), static_cast<unsigned>(c.kinds));
+      covers.push_back(*old);
+      continue;
     }
+    Cover c{name, 0, 0};
+    changed = look(family, &c, nullptr) || changed;
     covers.push_back(c);
   }
   changed = changed || covers.size() != gCovers.size();
   gCovers = std::move(covers);
-  if (!changed) return;
+  if (changed) writeCovers();
+}
+
+void writeCovers() {
   Storage.ensureDirectoryExists(kFolder);
   HalFile f = Storage.open(kCoverFile, O_WRONLY | O_CREAT | O_TRUNC);
   const uint32_t head[2] = {kCoverVersion, static_cast<uint32_t>(gCovers.size())};
@@ -335,11 +360,68 @@ Font fontFor(const int kind, const std::string& mainDir) {
   return {};
 }
 
+void checkAgain() {
+  gChecked = false;
+  gCheckAt = 0;
+  gWordsFresh = false;
+  gPrintKnown = false;
+}
+
+bool check(const std::function<bool()>& stop) {
+  if (gChecked) return true;
+  read();
+  const auto& families = sdFontSystem.registry().getFamilies();
+  bool changed = false, gone = false;
+  const uint32_t t0 = millis();
+  for (; gCheckAt < families.size() && !stop(); ++gCheckAt) {
+    const uint32_t name = hashOf(dirOf(families[gCheckAt]));
+    const auto old = std::find_if(gCovers.begin(), gCovers.end(), [&](const Cover& o) { return o.name == name; });
+    if (old == gCovers.end()) continue;
+    Cover c{name, 0, 0};
+    if (!look(families[gCheckAt], &c, &*old)) continue;
+    gone = gone || c.bytes == 0 || old->bytes == 0;
+    *old = c;
+    changed = true;
+  }
+  bool done = gCheckAt >= families.size();
+  if (done) {
+    // A folder that had no font at the last look.
+    for (const char* root : {SdCardFontRegistry::FONTS_DIR_HIDDEN, SdCardFontRegistry::FONTS_DIR_VISIBLE}) {
+      std::vector<std::string> others;
+      HalFile dir = Storage.open(root, O_RDONLY);
+      if (!dir || !dir.isDirectory()) continue;
+      for (HalFile f = dir.openNextFile(); f && done; f = dir.openNextFile()) {
+        char name[SdCardFontRegistry::FAMILY_NAME_CAPACITY] = {};
+        f.getName(name, sizeof(name));
+        if (f.isDirectory() && name[0] != '.' && name[0] != '_' && strcmp(name, "words") != 0 && sdFontSystem.registry().findFamily(name) == nullptr) {
+          others.push_back(name);
+        }
+        done = !stop();
+      }
+      for (const std::string& name : others) {
+        if (done && !xoTtf::regularFile(std::string(root) + "/" + name).empty()) gone = true;
+      }
+    }
+  }
+  if (changed) {
+    gPrintKnown = false;
+    writeCovers();
+  }
+  if (gone) sdFontSystem.markRegistryDirty();  // the next book gets the new list
+  if (done) {
+    gChecked = true;
+    LOG_INF("XO", "[FONT] %u families checked%s, the last part %u ms", static_cast<unsigned>(families.size()), changed || gone ? ", with changes" : "",
+            static_cast<unsigned>(millis() - t0));
+  }
+  return done;
+}
+
 uint32_t print(const std::string& mainDir, const bool again) {
   static std::string lastDir;
   static uint32_t last = 0;
   if (gPrintKnown && !again && lastDir == mainDir) return last;
-  if (again) readWords();
+  if (again && !gWordsFresh) readWords();
+  gWordsFresh = false;
   uint32_t h = 2166136261u;
   for (const WordList& w : gWords) h = (h ^ w.bytes) * 16777619u;
   for (int k = 0; k < kinds::kKinds; ++k) {

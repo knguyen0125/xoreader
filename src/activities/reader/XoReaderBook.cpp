@@ -945,7 +945,7 @@ bool XoReaderBook::prepareAhead(GfxRenderer& renderer, const size_t current, con
     *usedScreen = true;
     done = joinFonts(renderer, stop);
   }
-  return done;
+  return done && xoScripts::check(stop);
 }
 
 namespace {

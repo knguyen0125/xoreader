@@ -205,7 +205,8 @@ void XoTextSettingsActivity::onEnter() {
     }
   }
   {
-    RenderLock lock;  // the first time, it reads each font on the card
+    RenderLock lock;  // it reads each new font on the card
+    sdFontSystem.refreshIfDirty();
     readFamilies();
     readSizes();
     rebuildRows();

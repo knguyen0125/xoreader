@@ -2,6 +2,8 @@
 
 #if XO_ENGINE
 #include <TtfNames.h>
+
+#include "XoFontList.h"
 #endif
 
 #if CROSSPOINT_VECTOR_FONTS
@@ -657,6 +659,78 @@ bool SdCardFontRegistry::discover() {
   LOG_DBG("SDREG", "Discovery complete: %d families", static_cast<int>(families_.size()));
   return !families_.empty();
 }
+
+#if XO_ENGINE && !CROSSPOINT_VECTOR_FONTS
+namespace {
+constexpr const char* kListFile = "/.crosspoint/xo/fontlist.bin";
+}
+
+uint32_t SdCardFontRegistry::namesPrint() const {
+  xo::FontList::Print print;
+  char name[FAMILY_NAME_CAPACITY];
+  for (uint8_t r = 0; r < 2; ++r) {
+    print.root(r);
+    HalFile root = Storage.open(r == 0 ? FONTS_DIR_HIDDEN : FONTS_DIR_VISIBLE);
+    if (!root || !root.isDirectory()) continue;
+    for (HalFile entry = root.openNextFile(); entry; entry = root.openNextFile()) {
+      entry.getName(name, sizeof(name));
+      if (name[0] == '.' || name[0] == '_') continue;
+      const bool folder = entry.isDirectory();
+      print.entry(name, folder, folder ? 0 : static_cast<uint32_t>(entry.fileSize()));
+    }
+  }
+  return print.value();
+}
+
+void SdCardFontRegistry::keepList(const uint32_t print) const {
+#if !XO_CPFONT  // a .cpfont family needs the names of its files
+  std::vector<xo::FontList::Family> list;
+  list.reserve(families_.size());
+  for (const auto& f : families_) list.push_back({f.name, static_cast<uint8_t>(f.root == FONTS_DIR_HIDDEN ? 0 : 1), f.loose});
+  const std::string bytes = xo::FontList::write(list, print);
+  Storage.ensureDirectoryExists("/.crosspoint/xo");
+  HalFile f = Storage.open(kListFile, O_WRONLY | O_CREAT | O_TRUNC);
+  if (!f || f.write(bytes.data(), bytes.size()) != bytes.size()) LOG_ERR("SDREG", "%s cannot be written", kListFile);
+#endif
+}
+
+void SdCardFontRegistry::forgetList() { Storage.remove(kListFile); }
+
+bool SdCardFontRegistry::discoverFast() {
+#if XO_CPFONT
+  return discover();
+#endif
+  const uint32_t print = namesPrint();
+  std::vector<xo::FontList::Family> list;
+  {
+    HalFile f = Storage.open(kListFile, O_RDONLY);
+    std::string bytes;
+    if (f && f.fileSize() <= xo::FontList::kMostBytes) {
+      bytes.resize(f.fileSize());
+      if (f.read(bytes.data(), bytes.size()) != static_cast<int>(bytes.size())) bytes.clear();
+    }
+    if (!xo::FontList::read(bytes, print, &list)) {
+      if (f) f.close();
+      const bool any = discover();
+      keepList(print);
+      return any;
+    }
+  }
+  families_.clear();
+  families_.reserve(list.size());
+  for (auto& from : list) {
+    SdCardFontFamilyInfo family;
+    family.name = std::move(from.name);
+    family.root = from.root == 0 ? FONTS_DIR_HIDDEN : FONTS_DIR_VISIBLE;
+    family.vector = true;
+    family.loose = from.loose;
+    family.files.emplace_back();  // one entry: the family is not empty
+    families_.push_back(std::move(family));
+  }
+  LOG_DBG("SDREG", "Font list: %d families", static_cast<int>(families_.size()));
+  return !families_.empty();
+}
+#endif
 
 const char* SdCardFontRegistry::findFamilyRoot(const char* familyName) {
   if (!familyName || !*familyName) return nullptr;

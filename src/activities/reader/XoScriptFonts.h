@@ -8,6 +8,7 @@
 #if XO_ENGINE
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -41,6 +42,13 @@ std::string words(int kind, uint32_t* bytes);
 // A font that cannot be used: until the next start nobody asks for it again.
 void giveUp(const std::string& dir, bool untilNextBook = false);
 void nextBook();  // the fonts that the reader did not wait for get a new chance
+
+// What the fonts have is read from them once, and a start takes it from a file. So a
+// font that somebody replaced under its old name is found here, in the background: one
+// family after the other. True: nothing is left to do. A change of the families shows
+// when the next book opens.
+bool check(const std::function<bool()>& stop);
+void checkAgain();  // the fonts on the card changed while the X4 is on
 
 }  // namespace xoScripts
 
