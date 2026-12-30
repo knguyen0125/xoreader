@@ -409,7 +409,10 @@ uint32_t PageRenderer::renderText(const Page& page, FontChain& fonts, const Fram
     // XOReader: the letters of a word take their pixels together (WordPlaces.h).
     const bool together = fine != nullptr && !run.rtl && !run.combine && !page.vertical && run.letterSpacingQ != kShapedRun;
     const auto pixelOf = [](int32_t p16) { return p16 >= 0 ? (p16 + 8) >> 4 : -((-p16 + 8) >> 4); };
-    const auto inWord = [](uint32_t cp) { return cp > 0x20 && cp != 0xA0 && !(cp >= 0x0300 && cp <= 0x036F) && cp < 0x2E80; };
+    // Small capitals, old-style figures and ligatures have private characters (FigureBlock.h).
+    const auto inWord = [](uint32_t cp) {
+      return cp < 0x2E80 ? cp > 0x20 && cp != 0xA0 && !(cp >= 0x0300 && cp <= 0x036F) : (cp >= 0xE800 && cp < 0xEC80) || (cp >= 0xFB00 && cp < 0xFB07);
+    };
     WordPlaces places;
     uint32_t placed = 0;
     // From the letter `cp` before `at` on: the pen is at its place.
