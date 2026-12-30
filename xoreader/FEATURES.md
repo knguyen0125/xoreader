@@ -71,6 +71,8 @@ The X4 reads TTF and OTF fonts directly. It draws each letter once, and keeps it
 
 **The built-in Noto Sans has everything of this table except the letters of other scripts.** Chinese, Hebrew, Khmer and the others need a font on the SD card.
 
+Any other TTF font can be copied: all 2,073 families of Google Fonts with letters were tested. A new font needs up to about 30 seconds once, and Back ends this wait. A font that cannot be used gives a message, and the font before stays.
+
 Variable OTF fonts (`CFF2`) and collections (`.ttc`) do not work.
 
 ## 4. Notes open over the page

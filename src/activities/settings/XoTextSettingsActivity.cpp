@@ -698,6 +698,8 @@ void XoTextSettingsActivity::activateIndex(const int index) {
       if (name == SETTINGS.sdFontFamilyName || name.size() >= sizeof(SETTINGS.sdFontFamilyName)) return;
       {
         RenderLock lock;
+        familyBefore_ = SETTINGS.sdFontFamilyName;
+        mayGoBack_ = true;
         strcpy(SETTINGS.sdFontFamilyName, name.c_str());
         sdFontSystem.ensureLoaded(renderer, /*retryUnavailable=*/false);  // a size that this family has
         readSizes();
@@ -743,9 +745,21 @@ void XoTextSettingsActivity::layoutSample() {
     const ScriptSample& sample = kScriptSamples[kind];
     text = std::string("<p class=\"script\" xml:lang=\"") + sample.language + "\">" + sample.text + "</p>";
   }
-  for (int round = 0; round < 2; ++round) {
+  for (int round = 0; round < 3; ++round) {
     XoReaderBook* book = sampleBook();
-    if (book == nullptr) return;
+    if (book == nullptr && !mayGoBack_) return;
+    // The new font cannot be used, or Back ended the wait: the one before stays.
+    if (mayGoBack_ && (book == nullptr || book->fontFailed())) {
+      mayGoBack_ = false;
+      XoReaderBook::close();
+      strlcpy(SETTINGS.sdFontFamilyName, familyBefore_.c_str(), sizeof(SETTINGS.sdFontFamilyName));
+      sdFontSystem.ensureLoaded(renderer, /*retryUnavailable=*/false);
+      readSizes();
+      SETTINGS.saveToFile();
+      rowsStale_ = true;
+      continue;
+    }
+    mayGoBack_ = false;
     if (book->hasWeights() != hasWeights_) {
       hasWeights_ = book->hasWeights();
       rowsStale_ = true;

@@ -52,8 +52,15 @@ int16_t TtfLayoutTables::value(uint32_t at, uint32_t record, uint32_t deviceAt, 
   const int16_t v = t_.i16(at);
   if (deviceAt == 0 || !changes_.ready()) return v;
   const uint32_t device = t_.u16(record + deviceAt);
-  if (device == 0 || t_.u16(base + device + 4) != 0x8000) return v;  // not a table of variations
-  return static_cast<int16_t>(v + changes_.of(t_.u16(base + device), t_.u16(base + device + 2)));
+  if (device == 0) return v;
+  const uint32_t place = base + device;
+  if (!known_) known_.reset(new (std::nothrow) Change[kChanges]);
+  Change* k = known_ ? &known_[(place * 0x9E3779B1u) >> 22] : nullptr;
+  if (k != nullptr && k->at == place) return static_cast<int16_t>(v + k->value);
+  // 0x8000: a table of variations.
+  const int32_t change = t_.u16(place + 4) == 0x8000 ? changes_.of(t_.u16(place), t_.u16(place + 2)) : 0;
+  if (k != nullptr) *k = {place, change};
+  return static_cast<int16_t>(v + change);
 }
 
 void TtfLayoutTables::markPairs(uint32_t at, uint32_t valueBytes, uint8_t* bits) {
@@ -91,11 +98,41 @@ void TtfLayoutTables::markPairs(uint32_t at, uint32_t valueBytes, uint8_t* bits)
 
 bool TtfLayoutTables::kerning(std::vector<KernChar>& chars, uint32_t scale16, uint32_t upem,
                               const std::function<bool(const void*, uint32_t)>& put, Kerning* out,
-                              const std::function<void(uint32_t, uint32_t)>& progress) {
+                              const std::function<bool(uint32_t, uint32_t)>& progress, uint8_t* effort, const std::function<size_t()>& room) {
+  uint32_t length = 0;
+  if (gpos_ != 0) t_.table("GPOS", &length);
+  if (length > 700 * 1024 && *effort < kCommon) *effort = kCommon;  // only to read all of it takes too long
+  for (; *effort < kNoPairs; ++*effort) {
+    if (*effort >= kCommon) {
+      const auto unwanted = [&](const KernChar& c) {
+        const uint32_t letter = isSmallCap(c.cp) ? smallCapsBlock::kLetters[c.cp - smallCapsBlock::PUA_BASE] : c.cp;
+        return *effort == kCommon ? !isCommon(letter) : letter >= 0x100 && !(letter >= 0x2010 && letter <= 0x2026) && !(letter >= 0xFB00 && letter <= 0xFB06);
+      };
+      chars.erase(std::remove_if(chars.begin(), chars.end(), unwanted), chars.end());
+      chars.shrink_to_fit();
+    }
+    const Pairs result = tryKerning(chars, scale16, upem, put, out, progress, *effort, room);
+    known_.reset();
+    if (result != Pairs::TooMuch) return result == Pairs::Done;
+  }
   *out = {};
-  if (gpos_ != 0) {
+  return !t_.failed();
+}
+
+TtfLayoutTables::Pairs TtfLayoutTables::tryKerning(std::vector<KernChar>& chars, uint32_t scale16, uint32_t upem,
+                                                   const std::function<bool(const void*, uint32_t)>& put, Kerning* out,
+                                                   const std::function<bool(uint32_t, uint32_t)>& progress, uint8_t effort, const std::function<size_t()>& room) {
+  *out = {};
+  // The most reads for this try. Four styles, and the letters before: about 30 s on the X4.
+  constexpr uint32_t kMostReads = 6000;
+  const uint32_t readsBefore = t_.reads();
+  const auto tooSlow = [&](uint32_t done, uint32_t all) {
+    const uint32_t reads = t_.reads() - readsBefore;
+    return reads > kMostReads || (done >= 48 && done < all && reads > 1500 && static_cast<uint64_t>(reads) * all / done > kMostReads);
+  };
+  if (gpos_ != 0 && effort < kCommon) {
     std::unique_ptr<uint8_t[]> bits_(new (std::nothrow) uint8_t[8192]());
-    if (!bits_) return false;
+    if (!bits_) return Pairs::TooMuch;
     bool any = false;
     for (const uint16_t lookup : lookups(true, {"kern"})) {
       uint32_t l = 0;
@@ -104,6 +141,7 @@ bool TtfLayoutTables::kerning(std::vector<KernChar>& chars, uint32_t scale16, ui
         if (s.type != 2) continue;
         any = true;
         markPairs(s.at, 2 * bits(t_.u16(s.at + 4)) + 2 * bits(t_.u16(s.at + 6)), bits_.get());
+        if (tooSlow(0, 1)) return Pairs::TooMuch;
       }
     }
     if (any) {
@@ -114,7 +152,7 @@ bool TtfLayoutTables::kerning(std::vector<KernChar>& chars, uint32_t scale16, ui
   const uint32_t n = static_cast<uint32_t>(chars.size());
   // The pair subtables of the feature, by lookup.
   constexpr uint16_t kNot = 0xFFFF;
-  struct Pairs {
+  struct PairTable {
     uint32_t at, coverage;
     uint16_t lookup, size1, size2, advance, format;
     uint16_t device = 0;  // where the change of the advance is in a value; 0: none
@@ -126,7 +164,9 @@ bool TtfLayoutTables::kerning(std::vector<KernChar>& chars, uint32_t scale16, ui
     uint32_t class1 = 0, class2 = 0;
     uint16_t count1 = 0, count2 = 0;
   };
-  std::vector<Pairs> tables;
+  // 27 bytes for a letter in the lists below, and 40 KB for the classes of 255 x 255 values.
+  if (room && room() < n * 27u + 8u * 255u + 8192u) return Pairs::TooMuch;
+  std::vector<PairTable> tables;
   if (gpos_ != 0) {
     for (const uint16_t lookup : lookups(true, {"kern"})) {
       uint32_t l = 0;
@@ -134,7 +174,9 @@ bool TtfLayoutTables::kerning(std::vector<KernChar>& chars, uint32_t scale16, ui
         const Subtable s = subtable(true, l, k);
         if (s.type != 2) continue;
         const uint16_t f1 = t_.u16(s.at + 4), f2 = t_.u16(s.at + 6);
-        Pairs p;
+        PairTable p;
+        if (room && room() < n * 30u + 14u * 1024u) return Pairs::TooMuch;
+        if (tooSlow(0, 1)) return Pairs::TooMuch;
         p.at = s.at;
         p.coverage = s.at + t_.u16(s.at + 2);
         p.lookup = lookup;
@@ -142,7 +184,7 @@ bool TtfLayoutTables::kerning(std::vector<KernChar>& chars, uint32_t scale16, ui
         p.size2 = static_cast<uint16_t>(2 * bits(f2));
         p.advance = (f1 & 4) != 0 ? static_cast<uint16_t>(2 * bits(f1 & 3)) : 0xFFFF;  // where the advance is in a value
         p.format = t_.u16(s.at);
-        if ((f1 & 0x44) == 0x44) p.device = static_cast<uint16_t>(2 * bits(f1 & 0x3F));
+        if ((f1 & 0x44) == 0x44 && effort == kExact) p.device = static_cast<uint16_t>(2 * bits(f1 & 0x3F));
         if (p.format == 2) {
           p.class1 = s.at + t_.u16(s.at + 8);
           p.class2 = s.at + t_.u16(s.at + 10);
@@ -150,14 +192,14 @@ bool TtfLayoutTables::kerning(std::vector<KernChar>& chars, uint32_t scale16, ui
           p.count2 = t_.u16(s.at + 14);
           if (p.count2 > 255) continue;  // no font has so many
           p.classes.reset(new (std::nothrow) uint8_t[n]);
-          if (!p.classes) return false;
+          if (!p.classes) return Pairs::TooMuch;
           for (uint32_t i = 0; i < n; ++i) p.classes[i] = static_cast<uint8_t>(std::min<uint32_t>(classOf(p.class2, chars[i].glyph), 255));
           p.values.resize(256);
         } else if (p.format != 1) {
           continue;
         }
         p.lefts.reset(new (std::nothrow) uint16_t[n]);
-        if (!p.lefts) return false;
+        if (!p.lefts) return Pairs::TooMuch;
         for (uint32_t i = 0; i < n; ++i) {
           const int32_t at = coverage(p.coverage, chars[i].glyph);
           p.lefts[i] = at < 0 ? kNot : static_cast<uint16_t>(at);
@@ -169,8 +211,8 @@ bool TtfLayoutTables::kerning(std::vector<KernChar>& chars, uint32_t scale16, ui
       }
     }
   }
-  if (t_.failed()) return false;
-  if (n == 0 || (tables.empty() && kern_ == 0)) return true;
+  if (t_.failed()) return Pairs::Failed;
+  if (n == 0 || (tables.empty() && kern_ == 0)) return Pairs::Done;
 
   // Characters by glyph, for the lists of pairs.
   std::vector<uint16_t> byGlyph(n);
@@ -202,7 +244,7 @@ bool TtfLayoutTables::kerning(std::vector<KernChar>& chars, uint32_t scale16, ui
     std::fill(row.begin(), row.end(), 0);
     bool any = false;
     for (size_t k = 0; k < tables.size(); ++k) {
-      Pairs& p = tables[k];
+      PairTable& p = tables[k];
       if (k == 0 || tables[k - 1].lookup != p.lookup) std::fill(done.begin(), done.end(), 0);
       const uint16_t index = p.lefts[l];
       if (index == kNot) continue;
@@ -277,10 +319,10 @@ bool TtfLayoutTables::kerning(std::vector<KernChar>& chars, uint32_t scale16, ui
   std::vector<uint16_t> order(n);
   for (uint32_t i = 0; i < n; ++i) order[i] = static_cast<uint16_t>(i);
   const auto compare = [&](uint16_t a, uint16_t b) -> int {
-    for (const Pairs& p : tables) {
+    for (const PairTable& p : tables) {
       if (p.format == 2 && p.lefts[a] != p.lefts[b]) return p.lefts[a] < p.lefts[b] ? -1 : 1;
     }
-    for (const Pairs& p : tables) {
+    for (const PairTable& p : tables) {
       if (p.format == 1 && p.lefts[a] != p.lefts[b]) return p.lefts[a] < p.lefts[b] ? -1 : 1;
     }
     return kinds[a] != kinds[b] ? (kinds[a] < kinds[b] ? -1 : 1) : 0;
@@ -299,13 +341,14 @@ bool TtfLayoutTables::kerning(std::vector<KernChar>& chars, uint32_t scale16, ui
       bool fits = true;
       for (uint32_t k = 0; k < n && fits; ++k) {
         const uint32_t i = order[k];
-        if ((k & 63) == 0) progress(k, n);
+        if ((k & 15) == 0 && !progress(k, n)) return Pairs::Failed;  // the reader does not wait
+        if (tooSlow(k, n)) return Pairs::TooMuch;
         if (k > 0 && !tables.empty() && compare(order[k - 1], order[k]) == 0) {
           leftClass[i] = leftClass[order[k - 1]];
           continue;
         }
         if (!makeRow(i)) continue;
-        if (t_.failed()) return false;
+        if (t_.failed()) return Pairs::Failed;
         Hash h;
         for (uint32_t c = 0; c < n; ++c) {
           if (row[c] != 0) h.add(c << 16 | static_cast<uint16_t>(row[c]));
@@ -347,7 +390,7 @@ bool TtfLayoutTables::kerning(std::vector<KernChar>& chars, uint32_t scale16, ui
     }
     if (made) break;
   }
-  if (!made) return !t_.failed();  // too many classes: no kerning
+  if (!made) return t_.failed() ? Pairs::Failed : Pairs::Done;  // too many classes: no kerning
 
   for (int side = 0; side < 2; ++side) {
     const std::vector<uint8_t>& classes = side == 0 ? leftClass : rightClass;
@@ -355,7 +398,7 @@ bool TtfLayoutTables::kerning(std::vector<KernChar>& chars, uint32_t scale16, ui
     for (uint32_t i = 0; i < n; ++i) {
       if (classes[i] == 0) continue;
       const uint8_t e[3] = {static_cast<uint8_t>(chars[i].cp), static_cast<uint8_t>(chars[i].cp >> 8), classes[i]};
-      if (!put(e, 3)) return false;
+      if (!put(e, 3)) return Pairs::Failed;
       ++count;
     }
   }
@@ -365,9 +408,9 @@ bool TtfLayoutTables::kerning(std::vector<KernChar>& chars, uint32_t scale16, ui
   for (const uint16_t l : firstLeft) {
     makeRow(l);
     for (size_t r = 0; r < firstRight.size(); ++r) values[r] = row[firstRight[r]];
-    if (!put(values.data(), static_cast<uint32_t>(values.size() * 2))) return false;
+    if (!put(values.data(), static_cast<uint32_t>(values.size() * 2))) return Pairs::Failed;
   }
-  return !t_.failed();
+  return t_.failed() ? Pairs::Failed : Pairs::Done;
 }
 
 }  // namespace xo

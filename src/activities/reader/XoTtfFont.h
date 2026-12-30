@@ -23,6 +23,11 @@ inline constexpr const char* kBuiltIn = "flash:";
 
 // Makes the index of a family that is new, with a message. It takes some
 // seconds, once. To call before the engine takes its memory.
+// Back stops it (stopIndex, from the main loop). Then there is no index, and the
+// next opening tries again. A font that stopped the X4 two times is not tried again.
+bool makingIndex();
+void stopIndex();
+bool indexStopped();  // the last one ended this way
 void makeIndexIfNew(const std::string& fontDir, const xo::TtfFamily::Weights& weights, GfxRenderer& renderer);
 // The index exists: open() needs little memory and time.
 bool ready(const std::string& fontDir, const xo::TtfFamily::Weights& weights, GfxRenderer& renderer);

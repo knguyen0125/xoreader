@@ -42,6 +42,7 @@ class TtfPages {
   int16_t i16(uint32_t at) { return static_cast<int16_t>(u16(at)); }
   uint32_t u32(uint32_t at) { return static_cast<uint32_t>(u16(at)) << 16 | u16(at + 2); }
   bool failed() const { return failed_; }
+  uint32_t reads() const { return reads_; }  // of the file: 0.8 ms each on the card
   // The place of a table; 0: the font does not have it.
   uint32_t table(const char* tag, uint32_t* length = nullptr);
 
@@ -54,9 +55,10 @@ class TtfPages {
   const uint8_t* last_ = nullptr;
   std::unique_ptr<uint8_t[]> own_;
   uint8_t* data_ = nullptr;
-  std::unique_ptr<uint16_t[]> tags_;  // page number + 1; two places for each page, the older one goes
+  std::unique_ptr<uint32_t[]> tags_;  // page number + 1; two places for each page, the older one goes
   std::unique_ptr<uint8_t[]> older_;
   bool failed_ = false;
+  uint32_t reads_ = 0;
 };
 
 // All characters of a font in ascending order.
@@ -126,14 +128,28 @@ class TtfLayoutTables {
   // For a variable font: the kerning at this place.
   void setPlace(const TtfPlace& place);
   // `chars` loses the characters that no rule names.
+  // A font can have two million bytes of pairs, and each read of the card takes
+  // 0.8 ms. `effort` says how much of them to take: first all; with too many reads
+  // or too little memory the next step. The caller keeps it for the next style.
+  enum Effort : uint8_t {
+    kExact,     // all letters, the values of a variable font at its weight
+    kPlain,     // all letters, the values of its normal weight
+    kCommon,    // the letters of most books
+    kBasic,     // the letters of English
+    kNoPairs,
+  };
+  // `room`: bytes that the lists may take; nullptr: enough.
   bool kerning(std::vector<KernChar>& chars, uint32_t scale16, uint32_t upem, const std::function<bool(const void*, uint32_t)>& put,
-               Kerning* out, const std::function<void(uint32_t, uint32_t)>& progress);
+               Kerning* out, const std::function<bool(uint32_t, uint32_t)>& progress, uint8_t* effort, const std::function<size_t()>& room);
 
  private:
   struct Subtable {
     uint32_t at;
     uint16_t type;
   };
+  enum class Pairs : uint8_t { Done, Failed, TooMuch };
+  Pairs tryKerning(std::vector<KernChar>& chars, uint32_t scale16, uint32_t upem, const std::function<bool(const void*, uint32_t)>& put, Kerning* out,
+                   const std::function<bool(uint32_t, uint32_t)>& progress, uint8_t effort, const std::function<size_t()>& room);
   uint32_t subtableCount(uint32_t table, uint16_t lookup, uint32_t* list);
   Subtable subtable(bool gpos, uint32_t lookupAt, uint32_t index);
   int32_t coverage(uint32_t at, uint16_t glyph);
@@ -143,6 +159,14 @@ class TtfLayoutTables {
   TtfPages& t_;
   uint32_t gsub_ = 0, gpos_ = 0, kern_ = 0;
   TtfChanges<TtfPages> changes_;
+  // The changes of a variable font that were read last, by the place of their
+  // table: many pairs share one.
+  struct Change {
+    uint32_t at = 0;
+    int32_t value = 0;
+  };
+  static constexpr uint32_t kChanges = 1024;
+  std::unique_ptr<Change[]> known_;
   // The value at `at`, with its change in the table at `device` + the number there.
   int16_t value(uint32_t at, uint32_t record, uint32_t deviceAt, uint32_t base);
 };

@@ -15,17 +15,31 @@
 #include "host_ttf.h"
 #include <text/LetterKinds.h>
 
-// The most memory in use at a time, for the X4 (pointers have 8 bytes here).
-static size_t gNow = 0, gPeak = 0;
-void* operator new(size_t n) {
+// The memory in use, and the most of it. gMost: what the X4 has, while an index is
+// made. More fails there: std::nothrow gives nullptr, and all others stop the X4.
+// Pointers have 8 bytes here, so the test is a little harder than the X4.
+static size_t gNow = 0, gPeak = 0, gBase = 0, gMost = SIZE_MAX;
+static bool gRefused = false;
+void* operator new(size_t n, const std::nothrow_t&) noexcept {
+  if (gMost != SIZE_MAX && gNow + n > gBase + gMost) {
+    gRefused = true;
+    return nullptr;
+  }
   auto* p = static_cast<size_t*>(malloc(n + 16));
   *p = n;
   if ((gNow += n) > gPeak) gPeak = gNow;
   return reinterpret_cast<char*>(p) + 16;
 }
-void* operator new(size_t n, const std::nothrow_t&) noexcept { return operator new(n); }
+void* operator new(size_t n) {
+  void* p = operator new(n, std::nothrow);
+  if (p == nullptr) {
+    fprintf(stderr, "OUT OF MEMORY: %zu bytes, %zu in use\n", n, gNow - gBase);
+    _Exit(9);
+  }
+  return p;
+}
 void* operator new[](size_t n) { return operator new(n); }
-void* operator new[](size_t n, const std::nothrow_t&) noexcept { return operator new(n); }
+void* operator new[](size_t n, const std::nothrow_t& t) noexcept { return operator new(n, t); }
 void operator delete(void* p) noexcept {
   if (p == nullptr) return;
   auto* q = reinterpret_cast<size_t*>(static_cast<char*>(p) - 16);
@@ -48,6 +62,11 @@ std::vector<uint8_t> all(FILE* f) {
 
 int main(int argc, char** argv) {
   if (argc < 5) return 2;
+  if (const char* kb = getenv("XO_TTF_MEMORY")) {  // KB, for example 104
+    gBase = gNow;
+    gMost = static_cast<size_t>(atoi(kb)) * 1024;
+    xo::hostMemoryLeft = []() -> size_t { return gBase + gMost > gNow ? gBase + gMost - gNow : 0; };
+  }
   // ttf-dump FOLDER CACHE forms STYLE: "f <region> <vertical> <character> <glyph>", for tests/ttf/forms.py
   if (std::string(argv[3]) == "forms") {
     std::string error;
@@ -91,7 +110,8 @@ int main(int argc, char** argv) {
     fprintf(stderr, "%s\n", error.c_str());
     return 1;
   }
-  fprintf(stderr, "peak %zu KB\n", gPeak / 1024);
+  fprintf(stderr, "peak %zu KB%s\n", (gPeak - gBase) / 1024, gRefused ? ", some memory was refused" : "");
+  gMost = SIZE_MAX;
   const uint16_t px = static_cast<uint16_t>((size * 150 + 36) / 72);
   auto* fine = family.fine();
   auto* face = family.face(static_cast<uint8_t>(style));

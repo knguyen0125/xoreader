@@ -11,11 +11,11 @@ bool TtfPages::open(TtfFile* file, uint32_t pages, uint8_t* block) {
   size_ = file != nullptr ? file->size() : 0;
   failed_ = false;
   lastTag_ = UINT32_MAX;
-  if (size_ < 12 || size_ > 0xFFFE * kPage) return false;
+  if (size_ < 12 || size_ > 256u * 1024 * 1024) return false;
   count_ = std::max<uint32_t>(4, std::min(pages, size_ / kPage + 1)) & ~1u;
   own_.reset(block == nullptr ? new (std::nothrow) uint8_t[count_ * kPage] : nullptr);
   data_ = block != nullptr ? block : own_.get();
-  tags_.reset(new (std::nothrow) uint16_t[count_]());
+  tags_.reset(new (std::nothrow) uint32_t[count_]());
   older_.reset(new (std::nothrow) uint8_t[count_ / 2]());
   if (data_ == nullptr || !tags_ || !older_) return false;
   const uint32_t magic = u32(0);
@@ -36,13 +36,14 @@ const uint8_t* TtfPages::page(uint32_t at) {
   if (tags_[slot] != no + 1) {
     const uint32_t len = std::min(kPage, size_ - no * kPage);
     tags_[slot] = 0;
+    ++reads_;
     if (last_ == p) lastTag_ = UINT32_MAX;
     if (file_->readAt(no * kPage, p, len) != static_cast<int32_t>(len)) {
       failed_ = true;
       return nullptr;
     }
     if (len < kPage) memset(p + len, 0, kPage - len);
-    tags_[slot] = static_cast<uint16_t>(no + 1);
+    tags_[slot] = no + 1;
   }
   lastTag_ = no;
   last_ = p;

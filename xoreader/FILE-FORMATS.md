@@ -237,6 +237,8 @@ A family of TTF or OTF files (ADR 0010, `engine/ttf`). `<folder>` is the hash of
 | `w<text>_<bold>_index.bin` | A variable font: the index for these two weights |
 | `<pt>.bin`, `w<text>_<bold>_<pt>.bin` | The letters of one size that a page needed so far |
 
+**`trying`** exists only while the X4 makes an index: `u32` hash of the names, sizes and times of the font files, `u32` how often the work started and never ended. With 2, the font is not tried again.
+
 **Index.** The header has one sector: `XOTI`, `u32` version, `u32` hash of the names, sizes and times of the font files, `u32` bytes, the weights, the units of an em for each font file, a part for each style (`StyleHead` in `TtfFamily.h`), and a check sum. Then for each style:
 
 1. Letters: `u16` glyph, `u16` width in font units, in the sequence of the characters.

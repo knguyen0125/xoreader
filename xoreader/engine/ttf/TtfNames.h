@@ -54,10 +54,11 @@ inline bool ttfName(const std::string& file, TtfName* out) {
     for (const auto& w : kWords) {
       const size_t n = std::char_traits<char>::length(w.word);
       if (from < n || low.compare(from - n, n, w.word) != 0) continue;
-      // The first word from the end needs a sign before it, or a capital: "Bitter-Bold", "BitterBold", not "Seminormal".
+      // A word needs a sign before it, or a capital: "Bitter-Bold", "BitterBold", not "Seminormal"
+      // and not "Kanit-Regular". Or it stands directly before another one: "ExtraBoldItalic".
       const size_t at = from - n;
       const bool starts = at == 0 || low[at - 1] == '-' || low[at - 1] == '_' || low[at - 1] == ' ' || (name[at] >= 'A' && name[at] <= 'Z');
-      if (!starts && first) continue;
+      if (!starts && (first || from < end)) continue;
       if (w.weight == 0) italic = true;
       if (w.weight == 1 && weight == 700) weight = w.word[0] == 's' || w.word[0] == 'd' ? 600 : 800;  // "Semi Bold"
       if (w.weight == 1 && weight == 300) weight = 200;

@@ -64,6 +64,7 @@ class TtfFamily : public std::enable_shared_from_this<TtfFamily> {
     size_t (*left)() = nullptr;     // free bytes; nullptr: enough
     size_t (*largest)() = nullptr;  // the largest free piece
     uint32_t (*clockUs)() = nullptr;
+    bool (*stop)() = nullptr;  // asked while the index is made: true ends it, without an index
     // While the index is made: a block for the pages of the font (the frame buffer
     // of the X4). Without it they take up to 52 KB of the heap.
     uint8_t* block = nullptr;
@@ -162,6 +163,7 @@ class TtfFamily : public std::enable_shared_from_this<TtfFamily> {
   std::string fileName(const char* name) const;  // each weight has its own files
   bool makeIndex(std::string* error);
   // `ready`: the four styles; the ones before `style` are complete.
+  uint8_t effort_ = 0;  // TtfLayoutTables::Effort, from style to style while the index is made
   void measureStops(StyleHead* head);
   bool makeStyle(TtfFile& out, uint32_t* at, uint32_t style, StyleHead* ready, std::string* error);
   static uint32_t ppemOf(int pt) { return (static_cast<uint32_t>(pt) * 64 * 150 + 36) / 72; }

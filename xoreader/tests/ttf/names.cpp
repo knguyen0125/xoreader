@@ -3,7 +3,19 @@
 
 #include <cstdio>
 
-int main() {
+// With an argument: "FILE NAME" on each line of the input gives "NAME|family|style|weight" (tests/ttf/google-names.py).
+int main(int argc, char** argv) {
+  if (argc > 1) {
+    char line[512];
+    while (fgets(line, sizeof(line), stdin) != nullptr) {
+      std::string file(line);
+      while (!file.empty() && (file.back() == '\n' || file.back() == '\r')) file.pop_back();
+      xo::TtfName n;
+      const bool ok = xo::ttfName(file, &n);
+      printf("%s|%s|%d|%d\n", file.c_str(), ok ? n.family.c_str() : "", ok ? n.style : -1, ok ? n.weight : 0);
+    }
+    return argv[1] == nullptr;
+  }
   struct {
     const char *file, *family;
     int style, weight;
@@ -38,6 +50,9 @@ int main() {
                {"SourceSerif4-BoldIt.otf", "SourceSerif4", 3, 700},
                {"SourceSerif4-SemiboldIt.otf", "SourceSerif4", 3, 600},
                {"Bandit.otf", "Bandit", 0, 400},
+               {"Kanit-Regular.ttf", "Kanit", 0, 400},
+               {"Kanit-ExtraBoldItalic.ttf", "Kanit", 3, 800},
+               {"Moonlight-Bold.ttf", "Moonlight", 1, 700},
                {"-.ttf", "-", 0, 400},
                {"NotoSerif-Regular-Fallback.ttf", "NotoSerif", 0, 400}};
   int bad = 0;

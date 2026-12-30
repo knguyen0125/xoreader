@@ -284,6 +284,8 @@ if [ -d out/indic-fonts/NotoSerifSinhala ] && [ -f out/indic-fonts/NotoSerifKhme
   tests/ttf/parity.sh || fail=1
   tests/ttf/run.sh || fail=1
   c++ -std=c++17 -Iengine/ttf tests/ttf/names.cpp -o build/xo/bin/ttf-names && build/xo/bin/ttf-names || fail=1
+  tests/ttf/any.sh || fail=1
+  [ ! -d out/gf-repo/ofl ] || python3 -I tests/ttf/google-names.py out/gf-repo build/xo/bin/ttf-names || fail=1
   python3 tests/indic/word_ends.py out/indic-fonts/NotoSerifThai out/indic-fonts/NotoSerifLao out/indic-fonts/NotoSerifKhmer out/indic-fonts/NotoSerifMyanmar || fail=1
 else
   echo "   NOT TESTED: no fonts. Build them once: scripts/build-indic-fonts.sh"

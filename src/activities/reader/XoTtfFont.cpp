@@ -2,6 +2,7 @@
 
 #if XO_ENGINE
 
+#include <atomic>
 #include <Arduino.h>
 #include <BuildScratch.h>
 #include <FlashBlobCache.h>
@@ -96,6 +97,8 @@ void addBuiltIn(std::vector<xo::TtfSource>& sources, const bool mono) {
     sources.push_back(std::move(s));
   }
 }
+
+std::atomic<bool> gStopIndex{false}, gMakingIndex{false}, gMayStop{false};
 
 class FlashTtfFile final : public xo::TtfFile {
  public:
@@ -221,6 +224,7 @@ static std::shared_ptr<xo::TtfFamily> openWith(const std::string& fontDir, const
   memory.left = []() -> size_t { return heap_caps_get_free_size(MALLOC_CAP_INTERNAL); };
   memory.largest = []() -> size_t { return heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL); };
   memory.clockUs = []() -> uint32_t { return micros(); };
+  memory.stop = []() { return gStopIndex.load(); };
   memory.block = block;
   memory.blockBytes = static_cast<uint32_t>(blockBytes);
   auto storage = std::make_shared<SdTtfStorage>(folderOf(fontDir), renderer);
@@ -272,16 +276,65 @@ uint32_t letters(HalFile& file, const uint32_t* letters, const int count, bool* 
                         static_cast<uint32_t>(file.fileSize()), letters, count, shapes);
 }
 
+bool makingIndex() { return gMakingIndex; }
+void stopIndex() { gStopIndex = gMayStop.load(); }
+bool indexStopped() { return gStopIndex; }
+
+// "trying": the X4 is at work on the index of these fonts. It is still there after a
+// start when the work never ended: the font stopped the X4, or somebody pressed Reset.
+// So a bad font cannot stop each start for ever.
+namespace {
+struct Trying {
+  uint32_t fonts;  // the names, sizes and times of the files: new files get a new chance
+  uint32_t times;
+};
+Trying tried(const std::string& path) {
+  Trying t{};
+  HalFile f = Storage.open(path.c_str(), O_RDONLY);
+  if (!f || f.read(&t, sizeof(t)) != static_cast<int>(sizeof(t))) return Trying{};
+  return t;
+}
+void keep(const std::string& path, const Trying& t) {
+  HalFile f = Storage.open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC);
+  if (!f || f.write(&t, sizeof(t)) != sizeof(t)) LOG_ERR("XO", "[TTF] %s cannot be written", path.c_str());
+}
+uint32_t printOf(const std::vector<xo::TtfSource>& fonts) {
+  uint32_t h = 2166136261u;
+  const auto add = [&h](const void* data, size_t n) {
+    for (size_t i = 0; i < n; ++i) h = (h ^ static_cast<const uint8_t*>(data)[i]) * 16777619u;
+  };
+  for (const auto& f : fonts) add(f.path.data(), f.path.size()), add(&f.size, sizeof(f.size)), add(&f.stamp, sizeof(f.stamp));
+  return h;
+}
+}  // namespace
+
 void makeIndexIfNew(const std::string& fontDir, const xo::TtfFamily::Weights& weights, GfxRenderer& renderer) {
-  if (fontsIn(fontDir).empty() || ready(fontDir, weights, renderer)) return;
+  gStopIndex = false;
+  const std::vector<xo::TtfSource> fonts = fontsIn(fontDir);
+  if (fonts.empty() || ready(fontDir, weights, renderer)) return;
+  const std::string folder = folderOf(fontDir), note = folder + "/trying";
+  Trying t = tried(note);
+  const uint32_t print = printOf(fonts);
+  if (t.fonts != print) t = {print, 0};
+  if (t.times >= 2 && fontDir != kBuiltIn) {
+    LOG_ERR("XO", "[TTF] %s stopped the device %u times: not tried again", fontDir.c_str(), static_cast<unsigned>(t.times));
+    return;
+  }
+  ++t.times;
+  Storage.ensureDirectoryExists(folder.c_str());
+  keep(note, t);
   GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
   // The panel keeps the message: the frame buffer holds the pages of the font.
   GfxRenderer::FrameBufferLoan loan(renderer);
   size_t size = 0;
   uint8_t* block = buildscratch::claim(32 * 1024, &size);
+  gMayStop = fontDir != kBuiltIn;  // there is no other font behind it
+  gMakingIndex = true;
   const auto family = openWith(fontDir, weights, renderer, block, size);
+  gMakingIndex = false;
   if (block != nullptr) buildscratch::release(block);
   loan.end();
+  Storage.remove(note.c_str());  // the X4 came to the end, with an index or without
 }
 
 void log(const xo::TtfFamily* family, const char* what) {

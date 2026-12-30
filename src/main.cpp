@@ -55,6 +55,7 @@
 #include "activities/Activity.h"
 #include "activities/ActivityManager.h"
 #if XO_ENGINE
+#include "activities/reader/XoTtfFont.h"
 #include "activities/reader/XoReaderBook.h"
 #include "activities/reader/XoFontWeights.h"
 #include "activities/reader/XoScriptFonts.h"
@@ -1405,6 +1406,11 @@ void loop() {
     activityManager.requestUpdate();
   }
 
+#if XO_ENGINE
+  // The render task makes the index of a new font, up to 30 s: Back ends the wait.
+  // After all inputs: a remote control and a test key are set above, and update() forgets them.
+  if (xoTtf::makingIndex() && mappedInputManager.wasPressed(MappedInputManager::Button::Back)) xoTtf::stopIndex();
+#endif
   const unsigned long activityStartTime = millis();
   activityManager.loop();
   const unsigned long activityDuration = millis() - activityStartTime;

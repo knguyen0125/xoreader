@@ -154,6 +154,7 @@ class XoReaderBook {
                      const std::function<bool()>& pressed);
   // The page that drawPage drew last has an image.
   bool drawnImages() const { return drawnImages_ && !layout_.dotImages; }
+  bool fontFailed() const { return fontFailed_; }  // Noto Sans is in the place of the selected font
   bool drawnVertical() const { return drawnVertical_; }  // its lines go down, the first one is at the right
   bool drawnToLeft() const { return drawnToLeft_; }  // a page in Hebrew or Arabic
 
@@ -272,6 +273,7 @@ class XoReaderBook {
   uint32_t drawnTextEnd_ = 0;
   bool drawnImages_ = false;
   bool drawnToLeft_ = false;
+  bool fontFailed_ = false;
   bool drawnVertical_ = false;
   bool grayPageOpen_ = false;  // drawPage left the page open for drawPageGrays
   std::vector<Link> links_;

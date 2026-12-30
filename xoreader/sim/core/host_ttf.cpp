@@ -55,6 +55,8 @@ class HostTtfStorage : public TtfStorage {
 
 }  // namespace
 
+size_t (*hostMemoryLeft)() = nullptr;
+
 std::shared_ptr<TtfFamily> openTtfDir(const std::string& dir, const std::string& cacheDir, std::string* error) {
   std::vector<TtfSource> sources;
   DIR* d = opendir(dir.c_str());
@@ -92,6 +94,13 @@ std::shared_ptr<TtfFamily> openTtfDir(const std::string& dir, const std::string&
   if (getenv("XO_TTF_SMALL") != nullptr) {  // as on the X4 when a book opens
     memory.left = []() -> size_t { return 125 * 1024; };
     memory.largest = []() -> size_t { return 90 * 1024; };
+    if (hostMemoryLeft != nullptr) {
+      static uint8_t frame[48000];
+      memory.left = hostMemoryLeft;
+      memory.largest = []() -> size_t { return hostMemoryLeft() * 4 / 5; };
+      memory.block = frame;
+      memory.blockBytes = sizeof(frame);
+    }
   }
   TtfFamily::Weights weights;
   if (const char* w = getenv("XO_TTF_WEIGHT")) weights.text = static_cast<uint16_t>(atoi(w));

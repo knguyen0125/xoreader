@@ -20,7 +20,7 @@ namespace xo {
 
 namespace {
 
-constexpr uint32_t kIndexVersion = 11;
+constexpr uint32_t kIndexVersion = 12;
 // Raise it when the same font gives other pictures.
 constexpr uint32_t kImagesVersion = 2;
 constexpr uint32_t kSector = 512;
@@ -493,6 +493,9 @@ void TtfFamily::order(std::vector<TtfSource>& sources) {
     if (sources[k].style == sources[k - 1].style && sources[k].fallback == sources[k - 1].fallback && sources[k].mono == sources[k - 1].mono) sources.erase(sources.begin() + static_cast<std::ptrdiff_t>(k));
     else ++k;
   }
+  // A family with only italic or only bold files, or with a name that says so
+  // ("Noto Sans Old Italic"): the first one is the font for the text.
+  if (!sources.empty() && !sources[0].fallback && !sources[0].mono) sources[0].style = 0;
 }
 
 // Letters for code are a little lighter than the text beside them.
@@ -582,6 +585,7 @@ bool TtfFamily::readIndex(const std::string& name, bool whole) {
 }
 
 bool TtfFamily::makeIndex(std::string* error) {
+  effort_ = 0;
   index_.reset();
   std::unique_ptr<TtfFile> out = storage_->open("index.tmp", true);
   if (!out) {
@@ -951,6 +955,10 @@ bool TtfFamily::makeStyle(TtfFile& out, uint32_t* at, uint32_t style, StyleHead*
     ++head->glyphs;
     if (from == 0 && cp <= 0xFFFF && hasKerning(cp) && kern.size() < kern.capacity()) kern.push_back({static_cast<uint16_t>(cp), glyph, scaled});
     if (o.pages.failed()) return false;
+    if (head->glyphs % 512 == 0 && memory_.stop != nullptr && memory_.stop()) {
+      *error = "stopped";
+      return false;
+    }
   }
   if (head->glyphs == 0) return false;
   // The glyphs of the shaper have a number and no character.
@@ -1062,7 +1070,15 @@ bool TtfFamily::makeStyle(TtfFile& out, uint32_t* at, uint32_t style, StyleHead*
   const uint32_t percent = style * 25;
   if (!tables.kerning(kern, static_cast<uint32_t>(head->smallScale) * 4, head_.upem[head->file[0]],
                       [&](const void* data, uint32_t len) { return w.put(data, len); }, &k,
-                      [&](uint32_t done, uint32_t all) { storage_->progress(percent + done * 25 / std::max<uint32_t>(all, 1)); })) {
+                      [&](uint32_t done, uint32_t all) {
+                        storage_->progress(percent + done * 25 / std::max<uint32_t>(all, 1));
+                        return memory_.stop == nullptr || !memory_.stop();
+                      },
+                      &effort_, memory_.left == nullptr ? std::function<size_t()>() : [this]() -> size_t {
+                        // Half of the largest piece can be lost to small ones; 12 KB stay for the card and the log.
+                        const size_t left = memory_.left(), largest = memory_.largest != nullptr ? memory_.largest() : left;
+                        return std::min(left > 12 * 1024 ? left - 12 * 1024 : 0, largest * 3);
+                      })) {
     *error = "the kerning of " + sources_[head->file[0]].path + " cannot be read";
     return false;
   }

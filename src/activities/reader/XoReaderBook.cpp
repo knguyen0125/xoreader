@@ -548,7 +548,16 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
   // The work block first, while the heap's large free piece is whole
   // (XOReader CLAUDE.md pitfall 3); then the fonts. Sizes for CrossPoint,
   // which leaves about 149 KB free when a book opens (XOReader spike: 200 KB).
-  if (layout.ttf) xoTtf::makeIndexIfNew(layout.fontDir, layout.weights, renderer);  // while the most memory is free
+  if (layout.ttf) {  // while the most memory is free
+    xoTtf::makeIndexIfNew(layout.fontDir, layout.weights, renderer);
+    if (!xoTtf::ready(layout.fontDir, layout.weights, renderer)) {
+      fontFailed_ = true;
+      if (!xoTtf::indexStopped()) fontMessage(renderer, layout.fontDir.substr(layout.fontDir.rfind('/') + 1));
+    }
+  }
+  // Noto Sans takes the place of a font that fails. After an update it has no index
+  // either, and behind the work block there is no memory to make one.
+  if (!layout.ttf || fontFailed_) xoTtf::makeIndexIfNew(xoTtf::kBuiltIn, {}, renderer);
   readyKinds(bookFolder(epubPath), layout.fontDir, renderer);
 
   xo::ArenaBudget budget;
@@ -583,15 +592,17 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
   logHeap("work block");
 
   int count = addFontFiles(layout.fontDir);
-  if (count == 0) {
+  // Only with a complete index: to make it here, behind the work block, takes more
+  // memory than there is.
+  if (count == 0 && xoTtf::ready(layout.fontDir, layout.weights, renderer)) {
     ttf_ = xoTtf::open(layout.fontDir, layout.weights, renderer);
     if (ttf_) count = ttf_->addTo(*fonts_, layout.sizePt);
   }
   if (count == 0) {
     LOG_ERR("XO", "no font in %s", layout.fontDir.c_str());
-    fontMessage(renderer, layout.fontDir.substr(layout.fontDir.rfind('/') + 1));
-    xoTtf::makeIndexIfNew(xoTtf::kBuiltIn, layout.weights, renderer);
-    ttf_ = xoTtf::open(xoTtf::kBuiltIn, layout.weights, renderer);
+    if (!fontFailed_) fontMessage(renderer, layout.fontDir.substr(layout.fontDir.rfind('/') + 1));
+    fontFailed_ = true;
+    ttf_ = xoTtf::open(xoTtf::kBuiltIn, {}, renderer);
     if (ttf_) count = ttf_->addTo(*fonts_, layout.sizePt);
   }
   for (int k = 0; k < freeink::book::letterKinds::kKinds; ++k) {

@@ -134,6 +134,8 @@ class XoTextSettingsActivity final : public UiTabListActivity {
   int sampleTop_ = 0;
   int sampleHeight_ = 0;
   std::string samplePath_;
+  std::string familyBefore_;  // of the font that the reader selected last
+  bool mayGoBack_ = false;
   bool overReader_ = false;
   int sampleKind_ = -1;  // the sample is in this script; -1: the one of the reading font
   unsigned long sampleDue_ = 0;  // a value that takes long: the sample waits for the last press
