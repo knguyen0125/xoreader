@@ -39,7 +39,8 @@ void choose(int kind, const std::string& family);
 std::string words(int kind, uint32_t* bytes);
 
 // A font that cannot be used: until the next start nobody asks for it again.
-void giveUp(const std::string& dir);
+void giveUp(const std::string& dir, bool untilNextBook = false);
+void nextBook();  // the fonts that the reader did not wait for get a new chance
 
 }  // namespace xoScripts
 

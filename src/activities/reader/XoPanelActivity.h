@@ -53,6 +53,7 @@ class XoPanelActivity final : public Activity {
   Box boxOf(size_t index) const;
   void moveLine(int direction);
   void move(int step);
+  bool applyMoves();
   void makeMoves();
   void confirm();
   void close();
@@ -85,7 +86,14 @@ class XoPanelActivity final : public Activity {
   static constexpr size_t kMaxMoves = 16;
   int8_t moves_[kMaxMoves] = {};
   size_t moveCount_ = 0;
-  bool moving_ = false;  // the drawing in work shows a move, not another view
+  // Which presses count during the drawing in work. After a move: all, because the
+  // reader knows which word comes. When a panel closes or a clipping starts: only
+  // moves, because a second Back or Confirm would leave or end it.
+  enum class Keeps : uint8_t { Nothing, Moves, All };
+  Keeps keeps_ = Keeps::Nothing;
+  // The press after these moves: "to that word, and open it", in one go.
+  enum class Then : uint8_t { Nothing, Open, Back };
+  Then then_ = Then::Nothing;
   bool openLink_ = false;      // render: lay the selected note out first
   bool openText_ = false;      // render: lay out definition_ first
   bool jump_ = false;          // loop: leave, to the selected link's place

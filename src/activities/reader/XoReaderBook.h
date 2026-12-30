@@ -75,6 +75,9 @@ class XoReaderBook {
   uint32_t kinds() const { return reader_ != nullptr ? reader_->bookKinds() : 0; }
   // Makes the index of the font for a script when it has none, with a message. No book may be open.
   static void readyFont(int kind, const std::string& mainDir, GfxRenderer& renderer);
+  // The same for all fonts that the open book asked for: it closes and opens again.
+  // nullptr: it did not open.
+  static XoReaderBook* readyFonts(GfxRenderer& renderer);
   bool wantsFonts() const { return reader_ != nullptr && reader_->wantsFonts(); }
   // Closes the book and deletes the engine's cache folder for `epubPath`
   // (page layouts, unzipped chapters, CSS and images).

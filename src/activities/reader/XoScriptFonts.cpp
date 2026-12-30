@@ -37,6 +37,7 @@ std::vector<Cover> gCovers;
 std::string gChoice[kinds::kKinds];
 bool gRead = false;
 std::vector<std::string> gGivenUp;
+std::vector<std::string> gNotWaited;  // of these: only until the next book
 struct WordList {
   std::string path;
   uint32_t bytes = 0;
@@ -275,8 +276,16 @@ std::string words(const int kind, uint32_t* bytes) {
   return gWords[kind].path;
 }
 
-void giveUp(const std::string& dir) {
+void nextBook() {
+  if (gNotWaited.empty()) return;
   gPrintKnown = false;
+  for (const std::string& dir : gNotWaited) gGivenUp.erase(std::remove(gGivenUp.begin(), gGivenUp.end(), dir), gGivenUp.end());
+  gNotWaited.clear();
+}
+
+void giveUp(const std::string& dir, const bool untilNextBook) {
+  gPrintKnown = false;
+  if (untilNextBook) gNotWaited.push_back(dir);
   if (std::find(gGivenUp.begin(), gGivenUp.end(), dir) == gGivenUp.end()) gGivenUp.push_back(dir);
 }
 

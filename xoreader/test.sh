@@ -266,6 +266,7 @@ if [ -d "$ROOT/../lib/OtShaper" ]; then
 fi
 echo "== Chinese and Japanese, vertical lines"
 tests/cjk/run.sh || fail=1
+tests/cjk/notes.sh || fail=1
 fi
 if on stress; then
 if [ -d out/indic-fonts/NotoSerifSinhala ] && [ -f out/indic-fonts/NotoSerifKhmer/khmer.words ] && [ -d out/indic-fonts/NotoNaskhArabic ]; then

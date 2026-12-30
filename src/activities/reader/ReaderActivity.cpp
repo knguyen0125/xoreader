@@ -1,5 +1,9 @@
 #if XO_ENGINE
 #include "XoReaderBook.h"
+
+#if XO_ENGINE
+#include "XoScriptFonts.h"
+#endif
 #endif
 #include "ReaderActivity.h"
 
@@ -63,6 +67,9 @@ void ReaderActivity::notePageTurn(const bool forward, const bool succeeded) {
 
 void ReaderActivity::onEnter() {
   Activity::onEnter();
+#if XO_ENGINE
+  xoScripts::nextBook();
+#endif
 
   // Heap ledger for field crash reports: free vs largest block distinguishes a
   // leak (free falls) from fragmentation (free stable, largest collapses).

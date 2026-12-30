@@ -207,6 +207,7 @@ void XoPanelActivity::confirm() {
     }
     const auto& word = words_.words[selected_];
     started_ = true;
+    keeps_ = Keeps::Moves;
     start_ = {word.from, word.to};
     startPage_ = page_;
     underValid_ = false;  // draw the page with the marks
@@ -290,34 +291,43 @@ void XoPanelActivity::loop() {
     finish();
     return;
   }
-  if (view_ == View::Message) {
-    if (messageShown_ && millis() - messageTime_ >= kMessageMs) {
-      if (mode_ == Mode::Notes && links_.size() == 1) {
-        close();
-        return;
-      }
-      view_ = View::Select;
-      requestUpdate();
-    }
-    return;
-  }
-  // A move during a drawing waits for its end. Back and Confirm during a drawing
-  // are dropped: they are for a screen not yet shown.
+  // A press during a drawing waits for its end, if keeps_ says so. While another
+  // view opens, all presses are dropped: they are for a screen not yet shown.
   using Button = MappedInputManager::Button;
-  const bool back = mappedInput.wasReleased(Button::Back);
-  const bool ok = mappedInput.wasReleased(Button::Confirm) || mappedInput.wasPowerSingleClick();
+  const bool backPressed = mappedInput.wasReleased(Button::Back);
+  const bool okPressed = mappedInput.wasReleased(Button::Confirm) || mappedInput.wasPowerSingleClick();
   const bool left = mappedInput.wasPressed(Button::Left);
   const bool right = mappedInput.wasPressed(Button::Right);
   const bool up = mappedInput.wasPressed(Button::Up);
   const bool down = mappedInput.wasPressed(Button::Down);
   // In a vertical line the next word is below, and the next line at the left.
   const XoReaderBook* shown = XoReaderBook::current();
-  const bool lines = view_ == View::Select && shown != nullptr && shown->drawnVertical();
+  const bool lines = view_ != View::Panel && shown != nullptr && shown->drawnVertical();
   const int step = lines ? (down ? 1 : up ? -1 : left ? 2 : right ? -2 : 0) : right ? 1 : left ? -1 : down ? 2 : up ? -2 : 0;
-  if (step != 0 && (ready_ || moving_) && moveCount_ < kMaxMoves) moves_[moveCount_++] = static_cast<int8_t>(step);
+  if (view_ == View::Message) {  // "not found": it ends by itself, or with a move or Back
+    if (!messageShown_) return;
+    if (step != 0 && moveCount_ < kMaxMoves) moves_[moveCount_++] = static_cast<int8_t>(step);
+    if (moveCount_ == 0 && !backPressed && millis() - messageTime_ < kMessageMs) return;
+    if (mode_ == Mode::Notes && links_.size() == 1) {
+      close();
+      return;
+    }
+    ready_ = false;
+    keeps_ = Keeps::Moves;
+    messageShown_ = false;
+    view_ = View::Select;
+    requestUpdate();
+    return;
+  }
+  const bool open = then_ == Then::Nothing;  // a press after "open this word" is too late
+  if (open && (backPressed || okPressed) && (ready_ || keeps_ == Keeps::All)) then_ = backPressed ? Then::Back : Then::Open;
+  else if (open && (ready_ || keeps_ != Keeps::Nothing) && step != 0 && moveCount_ < kMaxMoves) moves_[moveCount_++] = static_cast<int8_t>(step);
   if (!ready_) return;
-  moving_ = false;
-  if (back || ok) moveCount_ = 0;
+  keeps_ = Keeps::Nothing;
+  const bool back = then_ == Then::Back, ok = then_ == Then::Open;
+  then_ = Then::Nothing;
+  if (back) moveCount_ = 0;
+  if (ok) applyMoves();  // without a drawing: the next view shows the word
 
   if (view_ == View::Panel) {
     if (back) {
@@ -326,6 +336,7 @@ void XoPanelActivity::loop() {
         return;
       }
       ready_ = false;
+      keeps_ = Keeps::Moves;
       view_ = View::Select;
       requestUpdate();
     } else if (ok) {
@@ -339,6 +350,7 @@ void XoPanelActivity::loop() {
   if (back) {
     if (started_) {  // select the first word again
       ready_ = false;
+      keeps_ = Keeps::Moves;
       started_ = false;
       underValid_ = false;
       requestUpdate();
@@ -368,17 +380,22 @@ void XoPanelActivity::move(const int step) {
   }
 }
 
-// All waiting moves, then one drawing.
-void XoPanelActivity::makeMoves() {
-  if (moveCount_ == 0) return;
+// All waiting moves. False: nothing is different.
+bool XoPanelActivity::applyMoves() {
+  if (moveCount_ == 0) return false;
   const size_t before = selected_;
   const uint32_t pageBefore = page_, panelBefore = panelPage_;
   for (size_t i = 0; i < moveCount_; ++i) move(moves_[i]);
   LOG_DBG("XO", "[PANEL] %u moves: item %u to %u", static_cast<unsigned>(moveCount_), static_cast<unsigned>(before),
           static_cast<unsigned>(selected_));
   moveCount_ = 0;
-  if (selected_ == before && page_ == pageBefore && panelPage_ == panelBefore) return;
-  moving_ = true;
+  return selected_ != before || page_ != pageBefore || panelPage_ != panelBefore;
+}
+
+// All waiting moves, then one drawing.
+void XoPanelActivity::makeMoves() {
+  if (!applyMoves()) return;
+  keeps_ = Keeps::All;
   ready_ = false;
   if (started_) underValid_ = false;  // the marks change
   requestUpdate();
@@ -441,7 +458,9 @@ void XoPanelActivity::renderPanel() {
     return;
   }
   const int bottom = renderer.getScreenHeight() - (hintsFit() ? UITheme::getInstance().getMetrics().buttonHintsHeight : 0);
-  if (openLink_ || openText_) {
+  int rounds = 0;
+  while (openLink_ || openText_) {
+    const bool link = openLink_;
     panelPage_ = 0;
     panelPages_ = 0;
     book->placePanel(boxOf(selected_), bottom);
@@ -465,8 +484,8 @@ void XoPanelActivity::renderPanel() {
     } else {
       openText_ = false;
       if (book->openText(renderer, definition_)) panelPages_ = book->reader().panelPages();
-      std::string().swap(definition_);
       if (panelPages_ == 0) {
+        std::string().swap(definition_);
         drawPage();
         GUI.drawPopup(renderer, tr(STR_DICT_ERROR));
         message_ = StrId::STR_DICT_ERROR;
@@ -476,7 +495,16 @@ void XoPanelActivity::renderPanel() {
         return;
       }
     }
+    // As for a page: a script whose font has no index yet. Then the same text again.
+    if (!book->wantsFonts() || ++rounds > 2) break;
+    book = XoReaderBook::readyFonts(renderer);
+    if (book == nullptr) {
+      cancel_ = true;
+      return;
+    }
+    (link ? openLink_ : openText_) = true;
   }
+  std::string().swap(definition_);
   underValid_ = false;
   if (!book->drawPanel(renderer, chapter_, page_, panelPage_)) {
     cancel_ = true;
@@ -492,6 +520,10 @@ void XoPanelActivity::render(RenderLock&&) {
     case View::Select: renderSelect(); break;
     case View::Panel: renderPanel(); break;
     case View::Message:
+      if (underValid_) {  // the moves before this press had no drawing
+        renderer.writeFramebufferRegion(underBox_.x, underBox_.y, underBox_.width, underBox_.height, under_.get());
+        drawMark();
+      }
       GUI.drawPopup(renderer, I18N.get(message_));
       underValid_ = false;  // the popup is on the page
       messageTime_ = millis();

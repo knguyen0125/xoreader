@@ -553,7 +553,9 @@ bool Reader::layoutPanel(PanelSource& source, const char* href, bool bookStyle, 
     ownArena.init(ownBuffers.data(), ownBuffers.size());
     status = session.begin(*src_, zip, source, entry, href, params, layoutArena_, writer, nullptr, nullptr, &ownArena);
   }
+  family_->setUsedKinds(0);
   while (status == BookStatus::Ok && !session.done()) status = session.step(8);
+  const uint32_t kinds = family_->usedKinds();
   if (family_->tablesMissing()) status = BookStatus::OutOfMemory;
   const uint32_t pages = session.pagesEmitted();
   writer.setTotalChars(session.totalChars());
@@ -566,6 +568,15 @@ bool Reader::layoutPanel(PanelSource& source, const char* href, bool bookStyle, 
   }
   session.abort();
   layoutArena_.reset();
+  // A note is text of the book: its scripts count as those of a chapter do, so the next
+  // opening has their fonts ready. A definition or a sample is not from the book.
+  // After the page file: the store writes one file at a time.
+  if (bookStyle) {
+    addBookKinds(kinds);
+    readyChanged_ = readyChanged_ || kindsChanged_;  // that file knows the fonts of the book
+    saveBookKinds();
+    saveReadyFile();
+  }
   if (!ok) {
     *error = std::string("panel layout: ") + (status == BookStatus::Ok ? "no text" : bookStatusName(status));
     return false;

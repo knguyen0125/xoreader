@@ -462,9 +462,26 @@ void XoReaderBook::readyFont(const int kind, const std::string& mainDir, GfxRend
   if (!font.vector || xoTtf::ready(font.dir, {}, renderer)) return;
   xoTtf::makeIndexIfNew(font.dir, {}, renderer);
   if (xoTtf::ready(font.dir, {}, renderer)) return;
-  LOG_ERR("XO", "[FONT] %s cannot be used", font.dir.c_str());
-  fontMessage(renderer, font.name);
-  xoScripts::giveUp(font.dir);
+  const bool stopped = xoTtf::indexStopped();  // Back: only until the next book opens
+  LOG_ERR("XO", "[FONT] %s %s", font.dir.c_str(), stopped ? "was stopped" : "cannot be used");
+  if (!stopped) fontMessage(renderer, font.name);
+  xoScripts::giveUp(font.dir, stopped);
+}
+
+XoReaderBook* XoReaderBook::readyFonts(GfxRenderer& renderer) {
+  if (!gBook) return nullptr;
+  const uint32_t wanted = gBook->fonts_->fontsWanted();
+  const std::string path = gBook->path_;
+  const Layout layout = gBook->layout_;
+  const size_t chapter = gBook->highlightChapter_;
+  std::vector<Range> highlights = std::move(gBook->highlights_);
+  close();  // an index needs its memory
+  for (int k = 0; k < freeink::book::letterKinds::kKinds; ++k) {
+    if ((wanted >> k & 1) != 0) readyFont(k, layout.fontDir, renderer);
+  }
+  XoReaderBook* book = get(path, layout, renderer);
+  if (book != nullptr) book->setHighlights(chapter, std::move(highlights));
+  return book;
 }
 
 // The engine met the first letter of a kind that the reading font does not have.
