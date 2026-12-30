@@ -3051,7 +3051,31 @@ void EpubReaderActivity::settleOverlayRefresh() {
   renderer.cleanupGrayscaleWithFrameBuffer();  // waits, then reseeds the baseline
 }
 
+// The tile "Text" opens the complete Text Settings, as the list menu does. Then the tiles come back.
+void EpubReaderActivity::openTextFromTiles() {
+  overlay = Overlay::None;
+  overlayPopup.dismiss();
+  discardOverlayPage();
+  {
+    RenderLock lock;  // the settings paint the framebuffer next
+    settleOverlayRefresh();
+  }
+  startActivityForResult(makeTextSettings(renderer, mappedInput), [this](const ActivityResult&) {
+    applyReaderTextSettings();
+    overlay = Overlay::Toolbar;
+    focusedTool = 1;
+    if (toolbarUi) toolbarUi->begin();
+    requestUpdate();
+  });
+}
+
 void EpubReaderActivity::openOverlay(Overlay target) {
+#if XO_ENGINE
+  if (target == Overlay::Text) {
+    openTextFromTiles();
+    return;
+  }
+#endif
   mappedInput.resetHomeButtonInput();
   const Overlay previous = overlay;
   const uint32_t paintsBefore = overlayPaintsAfterRender.load();
@@ -3548,6 +3572,12 @@ void EpubReaderActivity::buildMoreActions() {
                                    return item.action == MA::SELECT_CHAPTER || item.action == MA::TEXT_SETTINGS;
                                  }),
                   moreItems.end());
+#if XO_ENGINE
+  // What a reader needs often comes first, on the first page of the list.
+  static constexpr MA kFirst[] = {MA::FOOTNOTES, MA::DICTIONARY, MA::TOGGLE_BOOKMARK, MA::BOOKMARKS, MA::SAVE_CLIPPING, MA::VIEW_CLIPPINGS, MA::GO_HOME};
+  const auto place = [](const auto& item) { return std::find(std::begin(kFirst), std::end(kFirst), item.action) - std::begin(kFirst); };
+  std::stable_sort(moreItems.begin(), moreItems.end(), [&](const auto& a, const auto& b) { return place(a) < place(b); });
+#endif
 }
 
 std::string EpubReaderActivity::moreRowName(int row) const {

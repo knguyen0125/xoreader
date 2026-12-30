@@ -203,6 +203,7 @@ class EpubReaderActivity final : public ReaderActivity {
   // Toolbar reader menu (see Overlay above).
   bool usesToolbarMenu() const;
   void openOverlay(Overlay target);
+  void openTextFromTiles();
   void closeOverlayToPage();
   void discardOverlayPage();
   void handleOverlayInput();

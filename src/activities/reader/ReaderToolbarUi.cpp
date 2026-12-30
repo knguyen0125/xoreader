@@ -30,7 +30,14 @@ constexpr int16_t kScrubKnob = 16;    // round knob on the 2px progress track
 constexpr int16_t kScrubGap = 12;     // air between the buttons and the track
 // Tool row: a 24px glyph centred in each slot, the active slot in an outline
 // pill. The whole slot is the tap target; the row height sets its size.
+#if XO_ENGINE
+constexpr int16_t kToolRowH = 84;  // a tile: the icon with its name below
+constexpr int16_t kTileGap = 6;
+constexpr int16_t kAboveTiles = 8;  // more air between the chapter line and the borders
+#else
 constexpr int16_t kToolRowH = 80;
+constexpr int16_t kAboveTiles = 0;
+#endif
 constexpr int16_t kToolPillInset = 10;
 constexpr int kToolCount = 3;
 // Bottom sheet height for the panels. ListNav fits whole rows in the remaining
@@ -117,6 +124,25 @@ void ReaderToolbarUi::buildToolRow(UiScreen& screen, const fui::LayoutAnchor anc
   const uint8_t pillRadius = tokens.controlRadius;
   for (int i = 0; i < kToolCount; ++i) {
     const fui::Rect slot{static_cast<int16_t>(row.x + slotW * i), row.y, slotW, row.height};
+#if XO_ENGINE
+    // A bordered tile with a name: an icon alone is a guess. Black: the selected one.
+    static constexpr StrId kNames[kToolCount] = {StrId::STR_TOOL_CONTENTS, StrId::STR_TOOL_TEXT, StrId::STR_TOOL_MORE};
+    const bool selected = i == model_.activeTool;
+    const fui::Rect tile = slot.inset(fui::Insets{0, i == kToolCount - 1 ? int16_t{0} : kTileGap, 0, 0});
+    const fui::Color ink = selected ? fui::Color::White : fui::Color::Black;
+    if (selected) screen.target().fill(tile, fui::Paint::solid(fui::Color::Black), pillRadius);
+    screen.target().stroke(tile, fui::Paint::solid(fui::Color::Black), 2, pillRadius);
+    const int16_t nameH = screen.target().lineHeight(tokens.smallText.font);
+    const int16_t top = static_cast<int16_t>(tile.y + (tile.height - 24 - 6 - nameH) / 2);
+    screen.target().bitmap(fui::Rect{static_cast<int16_t>(tile.x + (tile.width - 24) / 2), top, 24, 24}, icons[i], fui::BitmapMode::Center,
+                           fui::Paint::solid(ink));
+    fui::TextStyle name = tokens.smallText;
+    name.align = fui::TextAlign::Center;
+    name.color = ink;
+    screen.target().text(fui::Rect{tile.x, static_cast<int16_t>(top + 24 + 6), tile.width, nameH}, I18N.get(kNames[i]), name);
+    screen.frame().hit(slot, ACTION_TOOL, static_cast<int16_t>(i), fui::InputTouch);
+    continue;
+#endif
     if (i == model_.activeTool) {
       screen.target().stroke(slot.inset(fui::Insets{4, kToolPillInset, 4, kToolPillInset}),
                              fui::Paint::solid(fui::Color::Black), 2, pillRadius);
@@ -136,7 +162,7 @@ void ReaderToolbarUi::buildToolbar(UiScreen& screen) {
   // track and its chapter buttons don't crowd the meta line).
   const int16_t metaH = screen.target().lineHeight(tokens.smallText.font);
   const int16_t contentH = static_cast<int16_t>(tokens.spaceMd + kScrubButton + tokens.spaceLg + metaH +
-                                                tokens.spaceSm + kToolRowH + tokens.spaceSm);
+                                                tokens.spaceSm + kAboveTiles + kToolRowH + tokens.spaceSm);
   fui::SheetProps sheetProps;
   sheetProps.anchor = fui::SheetEdge::Bottom;
   sheetProps.dismissAction = ACTION_DISMISS;
@@ -196,7 +222,7 @@ void ReaderToolbarUi::buildToolbar(UiScreen& screen) {
 
   // Meta line: chapter title (left), chapter page / book percent (right).
   {
-    const fui::Rect line = screen.takeTop(metaH, tokens.spaceSm);
+    const fui::Rect line = screen.takeTop(metaH, static_cast<int16_t>(tokens.spaceSm + kAboveTiles));
     fui::TextStyle titleStyle = tokens.smallText;
     titleStyle.bold = true;
     fui::TextStyle infoStyle = tokens.smallText;
