@@ -37,6 +37,10 @@ class HostFile : public TtfFile {
   FILE* fp_;
 };
 
+}  // namespace
+size_t (*hostMemoryLeft)() = nullptr;
+namespace {
+
 class HostTtfStorage : public TtfStorage {
  public:
   explicit HostTtfStorage(std::string dir) : dir_(std::move(dir)) {}
@@ -47,6 +51,15 @@ class HostTtfStorage : public TtfStorage {
   bool rename(const std::string& from, const std::string& to) override {
     return ::rename((dir_ + "/" + from).c_str(), (dir_ + "/" + to).c_str()) == 0;
   }
+  // In a test with the memory of the X4 (tests/memory): it keeps these tables in flash.
+  const uint8_t* map(TtfFile& file, uint32_t offset, uint32_t len, uint32_t) override {
+    if (hostMemoryLeft == nullptr) return nullptr;
+    auto* p = static_cast<uint8_t*>(malloc(len));
+    if (p != nullptr && file.readAt(offset, p, len) == static_cast<int32_t>(len)) return p;
+    free(p);
+    return nullptr;
+  }
+  void unmap(const uint8_t* data) override { free(const_cast<uint8_t*>(data)); }
 
  private:
   static std::unique_ptr<TtfFile> made(FILE* fp) { return fp != nullptr ? std::make_unique<HostFile>(fp) : nullptr; }
@@ -54,8 +67,6 @@ class HostTtfStorage : public TtfStorage {
 };
 
 }  // namespace
-
-size_t (*hostMemoryLeft)() = nullptr;
 
 std::shared_ptr<TtfFamily> openTtfDir(const std::string& dir, const std::string& cacheDir, std::string* error) {
   std::vector<TtfSource> sources;
@@ -110,7 +121,15 @@ std::shared_ptr<TtfFamily> openTtfDir(const std::string& dir, const std::string&
 
 bool loadTtfDir(CpFamily& family, const std::string& dir, const std::string& cacheDir, int readingPt, std::string* error) {
   const auto ttf = openTtfDir(dir, cacheDir, error);
-  if (ttf == nullptr || ttf->addTo(family, readingPt) == 0) return false;
+  // A backup font closes when no page uses it, as on the X4.
+  TtfFamily::Reopen reopen;
+  if (family.backups() > 0) {
+    reopen = [dir, cacheDir] {
+      std::string e;
+      return openTtfDir(dir, cacheDir, &e);
+    };
+  }
+  if (ttf == nullptr || ttf->addTo(family, readingPt, std::move(reopen)) == 0) return false;
   family.addWordLists(dir);
   if (getenv("XO_TTF_TRACE") != nullptr) fprintf(stderr, "ttf: index made in %u ms, %u reads\n", ttf->stats().indexMs, HostFile::reads);
   return family.finish(error);

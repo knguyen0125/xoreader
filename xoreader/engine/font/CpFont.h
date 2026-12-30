@@ -73,7 +73,8 @@ class CpFamily {
   ~CpFamily();
 
   // Closes every font file handle (each opens again on its next read).
-  void releaseFiles();
+  void releaseFiles() { releaseFiles(kNoId); }
+  static constexpr size_t kMemoryForDrawing = 56 * 1024;  // with less, only one font has its file open and draws
   // Unloads every style's tables (character, kerning classes, advances);
   // each loads again on its next use. For a host that is short of memory.
   void releaseStyles();
@@ -118,6 +119,10 @@ class CpFamily {
   static constexpr uint16_t kSupportSize = 0x0008;
   static constexpr uint16_t kHasForms = 0x0010;  // FontFileSource::form() knows some
   bool addFile(const std::string& name, std::unique_ptr<FontFileSource> file);
+  // For the font that is added now: makes the source of a size again. Then the family
+  // keeps only what it must know of each size, and makes those that a text uses.
+  using Maker = std::function<std::unique_ptr<FontFileSource>(int pt)>;
+  void setMaker(Maker maker);
   // Backup fonts. The first font (the files before finish) is the main one: its
   // metrics, small capitals, figures and ligatures. A letter that it does not
   // have comes from the font of its kind (text/LetterKinds.h), then from the one
@@ -125,9 +130,11 @@ class CpFamily {
   // during a layout: it adds the font between beginBackup() and endBackup(), or
   // says that there is none. Later: the font needs work first that takes more
   // memory than there is now (fontsWanted, then the host opens the book again).
-  enum class KindFont : uint8_t { None, Added, Later };
+  // NoMemory: it does not fit beside the others, and a new opening does not help. Then
+  // the chapter comes again with fewer fonts (setMost).
+  enum class KindFont : uint8_t { None, Added, Later, NoMemory };
   std::function<KindFont(int kind)> onKind;
-  static constexpr uint8_t kMembers = 8;
+  static constexpr uint8_t kMembers = 1 + freeink::book::letterKinds::kKinds;  // the main font, and one for each kind
   bool beginBackup();
   void endBackup(uint32_t kinds);  // one bit for each kind that it is for
   // Which font the host has for each kind (0: none), as a number that changes
@@ -137,6 +144,14 @@ class CpFamily {
   // the signs that all these scripts share.
   void setLanguage(const char* language);
   uint32_t fontsWanted() const { return wanted_; }
+  // Short of memory: only the first `most` backup fonts. A letter of the others shows as
+  // a letter that no font has. setMost(kAllFonts): all of them again.
+  static constexpr uint8_t kAllFonts = 0xFF;
+  void setMost(uint8_t most);
+  uint32_t backups() const { return members_ - 1u; }
+  // The backup fonts close, all or those from `from` on. The first letter that needs one
+  // opens it again (some 20 ms on the X4). Only between two pages or layouts.
+  void rest(uint8_t from = 1);
   // The kinds that were asked for since the last clear: a page file keeps them,
   // and kindsPrint(kinds) tells if their fonts are still the same.
   uint32_t usedKinds() const { return used_; }
@@ -262,7 +277,8 @@ class CpFamily {
   Style* styleTables(const SizeFile& f, uint8_t style);
   Style* layoutTables(const SizeFile& f, uint8_t style);
   // The free memory (Reader::setMemoryLeft): more tables only when there is enough.
-  void setMemoryLeft(size_t (*left)()) { memoryLeft_ = left; }
+  // `largest`: the largest free piece, when the heap has holes.
+  void setMemoryLeft(size_t (*left)(), size_t (*largest)() = nullptr) { memoryLeft_ = left, largestPiece_ = largest; }
 
  private:
   class Face;
@@ -287,11 +303,26 @@ class CpFamily {
   bool read(const SizeFile& f, uint32_t offset, void* dst, uint32_t len, Stats::Kind kind = Stats::kTables);
 
   std::vector<std::unique_ptr<SizeFile>> files_;
+  Maker makers_[kMembers];
+  // The sizes in use have a number, for the keys of the caches: 6 bits. The files of the
+  // caches keep which size has which number.
+  static constexpr uint32_t kIds = 64;
+  static constexpr uint8_t kNoId = 0xFF;
+  SizeFile* byId_[kIds] = {};
+  bool ready(SizeFile& f);  // makes its source and its styles, when they are not there
+  bool giveId(SizeFile& f);
+  void idsOut(uint8_t* slots) const;       // for each number the place in files_, or kNoId
+  bool idsIn(const uint8_t* slots);        // false: other numbers are in use
   // Character and ligature tables, shared by the sizes whose tables are the
   // same (all sizes of a style in the XOReader fonts).
   struct SharedTables;
   std::vector<std::unique_ptr<SharedTables>> shared_;
   void releaseTables(Style& s);
+  void releaseFiles(uint8_t but);  // not those of this member
+  void drawWith(uint8_t member);  // short of memory: the tools of the other fonts go
+  uint8_t drawing_ = kNoId;
+  bool roomFor(uint32_t bytes);  // for a cache; false: tablesMissing
+  bool roomForCharacters(uint32_t bytes);  // the tables that were not used for the longest time go
   // The character tables a face answers from (those of the 28 px file).
   const SharedTables* faceTables_[kMembers][4] = {};
   uint8_t members_ = 1;
@@ -301,6 +332,7 @@ class CpFamily {
   Asked asked_;
   uint32_t chosen_ = 0, used_ = 0, wanted_ = 0;
   uint8_t adding_ = 0;  // the member that addFile() fills
+  uint8_t most_ = kAllFonts;
   uint8_t region_ = 0;  // of the book (letterKinds::Region)
   void forgetForms();   // what is known about letters, when the region changes
   int32_t indexOf(const SizeFile& f, uint8_t style, const Style& s, uint32_t cp) const;  // of a letter with its form
@@ -478,6 +510,8 @@ class CpFamily {
   static constexpr uint32_t kAlwaysLoadedStyles = 4;
   static constexpr size_t kMemoryForTables = 36 * 1024;
   size_t (*memoryLeft_)() = nullptr;
+  size_t (*largestPiece_)() = nullptr;
+  bool pieceFor(size_t bytes) const { return largestPiece_ == nullptr || largestPiece_() >= bytes + 64; }
   std::vector<ClassTables*> classTables_;
   ClassTables* classesOf(const SizeFile& f, Style& s);
   bool readClasses(const SizeFile& f, const Style& s, ClassTables* c, uint32_t* hash, uint32_t page);

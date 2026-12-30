@@ -33,6 +33,7 @@
 
 #include "../core/png.h"
 #include "../core/reader.h"
+#include "../core/host_ttf.h"
 
 namespace {
 
@@ -182,7 +183,8 @@ int main(int argc, char** argv) {
     reader.setBudget(b);
     // The lent block stays set: image decodes use it too (CrossPoint lends
     // its frame buffer around page opens with images).
-    if (getenv("XO_LOW_MEMORY") != nullptr) reader.setMemoryLeft([]() -> size_t { return 16 * 1024; });  // test
+    if (xo::hostMemoryLeft != nullptr) reader.setMemoryLeft(xo::hostMemoryLeft);  // tests/memory
+    if (getenv("XO_LOW_MEMORY") != nullptr) reader.setMemoryLeft([]() -> size_t { return 23 * 1024; });  // test: less than the limits for a pause and an image, enough for the caches of this build
     const char* lentBytes = getenv("XO_LENT");  // the X4 lends 48000 bytes
     lent.assign(static_cast<size_t>(lentBytes != nullptr ? atoi(lentBytes) : 64 * 1024), 0);
     reader.setLayoutScratch(lent.data(), lent.size());

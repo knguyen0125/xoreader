@@ -82,10 +82,13 @@ class TtfFamily : public std::enable_shared_from_this<TtfFamily> {
                                          const Weights& weights, std::string* error);
   ~TtfFamily();
   // Adds the sizes for a text size: the text, notes, headings, drop caps. The number of sizes.
-  int addTo(CpFamily& family, int readingPt);
+  // `reopen`: opens this family again. Then nobody keeps it, and it is closed while no
+  // text uses its sizes (CpFamily::rest).
+  using Reopen = std::function<std::shared_ptr<TtfFamily>()>;
+  int addTo(CpFamily& family, int readingPt, Reopen reopen = {});
   // Adds these sizes. `prefix`: of the files with their letters. Two users of a font at
   // the same time (a book and the menus) must not write to the same files.
-  int addSizes(CpFamily& family, const int* sizes, size_t count, int readingPt, const char* prefix);
+  int addSizes(CpFamily& family, const int* sizes, size_t count, int readingPt, const char* prefix, Reopen reopen = {});
 
   // Asked before each new letter: true ends the work, and the letters that are
   // left stay unknown. For letters that nobody waits for.

@@ -425,6 +425,8 @@ python3 -I tests/formulas.py --bin build/asan/bin --strange 60 --seed 3 || fail=
 
 # Random books that nobody expects, with the memory checker. More of them:
 # tests/fuzz/run.py --first N --count N.
+echo "== memory of the X4"
+tests/memory/run.sh || fail=1
 echo "== strange books"
 python3 -I tests/fuzz/run.py --count 60 --keep "$OUT/fuzz" >"$OUT/fuzz.txt" 2>&1 || fail=1
 grep -v " x page: " "$OUT/fuzz.txt" | sed 's/^/   /'

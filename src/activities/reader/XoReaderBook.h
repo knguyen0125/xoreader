@@ -78,6 +78,9 @@ class XoReaderBook {
   // The same for all fonts that the open book asked for: it closes and opens again.
   // nullptr: it did not open.
   static XoReaderBook* readyFonts(GfxRenderer& renderer);
+  // Letters of the page drawn last are not there: the memory had no piece that is large
+  // enough to draw them. After close() and get() it is whole again.
+  bool lettersMissing() const { return fonts_ != nullptr && fonts_->lettersMissing(); }
   bool wantsFonts() const { return reader_ != nullptr && reader_->wantsFonts(); }
   // Closes the book and deletes the engine's cache folder for `epubPath`
   // (page layouts, unzipped chapters, CSS and images).
@@ -248,7 +251,9 @@ class XoReaderBook {
   // `onlyPt`: the sizes that a text of this size uses; 0: all.
   int addFontFiles(const std::string& fontDir, int onlyPt = 0);
   xo::CpFamily::KindFont addKind(int kind, GfxRenderer& renderer);
-  std::vector<std::shared_ptr<xo::TtfFamily>> backups_;
+  std::vector<std::weak_ptr<xo::TtfFamily>> backups_;  // those that are open now
+  std::function<bool()> stopLetters_;
+  std::shared_ptr<xo::TtfFamily> openBackup(const std::string& dir, GfxRenderer& renderer);
   std::shared_ptr<xo::TtfFamily> ttf_;  // the font draws its letters itself
   // Draws the letters of the next pages, so that a page turn finds them. False: stopped.
   bool lettersAhead(GfxRenderer& renderer, size_t index, uint32_t page, const std::function<bool()>& stop, bool* usedScreen);
@@ -277,6 +282,7 @@ class XoReaderBook {
   bool drawnImages_ = false;
   bool drawnToLeft_ = false;
   bool fontFailed_ = false;
+  bool opening_ = false, noRoom_ = false;
   bool drawnVertical_ = false;
   bool grayPageOpen_ = false;  // drawPage left the page open for drawPageGrays
   std::vector<Link> links_;

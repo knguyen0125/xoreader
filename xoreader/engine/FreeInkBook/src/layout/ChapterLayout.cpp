@@ -7162,7 +7162,7 @@ BookStatus ChapterLayoutSession::begin(BookSource& bookSource, const ZipCatalog*
   return BookStatus::Ok;
 }
 
-BookStatus ChapterLayoutSession::step(uint32_t minNewPages) {
+BookStatus ChapterLayoutSession::step(uint32_t minNewPages, void (*between)(void*), void* ctx) {
   if (state_ == State::Done) return BookStatus::Ok;
   if (state_ != State::Parsing) return BookStatus::Unsupported;
   auto* engine = static_cast<LayoutEngine*>(engine_);
@@ -7172,6 +7172,7 @@ BookStatus ChapterLayoutSession::step(uint32_t minNewPages) {
   bool atEnd = false;
   BookStatus status = BookStatus::Ok;
   while (!atEnd && !engine->stopParse && counting->pages() - startPages < minNewPages) {
+    if (between != nullptr) between(ctx);
     status = sax_.feedChunk(&atEnd);
     if (status != BookStatus::Ok) break;
   }

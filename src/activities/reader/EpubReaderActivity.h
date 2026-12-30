@@ -283,6 +283,17 @@ class EpubReaderActivity final : public ReaderActivity {
   int xoKeptSpine = -1;
   int xoKeptPage = -1;
   uint32_t xoDrawnSerial = 0;  // the book of the page on the screen (0: none)
+  // Of that page. The book itself can be closed for some seconds, while the render
+  // task makes the index of a font: the main loop must not ask it.
+  std::atomic<bool> xoPageHasLinks{false};
+  int xoAgainSpine = -1, xoAgainPage = -1;  // the page that was drawn again for its letters: once
+  std::vector<int> xoAgainChapters;          // and the chapters that were laid out again for them
+  std::atomic<bool> xoPageOpen{false};  // the book is open, and its page is drawn
+  // A panel that the reader asked for meanwhile: it opens after the page.
+  enum class XoPanel : uint8_t { None, Notes, Words, Clip };
+  XoPanel xoPanelWaits = XoPanel::None;
+  bool panelWaitsXo(XoPanel panel);
+  bool openWaitingPanelXo();
   int xoDrawnSpine = 0;
   int xoDrawnPage = 0;
   int xoPreparedSpine = -1;  // nothing is left to prepare from here

@@ -61,7 +61,7 @@ The X4 reads TTF and OTF fonts directly. It draws each letter once, and keeps it
 | Code | Monospace letters | The text font. Fonts of the book only on devices with more memory. |
 | Fonts from the internet | TTF and OTF files on the X4, in every size, with real small capitals and drop caps. Copy them into the folder `fonts`: a folder for each font is not necessary. For a variable font, you choose the weight of the text and of bold. The font in the firmware is one of these too. | On the X4 only fonts that a computer converted |
 | Hyphens | 14 languages: also Dutch, Danish and Norwegian | 11 languages |
-| A font for each script | One font for reading, another for Chinese, for Khmer, for Arabic... The X4 finds them on the card and loads one only when a book has such letters. Titles in menus and in the Library use them too. | One font for all letters |
+| A font for each script | One font for reading, another for Chinese, for Khmer, for Arabic... The X4 finds them on the card and loads one only when a book has such letters. Titles in menus and in the Library use them too. All 19 scripts can be in one book. | One font for all letters |
 | Vertical lines for Chinese and Japanese | As the book asks, or always, or never. With ruby, marks beside words, combined digits, drop caps, and the forms of the font for vertical lines. | - |
 | Chinese characters of each region | The forms of Japan, Korea, mainland China, Taiwan or Hong Kong, with the right place of 。and 、 | One form for all books |
 | Thai, Lao, Khmer, Myanmar | Yes, with any TTF or OTF font of the script, and one word list for each script in `fonts/words` | - |

@@ -174,7 +174,7 @@ No header. The rows from top to bottom, each with (width + 3) / 4 bytes. A pixel
 
 These are copies of memory, for a faster start. They depend on the build of the firmware, so no other program should read them.
 
-Both start with 32 bytes: magic (`XOFC` or `XOPG`), version (3), fingerprint of the fonts, four sizes that must be equal to those of the firmware, and a count.
+Both start with 96 bytes: magic (`XOFC` or `XOPG`), version (4), fingerprint of the fonts, four sizes that must be equal to those of the firmware, a count, and 64 bytes that say which text size of which font has which number (255: the number is free). The keys behind them use these numbers.
 
 ## `swap.bin`
 

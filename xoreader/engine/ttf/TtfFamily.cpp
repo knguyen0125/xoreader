@@ -1698,6 +1698,7 @@ class TtfFamily::Size final : public FontFileSource {
 
   bool openImages() {
     if (failed_) return false;
+    if (!file_ && f_->memory_.left != nullptr && f_->memory_.left() < 8 * 1024) return false;  // the file, and the tools
     // The sectors are there, also when another size gave them up (release).
     if (!f_->raster_ && !(f_->beginDraw(), f_->raster_)) return false;
     if (file_) return true;
@@ -1835,7 +1836,7 @@ class TtfFamily::Size final : public FontFileSource {
   uint32_t directoryEnd_ = 0;
 };
 
-int TtfFamily::addTo(CpFamily& family, int readingPt) {
+int TtfFamily::addTo(CpFamily& family, int readingPt, Reopen reopen) {
   // The same sizes as the font builder makes (fonts/src/core/sizes.ts).
   const StyleHead& h = head_.styles[0];
   const uint32_t upem = head_.upem[h.file[0]];
@@ -1845,11 +1846,25 @@ int TtfFamily::addTo(CpFamily& family, int readingPt) {
   std::vector<int> sizes = {readingPt - 4, readingPt - 2, readingPt, readingPt + 2, readingPt + 6, dropCap};
   std::sort(sizes.begin(), sizes.end());
   sizes.erase(std::unique(sizes.begin(), sizes.end()), sizes.end());
-  return addSizes(family, sizes.data(), sizes.size(), readingPt, "");
+  return addSizes(family, sizes.data(), sizes.size(), readingPt, "", std::move(reopen));
 }
 
-int TtfFamily::addSizes(CpFamily& family, const int* sizes, size_t many, int readingPt, const char* prefix) {
+int TtfFamily::addSizes(CpFamily& family, const int* sizes, size_t many, int readingPt, const char* prefix, Reopen reopen) {
   int count = 0;
+  struct Open {
+    std::shared_ptr<TtfFamily> always;  // without reopen
+    std::weak_ptr<TtfFamily> now;       // its sizes keep it
+    Reopen again;
+  };
+  auto open = std::make_shared<Open>();
+  if (reopen) open->now = shared_from_this();
+  else open->always = shared_from_this();
+  open->again = std::move(reopen);
+  family.setMaker([open, readingPt, prefix](int pt) -> std::unique_ptr<FontFileSource> {
+    std::shared_ptr<TtfFamily> f = open->always ? open->always : open->now.lock();
+    if (!f) open->now = f = open->again();
+    return f ? std::unique_ptr<FontFileSource>(new (std::nothrow) Size(f, pt, pt == readingPt, prefix)) : nullptr;
+  });
   for (size_t k = 0; k < many; ++k) {
     const int pt = sizes[k];
     if (pt < 6 || pt > 60) continue;

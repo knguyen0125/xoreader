@@ -304,7 +304,9 @@ class ChapterLayoutSession {
   // the sink or the chapter ends (granularity is one input chunk, so it can
   // overshoot by a page). On the final step the layout tail is flushed and
   // done() becomes true. Returns Ok on progress, or the failure status.
-  BookStatus step(uint32_t minNewPages);
+  // `between` runs before each piece of the text (512 B): nothing in the layout points to a
+  // font there, so the host can close fonts when memory is short.
+  BookStatus step(uint32_t minNewPages, void (*between)(void*) = nullptr, void* ctx = nullptr);
 
   bool done() const { return state_ == State::Done; }
   bool active() const { return state_ == State::Parsing; }

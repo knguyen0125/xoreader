@@ -6,7 +6,7 @@ This file tells a new agent (or person) what XOReader is, what is done, how to b
 
 **Rule: keep this file current.** When a change adds a feature, a measurement, a pitfall or an open task, update the matching section in the same commit. The same goes for `xoreader/CSS-SUPPORT.md` (a CSS property or selector), `xoreader/FILE-FORMATS.md` (a file of the cache or a font) and the known gaps in `xoreader/GOALS.md`. A feature that CrossPoint does not have also goes into `xoreader/FEATURES.md`. Update the "Last updated" line.
 
-Last updated: 2026-12-30 (on the branch `xoreader-ttf`: notes with the fonts of all scripts, no lost press in the word selection; any TTF font that somebody copies; vertical lines, Chinese characters of each region; a font for each script; TTF and OTF fonts, weights of variable fonts; Library with progress, the next book of a series; formulas, progressive and CMYK pictures; Arabic, Persian, Urdu; Hebrew; page faults: kerning between elements, CSS comments, px lengths, column widths, `align`; Library with authors and series, Edit Details; defaults of KOReader, monospace for code, lines without gaps, font files in one piece, faster open; hyphenation by language, ruby, small capitals in Noto Sans; CSS 2.1 for text and pages, even lines, GIF, damaged chapters, stress test with a library of 632 books; font builder).
+Last updated: 2026-12-30 (on the branch `xoreader-ttf`: all 19 scripts in one book; notes with the fonts of all scripts, no lost press in the word selection; any TTF font that somebody copies; vertical lines, Chinese characters of each region; a font for each script; TTF and OTF fonts, weights of variable fonts; Library with progress, the next book of a series; formulas, progressive and CMYK pictures; Arabic, Persian, Urdu; Hebrew; page faults: kerning between elements, CSS comments, px lengths, column widths, `align`; Library with authors and series, Edit Details; defaults of KOReader, monospace for code, lines without gaps, font files in one piece, faster open; hyphenation by language, ruby, small capitals in Noto Sans; CSS 2.1 for text and pages, even lines, GIF, damaged chapters, stress test with a library of 632 books; font builder).
 
 ## 1. What XOReader is
 
@@ -164,6 +164,7 @@ Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the no
 | Memory while a page shows | 101-105 KB free (XO-Bitter: 105 KB). |
 | Scripts with shaping (2026-12-30) | The index has the layout tables as a `CPSH` part (`LayoutFont` in `TtfFamily.cpp`), so `CpFamily::shape` is the same for both formats. The flash store takes up to 512 KB for one font (`FlashBlobCache`, 24 places). Variable fonts: `Face::variation` in the shaper. The word lists (`khmer.words`) are in `/fonts/words` for all fonts of the script (`CpFamily::onWords`, on the computer `XO_WORDS=DIR`); one next to a font goes before it. `tools/words.py all DIR` makes them, with check sums, and `fonts/words/khmer.txt` takes own words. |
 | Letters for code (2026-12-30) | `NotoSansMono.ttf` in the firmware is a source of each family (`TtfSource::mono`). Its weight is 50 less than the text, 450 to 650, bold 700. |
+| Memory test (2026-12-30) | `tests/memory/run.sh`: the engine with the settings of the X4 and a heap with a limit (`tests/memory/heap.cpp`). It lays out ten and 19 scripts with less and less memory. A failed request that would stop the X4 ends the test. In `test.sh`, group stress. |
 | Tests | `tests/ttf/any.sh` (54 families with the memory of the X4 in 10 s, `--all` for all of them) and `tests/ttf/google-names.py`, both with `out/gf-repo`, a clone of google/fonts (4 GB, not in git); `tests/ttf/run.sh` (tables, damaged fonts), `tests/ttf/parity.sh` (the same pages as with `.cpfont`), `tests/ttf/filters.py`, `tests/indic/compare.py` and `strange.py --ttf` with `out/ttf-families` (`tests/ttf/families.sh --get`, once), `../test/xo_flash_blobs/run.sh`. All in `test.sh`. |
 | Any font (2026-12-30) | Human: "they can copy over any ttf fonts and it should fit or render". All 2,073 families of Google Fonts with letters get an index with the memory of the X4. The pairs of letters (kerning) are the hard part, so `TtfLayoutTables::kerning` takes less of them in steps (`Effort`): all exact; the values of the normal weight; the letters of most books; English; none. A step ends after 6,000 reads for a style, or when `room` says that the memory is short. The step stays for the next styles. |
 | A font that cannot be used | "Cannot load the font NAME", and Text Settings goes back to the font before (`fontFailed`, `mayGoBack_`). Back ends the wait for an index (`xoTtf::stopIndex`, from the main loop). `trying` in the folder of the font counts the starts of the work that never ended: after two, the font is not tried again, so it cannot stop each start of the X4. New files get a new chance. |
@@ -178,6 +179,13 @@ Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the no
 | IBM Plex Sans | 8,635 | 14.0 s |
 | Inter, Winky Rough, Google Sans Flex | 3,353 to 6,733 | 8-9 s |
 | Kanit, Fraunces, Recursive, Jost | 130 to 374 | 0.7-1.5 s |
+
+| Many scripts, measured on the X4 (2026-12-30, 14 pt) | Before | Now |
+|---|---|---|
+| Ten scripts in one chapter | no pages | complete |
+| 19 scripts in one chapter | no pages | complete, layout 2.1 s, lowest free memory 13.9 KB |
+| A book with a chapter for each of 19 scripts | the X4 stopped (test build) | page turns 0.2-1.6 s |
+| Free memory with 17 extra fonts, just opened | 53 KB (test build) | 86 KB |
 
 | Scripts with TTF fonts, measured on the X4 (2026-12-30, 14 pt) | `.cpfont` | TTF |
 |---|---|---|
@@ -195,7 +203,8 @@ Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the no
 | A font without an index | `KindFont::Later`: the layout ends, `wantsFonts()` is true, and the caller closes the book and opens it again. `readyKinds` makes the index first, in the lent frame buffer (`TtfFamily::Memory::block`): 7-16 s, with 96 KB free and 20 KB in one piece. |
 | Old pages | The page file has its kinds and a number of their fonts (`kindsPrint`). Only chapters with such letters are laid out again. |
 | One place decides | `CpFamily::memberFor`. Its answer must depend only on the letter and the fonts, not on what was asked before. |
-| Limits | 7 backup fonts in one book. A font with more than 512 KB of layout tables is not used for the scripts of the shaper. |
+| Many scripts (2026-12-30) | Each of the 20 kinds can have its own font. A font makes only the sizes that a text uses (`CpFamily::ready`), and it closes when no page needs it and less than 80 KB are free (`rest`). A sleeping font takes about 1 KB, an open one 2.3 KB, before 4.3 KB. During a layout with less than 26 KB, all of them close between two pieces of the text (`restBetween`), so one chapter can have all 19 scripts. If the memory is still too small, half of the fonts must be enough (`setMost`), and so on: boxes, but never an empty chapter. The reader then opens the book once again, because the memory has no holes after that. |
+| Limits | A font with more than 512 KB of layout tables is not used for the scripts of the shaper. |
 | Test | `tests/indic/strange.py --mixed` (in `test.sh`, stress), host: `XO_BACKUP="khmer=DIR:chinese!=DIR"`, X4: `CMD:BACKUP khmer=Family`. |
 
 | Measured on the X4, 14 pt | Free while a page shows | Lowest | Draw of a page |
@@ -323,7 +332,7 @@ Drive the X4 from the Mac: `scripts/x4-drive.py` flashes, records and sends line
 
 ### Device state now
 
-On 2026-12-30, the first X4 got `out/x4-backup/xoreader-notes-2.bin` (presses in the word selection, fonts in notes). **The second X4 still has `xoreader-any-font-4.bin`, without these two repairs.** Its selected font is `XO-Bitter-CJK`, a `.cpfont` family that this firmware does not read.
+On 2026-12-30, the first X4 got `out/x4-backup/xoreader-scripts-7.bin` (all scripts in one book, the menu entry for links). Before it: `xoreader-notes-2.bin` (presses in the word selection, fonts in notes). **The second X4 still has `xoreader-any-font-4.bin`, without all these repairs.** Its selected font is `XO-Bitter-CJK`, a `.cpfont` family that this firmware does not read.
 
 On 2026-12-30, the first X4 got `out/x4-backup/xoreader-any-font-4.bin` (any TTF font). Its card has 49 font families more, from Google Fonts in their original form and some others, and two damaged ones for tests in `/Test Books/Fonts`. The build before it was `xoreader-vertical-3.bin`; its notes follow.
 
@@ -384,8 +393,7 @@ On 2026-12-29, the first X4 got the trial of TTF fonts (`out/x4-backup/xoreader-
 Found by the page check (643 EPUB files; pages with the fault at 10 / 14 / 20 pt, 2026-12-26; in brackets the morning of 2026-12-24):
 
 - **"Get More Fonts" has no download yet (Human, 2026-12-30: later):** it reads `manifest.json` of a pre-release on GitHub, for example `fonts-1`, and gets a font with its word list. `scripts/build-font-release.py` makes the content. The upload needs Human's approval. Until then the screen says how to copy files.
-- **A chapter with the letters of seven or more scripts has no pages on the X4** (test book `tests/cjk/notes.py`, 2026-12-30): the fonts take about 5 KB each, and 4.4 KB stay free. No crash, but the text does not show, and notes do not open then. Three scripts work with 73 KB free after a note.
-- **"Links and Footnotes" is missing in the menu** when Confirm comes while the book opens again for a font: the links of the page are read by its drawing. Seen again on 2026-12-30.
+- **List numbers beside a paragraph from right to left are cut at the edge** when the list itself goes from left to right (`tests/cjk/notes.py`, items 10 and 11). Seen on 2026-12-30, on the Mac and on the X4.
 - **Variable OTF fonts (`CFF2`)** are refused. They are rare: Google Fonts has TTF files.
 - **(Done: kerning of the font builder, 2026-12-29.)** 3,599 of 700,000 pairs in XO-Bitter were wrong by at most about 1 px: the exceptions of a lookup were added to the value of the class. Now the first subtable that knows the pair decides, and HarfBuzz gives the same for all pairs. The two reference fonts and 569 reference pages are new. The font files on Human's cards, and the CJK families in `out/`, still have the old kerning: build them again with the next change of the fonts, because new files make each book prepare again.
 - **A cover in a PNG file of Project Gutenberg (1600 x 2400) takes 13 s** at the first opening, before 25 s (2026-12-29: no divisions for each pixel in `pngle.c`). The page shows after 0.1 s with an empty frame. The rest is the unzip and the filters of 11.5 MB.
@@ -415,7 +423,7 @@ New after the night of 2026-12-22:
 - **Battery use of the background work** is not measured.
 - **Gray step:** the two uploads of the planes take 77 of the 90 ms between the refreshes, because the display bus runs at 10 MHz. The SDK has `FREEINK_X4_OVERCLOCK_SPI` (40 MHz). Its documents name 20 MHz as the write limit of this display controller, so 40 MHz can give wrong pixels. Estimates for the grays after the page: 0.24 s at 10 MHz (measured), 0.20 s at 20 MHz, 0.18 s at 40 MHz. The page itself would show 0.02-0.03 s earlier. Claude recommends 10 MHz: the gain is hard to see.
 - **Not tested on the X4 yet:** "Go to %", which now goes to the page and not only to the chapter start.
-- **"Links and Footnotes" was missing in the menu once** (2026-12-22): Confirm was pressed while the "Indexing" box showed. Likely the menu was built before the links of the page were read. Not examined further.
+- (Done, 2026-12-30: "Links and Footnotes" was missing in the menu while a font got its index. The reader remembers the links of the page, `xoPageHasLinks`, and a panel waits for the book, `panelWaitsXo`.)
 - **"Book data" before each new chapter:** the stylesheet comes from `css.bin` now. Measure it again.
 - **Test Up and Down in the word selection by hand.** The serial test keys have only Next and Previous.
 - **EPUB files with copy protection** (CrossPoint's `decryptor`) do not open with the engine: it reads the ZIP itself.
@@ -583,6 +591,9 @@ These numbers come from the "spike", with another memory set-up. Section 2 has t
 103. **Count the reads of the card on the Mac before the X4 gets a new index.** The first version of the regional forms took 409 s there (454,657 reads), and 19 ms on the Mac. Human saw an X4 that "is stuck on loading". `XO_TTF_SMALL=1 XO_TTF_TRACE=1 build/xo/bin/ttf-dump FOLDER CACHE 14 0` prints the reads: one takes 0.8 ms on the X4, one write 3 ms, also a short one. Walk through a table of a font once, from its start to its end. Never search it for each character.
 104. **A new content of a file needs a new version number, also between two test builds.** The X4 read the index of the build before.
 107. **A fallback needs its memory before the failure.** A font that failed left no room for the index of Noto Sans, which an update had made old: the sample was empty, and the damaged font stayed selected. The first test passed, because Noto Sans had its index. Test each fallback directly after an update too.
+114. **Ask for the largest free piece, not only for the free memory.** The X4 stopped with 12 KB free, because no piece had 2 KB. Drawing a Chinese letter needs up to 23 KB in one piece: with 53 KB free it failed without a word, and letters were missing. `lettersMissing()` opens the book once again then: the memory is whole after that.
+113. **Each font keeps its tools.** After a page with ten fonts, ten open files and ten drawing tools took 44 KB. With less than 56 KB, one font at a time has them.
+112. **A closed font can still be in use.** The shaper had the tables of a font that the fallback had closed (found with `tests/memory/run.sh`, not on the X4). `rest()` drops the shaper first.
 111. **What a page does for its fonts, a panel must do too.** A note with Chinese in a book without Chinese showed boxes: only the reader looked at `wantsFonts()`. `XoReaderBook::readyFonts` does it for notes and definitions now, and a note adds its scripts to `kinds.bin`. It appears only when the index of the font is missing, so directly after an update. To test it on the X4: move `/.crosspoint/xo/ttf/<folder>` away with `CMD:MV`. Test: `tests/cjk/notes.sh`.
 110. **A dropped press looks like a slow device.** "To that word, and open it" lost the second press, because the refresh of the move takes 0.5 s (pitfall 94 repaired only the moves). `XoPanelActivity::keeps_` says which presses wait: after a move all of them, after a closed panel or the start of a clipping only moves, because a second Back or Confirm would leave or end it.
 109. **A press of a remote control or of a test key lives only from its place in `loop()` to the next `update()`.** A check directly after `mappedInputManager.update()` sees only the real buttons. Put it directly before `activityManager.loop()`.

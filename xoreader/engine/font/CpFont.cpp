@@ -174,6 +174,7 @@ struct CpFamily::SharedTables {
   uint8_t ligatureCount = 0;
   uint8_t entry = 12;
   uint32_t refs = 0;
+  uint32_t lastUse = 0;
   std::vector<uint8_t> intervals;
   std::vector<uint8_t> ligatures;
   // Quick answers for the questions layout asks for every character: which
@@ -235,15 +236,16 @@ void CpFamily::releaseTables(Style& s) {
 }
 
 struct CpFamily::SizeFile {
-  std::unique_ptr<FontFileSource> file;
-  uint8_t id = 0;
+  std::unique_ptr<FontFileSource> file;  // with its styles: nullptr until ready()
+  std::unique_ptr<Style[]> styles;       // 4
+  uint8_t id = kNoId;
   uint8_t member = 0;  // 0: the main font
-  int pt = 0;
-  int px = 0;  // pt at 150 DPI
+  int16_t pt = 0;
+  int16_t px = 0;  // pt at 150 DPI
   uint16_t flags = 0;
+  uint32_t bytes = 0;  // FontFileSource::size
   bool draws = false;  // FontFileSource::drawsImages
   mutable int16_t capHeight[4] = {};  // of a style, when it was asked for
-  Style styles[4];
   mutable bool open = true;      // the file handle is open (addFile opened it)
   mutable uint32_t lastRead = 0;
 };
@@ -274,6 +276,7 @@ int32_t CpFamily::indexOf(const SizeFile& f, uint8_t style, const Style& s, uint
 
 int CpFamily::memberOf(int kind) {
   int8_t& m = memberOf_[kind];
+  if (m == kNotAsked && most_ < members_) return 0;  // no room for one more
   if (m == kNotAsked) {
     if (!onKind || kindPrint_[kind] == 0) return m = 0;
     if (askingKind_) return 0;
@@ -282,9 +285,13 @@ int CpFamily::memberOf(int kind) {
     const KindFont font = onKind(kind);
     askingKind_ = false;
     if (font == KindFont::Later) wanted_ |= 1u << kind;
+    if (font == KindFont::NoMemory) {  // m stays: with more memory, the next question can have another answer
+      tablesMissing_ = true;
+      return 0;
+    }
     if (m == kNotAsked) m = 0;  // endBackup() did not set it
   }
-  return m;
+  return m <= most_ ? m : 0;
 }
 
 // The one place that decides which font draws a letter. The answer depends only
@@ -357,11 +364,13 @@ void CpFamily::endBackup(uint32_t kinds) {
   const auto first = std::find_if(files_.begin(), files_.end(), [&](const auto& f) { return f->member == member; });
   if (first == files_.end()) return;  // an empty member: nobody asks it
   for (auto f = first; f != files_.end(); ++f) {  // each opens again on its first read
-    (*f)->file->release();
+    if ((*f)->file) (*f)->file->release();
     (*f)->open = false;
   }
   std::sort(first, files_.end(), [](const auto& a, const auto& b) { return a->px < b->px; });
-  for (size_t i = 0; i < files_.size(); ++i) files_[i]->id = static_cast<uint8_t>(i);
+  for (auto& f : files_) {
+    if (f->file) giveId(*f);
+  }
   for (int k = 0; k < freeink::book::letterKinds::kKinds; ++k) {
     if ((kinds >> k & 1) != 0) memberOf_[k] = static_cast<int8_t>(member);
   }
@@ -410,7 +419,7 @@ uint32_t CpFamily::cachePrint() const {
   uint32_t h = fingerprint_ ^ region_ * 0x9E3779B1u;  // the same letter has another picture in each region
   for (const auto& f : files_) {
     if (f->member == 0) continue;
-    h = (h ^ f->file->size()) * 16777619u;
+    h = (h ^ f->bytes) * 16777619u;
     h = (h ^ (static_cast<uint32_t>(f->pt) | static_cast<uint32_t>(f->member) << 8)) * 16777619u;
   }
   return h;
@@ -443,9 +452,9 @@ bool CpFamily::read(const SizeFile& f, uint32_t offset, void* dst, uint32_t len,
 
 void CpFamily::releaseStyles() {
   for (auto& f : files_) {
-    for (auto& s : f->styles) {
-      releaseTables(s);
-      dropLayout(s);
+    for (uint32_t k = 0; k < 4 && f->styles; ++k) {
+      releaseTables(f->styles[k]);
+      dropLayout(f->styles[k]);
     }
   }
 }
@@ -471,7 +480,7 @@ void CpFamily::endLayout() {
   shaping_.reset();
   releaseWords();
   for (auto& f : files_) {
-    for (auto& s : f->styles) dropLayout(s);
+    for (uint32_t k = 0; k < 4 && f->styles; ++k) dropLayout(f->styles[k]);
   }
   std::vector<GlyphSlot>().swap(glyphCache_);
   std::vector<KernSlot>().swap(kernCache_);
@@ -491,7 +500,7 @@ uint32_t tablesThatFit() {
   return UINT32_MAX;
 }
 
-constexpr uint32_t kCachesVersion = 3;
+constexpr uint32_t kCachesVersion = 4;
 
 struct CachesHeader {
   char magic[4];
@@ -499,6 +508,7 @@ struct CachesHeader {
   uint32_t fonts;    // the family's fingerprint
   uint32_t sizes[4]; // of the parts, in bytes: a build with other sizes does not use the file
   uint32_t count;    // layout tables, or glyphs
+  uint8_t slots[64];  // which size has which number (CpFamily::idsOut)
 };
 
 struct TablesHeader {
@@ -515,18 +525,19 @@ constexpr uint32_t kTablesFormat = 5;
 
 bool CpFamily::saveLayoutCaches(const WriteFn& write) {
   if (glyphCache_.empty() || kernCache_.empty() || classCache_.empty() || drawOnly_) return false;
-  CachesHeader h{{'X', 'O', 'F', 'C'}, kCachesVersion, cachePrint(), {}, 0};
+  CachesHeader h{{'X', 'O', 'F', 'C'}, kCachesVersion, cachePrint(), {}, 0, {}};
+  idsOut(h.slots);
   h.sizes[0] = static_cast<uint32_t>(glyphCache_.size() * sizeof(GlyphSlot));
   h.sizes[1] = static_cast<uint32_t>(kernCache_.size() * sizeof(KernSlot));
   h.sizes[2] = static_cast<uint32_t>(classCache_.size() * sizeof(ClassSlot));
   h.sizes[3] = kTablesFormat;
   for (const auto& f : files_) {
-    for (const Style& s : f->styles) h.count += s.layout ? 1 : 0;
+    for (uint32_t k = 0; k < 4 && f->styles; ++k) h.count += f->styles[k].layout ? 1 : 0;
   }
   bool ok = write(&h, sizeof(h)) && write(glyphCache_.data(), h.sizes[0]) && write(kernCache_.data(), h.sizes[1]) &&
             write(classCache_.data(), h.sizes[2]);
   for (const auto& f : files_) {
-    for (uint32_t k = 0; k < 4; ++k) {
+    for (uint32_t k = 0; k < 4 && f->styles; ++k) {
       if (!ok || !f->styles[k].layout) continue;
       const LayoutTables& l = *f->styles[k].layout;
       ClassTables& c = *l.classes;
@@ -558,9 +569,10 @@ bool CpFamily::loadLayoutCaches(const ReadFn& read) {
   if (!read(0, &h, sizeof(h)) || memcmp(h.magic, "XOFC", 4) != 0 || h.version != kCachesVersion ||
       h.fonts != cachePrint() || h.sizes[0] != kGlyphCacheSlots * sizeof(GlyphSlot) ||
       h.sizes[1] != kKernCacheSlots * sizeof(KernSlot) || h.sizes[2] != kClassCacheSlots * sizeof(ClassSlot) ||
-      h.sizes[3] != kTablesFormat || h.count > kMaxLoadedStyles) {
+      h.sizes[3] != kTablesFormat || h.count > kMaxLoadedStyles || !idsIn(h.slots)) {
     return false;
   }
+  if (!roomFor(h.sizes[0] + h.sizes[1] + h.sizes[2])) return tablesMissing_ = false;  // they fill again, one after the other
   glyphCache_.resize(kGlyphCacheSlots);
   kernCache_.resize(kKernCacheSlots);
   classCache_.resize(kClassCacheSlots);
@@ -570,7 +582,7 @@ bool CpFamily::loadLayoutCaches(const ReadFn& read) {
   at += h.sizes[0] + h.sizes[1] + h.sizes[2];
   for (uint32_t k = 0; k < h.count && ok; ++k) {
     TablesHeader t;
-    ok = read(at, &t, sizeof(t)) && t.file < files_.size() && t.style < 4;
+    ok = read(at, &t, sizeof(t)) && t.file < kIds && byId_[t.file] != nullptr && ready(*byId_[t.file]) && t.style < 4;
     if (!ok) break;
     if (k >= tablesThatFit() || !roomForTables(k)) break;  // short of memory: this style loads when it is needed
     std::unique_ptr<LayoutTables> tables(new (std::nothrow) LayoutTables);
@@ -606,7 +618,7 @@ bool CpFamily::loadLayoutCaches(const ReadFn& read) {
     if (!ok) break;
     ++classes->refs;
     tables->classes = classes;
-    Style& s = files_[t.file]->styles[t.style];
+    Style& s = byId_[t.file]->styles[t.style];
     dropLayout(s);
     s.layout = std::move(tables);
     s.classHash = t.classHash;
@@ -617,7 +629,7 @@ bool CpFamily::loadLayoutCaches(const ReadFn& read) {
     std::vector<KernSlot>().swap(kernCache_);
     std::vector<ClassSlot>().swap(classCache_);
     for (auto& f : files_) {
-      for (auto& s : f->styles) dropLayout(s);
+      for (uint32_t k = 0; k < 4 && f->styles; ++k) dropLayout(f->styles[k]);
     }
   }
   freeUnusedClasses();
@@ -627,8 +639,9 @@ bool CpFamily::loadLayoutCaches(const ReadFn& read) {
 bool CpFamily::savePageGlyphs(const WriteFn& write) {
   if (keptBuf_ == nullptr || pageIndex_ != nullptr) return false;
   const uint32_t indexBytes = kPageSlots * sizeof(PageSlot);
-  const CachesHeader h{{'X', 'O', 'P', 'G'}, kCachesVersion, cachePrint(),
-                       {indexBytes, static_cast<uint32_t>(keptCap_), static_cast<uint32_t>(keptUsed_), pageStamp_}, keptKeys_};
+  CachesHeader h{{'X', 'O', 'P', 'G'}, kCachesVersion, cachePrint(),
+                       {indexBytes, static_cast<uint32_t>(keptCap_), static_cast<uint32_t>(keptUsed_), pageStamp_}, keptKeys_, {}};
+  idsOut(h.slots);
   if (!write(&h, sizeof(h)) || !write(keptBuf_, indexBytes + static_cast<uint32_t>(keptUsed_))) return false;
   newPageGlyphs_ = 0;
   return true;
@@ -639,7 +652,7 @@ bool CpFamily::loadPageGlyphs(uint8_t* buf, size_t cap, const ReadFn& read) {
   CachesHeader h;
   if (!read(0, &h, sizeof(h)) || memcmp(h.magic, "XOPG", 4) != 0 || h.version != kCachesVersion ||
       h.fonts != cachePrint() || h.sizes[0] != indexBytes || h.sizes[1] != cap || cap < indexBytes ||
-      h.sizes[2] > cap - indexBytes || h.count >= kPageSlots || !read(sizeof(h), buf, indexBytes + h.sizes[2])) {
+      h.sizes[2] > cap - indexBytes || h.count >= kPageSlots || !idsIn(h.slots) || !read(sizeof(h), buf, indexBytes + h.sizes[2])) {
     return false;
   }
   keptBuf_ = buf;
@@ -651,9 +664,16 @@ bool CpFamily::loadPageGlyphs(uint8_t* buf, size_t cap, const ReadFn& read) {
   return true;
 }
 
-void CpFamily::releaseFiles() {
+// The tools that draw a letter take 3 to 5 KB, and each font keeps its own.
+void CpFamily::drawWith(uint8_t member) {
+  if (member != drawing_ && memoryLeft_ != nullptr && memoryLeft_() < kMemoryForDrawing) releaseFiles(member);
+  drawing_ = member;
+}
+
+void CpFamily::releaseFiles(uint8_t but) {
   for (auto& f : files_) {
-    f->file->release();
+    if (f->member == but) continue;
+    if (f->file) f->file->release();
     f->open = false;
   }
 }
@@ -669,6 +689,7 @@ uint8_t CpFamily::resolveStyle(const SizeFile& f, uint8_t style) const {
 CpFamily::Style* CpFamily::styleTables(const SizeFile& f, uint8_t style) {
   Style& s = const_cast<SizeFile&>(f).styles[resolveStyle(f, style)];
   if (!s.present()) return nullptr;
+  if (s.tables != nullptr) s.tables->lastUse = ++useClock_;
   if (s.tables != nullptr || s.failed) return &s;
   ++stats_.styleLoads;
   // Character and ligature tables: use equal tables already in RAM (the hash
@@ -695,6 +716,10 @@ CpFamily::Style* CpFamily::styleTables(const SizeFile& f, uint8_t style) {
     if (t->hash == s.tablesHash && t->intervalCount == s.intervalCount && t->ligatureCount == s.ligatureCount) {
       found = t.get();
     }
+  }
+  if (found == nullptr && ok && !roomForCharacters(sizeof(SharedTables) + s.intervalCount * 12u + s.ligatureCount * 8u)) {
+    tablesMissing_ = true;
+    return nullptr;
   }
   if (found == nullptr && ok) {
     auto t = std::make_unique<SharedTables>();
@@ -741,6 +766,7 @@ CpFamily::Style* CpFamily::styleTables(const SizeFile& f, uint8_t style) {
   }
   if (found != nullptr) {
     ++found->refs;
+    found->lastUse = ++useClock_;
     s.tables = found;
   }
   s.failed = !ok;
@@ -860,7 +886,8 @@ CpFamily::Style* CpFamily::layoutTables(const SizeFile& f, uint8_t style) {
     Style* found = nullptr;
     loaded = 0;
     for (auto& file : files_) {
-      for (auto& other : file->styles) {
+      for (uint32_t k = 0; k < 4 && file->styles; ++k) {
+        Style& other = file->styles[k];
         if (!other.layout) continue;
         ++loaded;
         if (found == nullptr || other.lastUse < found->lastUse) found = &other;
@@ -896,7 +923,7 @@ CpFamily::Style* CpFamily::layoutTables(const SizeFile& f, uint8_t style) {
 
 uint32_t CpFamily::glyphKey(const SizeFile& f, uint8_t style, uint32_t cp) const {
   // Never 0: codepoints are below 0x180000, with the form above them.
-  static_assert(kMembers * 8u <= 64, "the number of a file has 6 bits");
+  static_assert(kIds <= 64, "the number of a file has 6 bits");
   return (static_cast<uint32_t>(f.id) << 26 | static_cast<uint32_t>(resolveStyle(f, style)) << 24 | (cp & 0xFFFFFF)) + 1;
 }
 
@@ -939,6 +966,7 @@ const uint8_t* CpFamily::glyphRecord(const SizeFile& f, uint8_t style, uint32_t 
   const uint8_t id = resolveStyle(f, style);
   const uint32_t key = static_cast<uint32_t>(f.id) << 26 | static_cast<uint32_t>(id) << 24 | (cp & 0xFFFFFF);
   if (glyphCache_.empty()) {
+    if (!roomFor((drawOnly_ ? kDrawGlyphSlots : kGlyphCacheSlots) * sizeof(GlyphSlot))) return nullptr;
     glyphCache_.assign(drawOnly_ ? kDrawGlyphSlots : kGlyphCacheSlots, GlyphSlot{0xFFFFFFFFu, {}, false, false});
   }
   bool hit = false;
@@ -984,7 +1012,9 @@ bool CpFamily::imageRecord(const SizeFile& f, uint8_t style, uint32_t cp, uint8_
     const uint8_t id = resolveStyle(f, style);
     Style* s = styleTables(f, id);
     const int32_t index = s != nullptr && !s->failed ? indexOf(f, id, *s, cp) : -1;
-    return index >= 0 && f.file->image(id, static_cast<uint32_t>(index), record);
+    if (index < 0) return false;
+    drawWith(f.member);
+    return f.file->image(id, static_cast<uint32_t>(index), record);
   }
   const uint8_t* g = glyphRecord(f, style, cp);
   if (g == nullptr) return false;
@@ -993,7 +1023,7 @@ bool CpFamily::imageRecord(const SizeFile& f, uint8_t style, uint32_t cp, uint8_
 }
 
 int8_t CpFamily::kern(const SizeFile& f, uint8_t style, uint32_t left, uint32_t right) {
-  if (left > 0xFFFF || right > 0xFFFF || f.id > 31) return 0;  // the classes have 16 bits, the cache 5 for the file
+  if (left > 0xFFFF || right > 0xFFFF) return 0;  // the classes have 16 bits
   const Style& have = f.styles[resolveStyle(f, style)];
   if (have.leftClasses == 0 || have.rightClasses == 0) return 0;  // no tables for a font without kerning
   Style* s = layoutTables(f, style);
@@ -1003,15 +1033,19 @@ int8_t CpFamily::kern(const SizeFile& f, uint8_t style, uint32_t left, uint32_t 
   if (l == 0 || r == 0) return 0;
   const uint32_t key = static_cast<uint32_t>(f.id) << 26 | static_cast<uint32_t>(resolveStyle(f, style)) << 24 |
                        static_cast<uint32_t>(l) << 8 | r;
-  const uint32_t pair = static_cast<uint32_t>(l) << 8 | r, styleId = resolveStyle(f, style), fileId = f.id & 31u;
+  const uint32_t pair = static_cast<uint32_t>(l) << 8 | r, styleId = resolveStyle(f, style), fileId = f.id;
+  if (kernCache_.empty() && !roomFor(kKernCacheSlots * sizeof(KernSlot))) return 0;
   if (kernCache_.empty()) kernCache_.assign(kKernCacheSlots, KernSlot{0, 0, 0, 0, 0});
   bool hit = false;
-  KernSlot& slot = way4Of(kernCache_, mix(key), [&](const KernSlot& s) {
-    return s.pair == pair && s.style == styleId && s.file == fileId;
-  }, &hit);
+  KernSlot* slot = nullptr;
+  if (fileId < 32) {  // the cache has 5 bits for the file: the others read their row
+    slot = &way4Of(kernCache_, mix(key), [&](const KernSlot& s) {
+      return s.pair == pair && s.style == styleId && s.file == fileId;
+    }, &hit);
+  }
   if (hit) {
     ++stats_.kernHits;
-    return slot.value;
+    return slot->value;
   }
   ++stats_.kernMisses;
   // The whole matrix row: it costs the SD card the same as one byte, and the
@@ -1035,10 +1069,12 @@ int8_t CpFamily::kern(const SizeFile& f, uint8_t style, uint32_t left, uint32_t 
     }
     if (row->key != 0) v = row->values[r - 1];
   }
-  slot.pair = pair;
-  slot.style = styleId;
-  slot.file = fileId;
-  slot.value = v;
+  if (slot != nullptr) {
+    slot->pair = pair;
+    slot->style = styleId;
+    slot->file = fileId & 31u;
+    slot->value = v;
+  }
   return v;
 }
 
@@ -1059,8 +1095,9 @@ uint8_t CpFamily::kernClass(const SizeFile& f, const Style& s, bool left, uint32
   }
   if (cp > 0xFFFF) return 0;
   if (cp > s.layout->classes->gapFrom[left ? 0 : 1] && cp < s.layout->classes->gapTo[left ? 0 : 1]) return 0;
+  if (classCache_.empty() && !roomFor(kClassCacheSlots * sizeof(ClassSlot))) return 0;
   if (classCache_.empty()) classCache_.assign(kClassCacheSlots, ClassSlot{0, 0, 0, 0, 0, 0});
-  const uint32_t file = f.id, style = static_cast<uint32_t>(&s - f.styles), side = left ? 1 : 0;
+  const uint32_t file = f.id, style = static_cast<uint32_t>(&s - f.styles.get()), side = left ? 1 : 0;
   const uint32_t key = file << 26 | style << 24 | side << 23 | cp;
   bool hit = false;
   // The slot has 4 bits for the file; a family with more than 16 sizes would
@@ -1369,7 +1406,7 @@ void CpFamily::prewarmPage(const freeink::book::Page& page) {
       if (index >= 0) wants[n++] = {static_cast<uint32_t>(index), key, 0, f->id, style};
     }
   }
-  const auto fileOf = [this](uint8_t id) { return files_[id].get(); };  // sorted by id (finish)
+  const auto fileOf = [this](uint8_t id) { return byId_[id]; };
   uint8_t chunk[2048];
   // Records: in the order of the file, those less than 64 records (1 KB)
   // apart with one read: that costs less than a second read.
@@ -1398,6 +1435,7 @@ void CpFamily::prewarmPage(const freeink::book::Page& page) {
       for (j = i; j < n && count < FontFileSource::kTogether && wants[j].file == first.file && wants[j].style == first.style; ++j) {
         index[count++] = wants[j].at;
       }
+      drawWith(f->member);
       f->file->prepare(first.style, index, count);
       for (; i < j; ++i) {
         uint8_t record[16];
@@ -1645,7 +1683,7 @@ class CpFamily::Fine : public freeink::book::FineMetrics {
     const SizeFile* best = nullptr;
     for (const auto& f : family_->files_) {  // from small to large
       if (f->member != 0 || (text != nullptr && f->px <= text->px)) continue;
-      if (family_->capHeight(*f, styleFlags & 3) <= capPx + capPx / 24) best = f.get();
+      if (family_->ready(*f) && family_->capHeight(*f, styleFlags & 3) <= capPx + capPx / 24) best = f.get();
     }
     return best != nullptr ? static_cast<uint16_t>(best->px) : 0;
   }
@@ -1996,6 +2034,7 @@ int CpFamily::shapeNew(const SizeFile& f, const Style& st, const char* text, uin
   if (!t->face.nominalGlyph(kKa[script], &probe)) return -1;  // the font is for another script
   auto* p = t->plans[0].script == script ? &t->plans[0] : t->plans[1].script == script ? &t->plans[1] : nullptr;
   if (p == nullptr) {
+    if (!roomFor(3 * 1024)) return -1;  // the lists of a plan
     p = t->plans[0].script < 0 ? &t->plans[0] : &t->plans[1];
     p->plan.reset(new (std::nothrow) ot::Plan());
     if (p->plan == nullptr) return tablesMissing_ = true, -1;
@@ -2032,22 +2071,20 @@ CpFamily::~CpFamily() {
   for (ClassTables* c : classTables_) delete c;
 }
 
-bool CpFamily::addFile(const std::string& name, std::unique_ptr<FontFileSource> file) {
-  if (file == nullptr || files_.size() >= 60) return false;
-  auto f = std::make_unique<SizeFile>();
+void CpFamily::setMaker(Maker maker) { makers_[adding_] = std::move(maker); }
+
+// What the head of a file says about its styles.
+static bool readStyles(FontFileSource& file, uint16_t* flags, CpFamily::Style* styles) {
   uint8_t head[32];
-  if (file->readAt(0, head, 32) != 32 || memcmp(head, "CPFONT\0\0", 8) != 0 || rd16(head + 8) != 4) return false;
-  f->flags = rd16(head + 10);
+  if (file.readAt(0, head, 32) != 32 || memcmp(head, "CPFONT\0\0", 8) != 0 || rd16(head + 8) != 4) return false;
+  *flags = rd16(head + 10);
   const uint8_t styleCount = head[12];
-  const size_t underscore = name.find_last_of('_');
-  f->pt = underscore == std::string::npos ? 0 : atoi(name.c_str() + underscore + 1);
-  f->px = (f->pt * 150 + 36) / 72;
   for (uint8_t s = 0; s < styleCount && s < 4; ++s) {
     uint8_t t[32];
-    if (file->readAt(32 + s * 32, t, 32) != 32) return false;
+    if (file.readAt(32 + s * 32, t, 32) != 32) return false;
     const uint8_t id = t[0];
     if (id > 3) continue;
-    Style& st = f->styles[id];
+    CpFamily::Style& st = styles[id];
     if (rd32(t + 4) > 0xFFFF) return false;
     st.intervalCount = static_cast<uint16_t>(rd32(t + 4));
     st.glyphCount = rd32(t + 8);
@@ -2062,7 +2099,64 @@ bool CpFamily::addFile(const std::string& name, std::unique_ptr<FontFileSource> 
     st.base = rd32(t + 24);
     st.shapingAt = rd32(t + 28);
   }
-  if (!f->styles[0].present()) return false;
+  return styles[0].present();
+}
+
+bool CpFamily::giveId(SizeFile& f) {
+  if (f.id != kNoId) return true;
+  for (uint32_t i = 0; i < kIds; ++i) {
+    if (byId_[i] != nullptr) continue;
+    byId_[i] = &f;
+    f.id = static_cast<uint8_t>(i);
+    return true;
+  }
+  return false;
+}
+
+bool CpFamily::ready(SizeFile& f) {
+  if (f.file != nullptr) return true;
+  if (!makers_[f.member] || (memoryLeft_ != nullptr && (memoryLeft_() < (f.member == 0 ? 4u : 8u) * 1024 || !pieceFor(1024))) || !giveId(f)) return false;
+  std::unique_ptr<FontFileSource> file = makers_[f.member](f.pt);
+  std::unique_ptr<Style[]> styles(new (std::nothrow) Style[4]);
+  uint16_t flags = 0;
+  if (file == nullptr || styles == nullptr || !readStyles(*file, &flags, styles.get())) return false;
+  f.styles = std::move(styles);
+  f.file = std::move(file);
+  f.open = true;
+  return true;
+}
+
+void CpFamily::idsOut(uint8_t* slots) const {
+  std::fill(slots, slots + kIds, kNoId);
+  for (size_t k = 0; k < files_.size(); ++k) {
+    if (files_[k]->id != kNoId) slots[files_[k]->id] = static_cast<uint8_t>(k);
+  }
+}
+
+bool CpFamily::idsIn(const uint8_t* slots) {
+  for (uint32_t i = 0; i < kIds; ++i) {
+    if (slots[i] == kNoId) continue;
+    if (slots[i] >= files_.size()) return false;
+    SizeFile* f = files_[slots[i]].get();
+    if ((byId_[i] != nullptr && byId_[i] != f) || (f->id != kNoId && f->id != i)) return false;
+  }
+  for (uint32_t i = 0; i < kIds; ++i) {
+    if (slots[i] == kNoId) continue;
+    byId_[i] = files_[slots[i]].get();
+    byId_[i]->id = static_cast<uint8_t>(i);
+  }
+  return true;
+}
+
+bool CpFamily::addFile(const std::string& name, std::unique_ptr<FontFileSource> file) {
+  const bool made = static_cast<bool>(makers_[adding_]);
+  if (file == nullptr || files_.size() >= (made ? 200u : 60u)) return false;
+  auto f = std::make_unique<SizeFile>();
+  f->styles.reset(new (std::nothrow) Style[4]);
+  if (f->styles == nullptr || !readStyles(*file, &f->flags, f->styles.get())) return false;
+  const size_t underscore = name.find_last_of('_');
+  f->pt = static_cast<int16_t>(underscore == std::string::npos ? 0 : atoi(name.c_str() + underscore + 1));
+  f->px = static_cast<int16_t>((f->pt * 150 + 36) / 72);
   f->member = adding_;
   if (f->member == 0) smallCaps_ = smallCaps_ && (f->flags & 0x0002) != 0;
   if (f->member == 0) {  // the backup fonts: kindsPrint()
@@ -2070,7 +2164,13 @@ bool CpFamily::addFile(const std::string& name, std::unique_ptr<FontFileSource> 
     fingerprint_ = (fingerprint_ ^ static_cast<uint32_t>(f->pt)) * 16777619u;
   }
   f->draws = file->drawsImages();
-  f->file = std::move(file);
+  f->bytes = file->size();
+  if (made) {  // ready() makes it again for the first text in this size
+    f->styles.reset();
+    f->open = false;
+  } else {
+    f->file = std::move(file);
+  }
   files_.push_back(std::move(f));
   return true;
 }
@@ -2083,7 +2183,9 @@ bool CpFamily::finish(std::string* error) {
     return false;
   }
   std::sort(files_.begin(), files_.end(), [](const auto& a, const auto& b) { return a->px < b->px; });
-  for (size_t i = 0; i < files_.size(); ++i) files_[i]->id = static_cast<uint8_t>(i);
+  for (auto& f : files_) {
+    if (f->file) giveId(*f);
+  }
   for (Picked& p : picked_) p = {};
   for (uint8_t s = 0; s < 4 && faces_.size() < 4; ++s) faces_.push_back(std::make_unique<Face>(this, s));
   return true;
@@ -2173,11 +2275,20 @@ const CpFamily::SizeFile* CpFamily::pick(uint16_t sizePx, uint8_t member) const 
   for (const Picked& p : picked_) {
     if (p.sizePx == sizePx && p.member == member && p.file != nullptr) return p.file;
   }
-  const SizeFile* best = nullptr;
+  SizeFile* best = nullptr;
   for (const auto& f : files_) {
     if (f->member != member) continue;
     if (best != nullptr && f->px * 10 > sizePx * 11) continue;  // files_ is sorted: the first one is the smallest
     if (best == nullptr || std::abs(f->px - sizePx) <= std::abs(best->px - sizePx)) best = f.get();
+  }
+  if (best != nullptr && !const_cast<CpFamily*>(this)->ready(*best)) {
+    // Short of memory: another size of this font that is there. Not for the caches:
+    // the layout must come again (tablesMissing).
+    const_cast<CpFamily*>(this)->tablesMissing_ = true;
+    for (const auto& f : files_) {
+      if (f->file && (f->member == member || (f->member == 0 && best->file == nullptr))) best = f.get();
+    }
+    return best->file ? best : nullptr;
   }
   picked_[nextPicked_] = {sizePx, member, best};
   nextPicked_ = static_cast<uint8_t>((nextPicked_ + 1) % 8);
@@ -2194,6 +2305,57 @@ bool CpFamily::hasSizePx(uint16_t sizePx) const {
     if (f->member == 0 && f->px == sizePx) return true;
   }
   return false;
+}
+
+bool CpFamily::roomForCharacters(uint32_t bytes) {
+  constexpr size_t kLeave = 14 * 1024;  // for the rest of the layout
+  while (memoryLeft_ != nullptr && (memoryLeft_() < bytes + kLeave || !pieceFor(bytes))) {
+    const SharedTables* oldest = nullptr;
+    for (const auto& t : shared_) {
+      bool main = false;
+      for (const SharedTables* m : faceTables_[0]) main = main || m == t.get();
+      if (!main && (oldest == nullptr || t->lastUse < oldest->lastUse)) oldest = t.get();
+    }
+    if (oldest == nullptr) return memoryLeft_() > bytes + 2 * 1024 && pieceFor(bytes);
+    for (auto& f : files_) {
+      for (uint32_t k = 0; k < 4 && f->styles; ++k) {
+        if (f->styles[k].tables == oldest) releaseTables(f->styles[k]);
+      }
+    }
+  }
+  return true;
+}
+
+bool CpFamily::roomFor(uint32_t bytes) {
+  constexpr size_t kLeave = 3 * 1024;
+  if (memoryLeft_ == nullptr || (memoryLeft_() >= bytes + kLeave && pieceFor(bytes))) return true;
+  if (roomForCharacters(bytes)) return true;
+  tablesMissing_ = true;
+  return false;
+}
+
+void CpFamily::setMost(uint8_t most) {
+  if (most == most_) return;
+  most_ = most;
+  std::vector<GlyphSlot>().swap(glyphCache_);
+  lastKey_ = 0;
+  if (fine_) fine_->forgetStanding();
+  if (most < members_) rest(static_cast<uint8_t>(most + 1));
+}
+
+void CpFamily::rest(uint8_t from) {
+  shaping_.reset();  // it has the tables of these files
+  for (auto& f : files_) {  // ready() makes them again
+    if (f->member < from || !f->file || !makers_[f->member]) continue;
+    for (uint32_t k = 0; k < 4; ++k) {
+      releaseTables(f->styles[k]);
+      dropLayout(f->styles[k]);
+    }
+    f->styles.reset();
+    f->file.reset();
+    f->open = false;
+  }
+  for (Picked& p : picked_) p = {};
 }
 
 void CpFamily::forgetForms() {
@@ -2218,7 +2380,8 @@ size_t CpFamily::memoryBytes() const {
              bitmapIndex_.size() * sizeof(BitmapSlot) + bitmapScratch_.capacity() + pixels_.capacity();
   for (const auto& f : files_) {
     n += sizeof(SizeFile);
-    for (const auto& s : f->styles) {
+    for (uint32_t k = 0; k < 4 && f->styles; ++k) {
+      const Style& s = f->styles[k];
       if (!s.layout) continue;
       n += sizeof(LayoutTables);
       for (const auto& p : s.layout->pages) n += p ? LayoutTables::kPage * sizeof(int16_t) : 0;

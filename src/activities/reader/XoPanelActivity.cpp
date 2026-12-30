@@ -198,6 +198,7 @@ void XoPanelActivity::showMessage(const StrId message) {
 void XoPanelActivity::confirm() {
   if (mode_ == Mode::Notes) {
     openLink_ = true;
+    again_ = false;
     view_ = View::Panel;
     requestUpdate();
   } else if (mode_ == Mode::Clip) {
@@ -213,6 +214,7 @@ void XoPanelActivity::confirm() {
     underValid_ = false;  // draw the page with the marks
     requestUpdate();
   } else {
+    again_ = false;
     lookUp();
   }
 }
@@ -496,7 +498,9 @@ void XoPanelActivity::renderPanel() {
       }
     }
     // As for a page: a script whose font has no index yet. Then the same text again.
-    if (!book->wantsFonts() || ++rounds > 2) break;
+    const bool boxes = book->reader().panelFewFonts() && !again_;
+    again_ = again_ || boxes;
+    if ((!book->wantsFonts() && !boxes) || ++rounds > 2) break;
     book = XoReaderBook::readyFonts(renderer);
     if (book == nullptr) {
       cancel_ = true;
@@ -508,6 +512,13 @@ void XoPanelActivity::renderPanel() {
   underValid_ = false;
   if (!book->drawPanel(renderer, chapter_, page_, panelPage_)) {
     cancel_ = true;
+    return;
+  }
+  if (book->lettersMissing() && mode_ == Mode::Notes && !again_) {  // as the reader does it for a page
+    again_ = true;
+    openLink_ = XoReaderBook::readyFonts(renderer) != nullptr;
+    cancel_ = !openLink_;
+    if (openLink_) renderPanel();
     return;
   }
   drawHints();

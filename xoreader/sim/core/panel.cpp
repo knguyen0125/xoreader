@@ -488,6 +488,18 @@ bool Reader::openPanelText(const std::string& xhtml, const PanelBox& box, std::s
 // glyphs of the page under the panel: the page index and the XML parser use
 // the heap here (a panel has few pages).
 bool Reader::layoutPanel(PanelSource& source, const char* href, bool bookStyle, const PanelBox& box, std::string* error) {
+  // As for a chapter: without the memory for all fonts, a note with boxes.
+  for (panelMostFonts_ = CpFamily::kAllFonts;;) {
+    family_->setMost(panelMostFonts_);
+    if (memoryBelow(kRestMemory)) family_->rest();
+    bool memory = true;
+    if (layoutPanelOnce(source, href, bookStyle, box, error, &memory)) return true;
+    if (memory || family_->fontsWanted() != 0 || family_->backups() == 0 || panelMostFonts_ == 0) return false;
+    panelMostFonts_ = static_cast<uint8_t>(std::min<uint32_t>(panelMostFonts_, family_->backups()) / 2);
+  }
+}
+
+bool Reader::layoutPanelOnce(PanelSource& source, const char* href, bool bookStyle, const PanelBox& box, std::string* error, bool* memory) {
   if (options_.leanMemory) loadLayoutFonts();
   else family_->beginLayout();
   const Options& options = box.options != nullptr ? *box.options : options_;
@@ -554,9 +566,10 @@ bool Reader::layoutPanel(PanelSource& source, const char* href, bool bookStyle, 
     status = session.begin(*src_, zip, source, entry, href, params, layoutArena_, writer, nullptr, nullptr, &ownArena);
   }
   family_->setUsedKinds(0);
-  while (status == BookStatus::Ok && !session.done()) status = session.step(8);
+  while (status == BookStatus::Ok && !session.done()) status = session.step(8, restBetween, this);
   const uint32_t kinds = family_->usedKinds();
   if (family_->tablesMissing()) status = BookStatus::OutOfMemory;
+  *memory = status != BookStatus::OutOfMemory;
   const uint32_t pages = session.pagesEmitted();
   writer.setTotalChars(session.totalChars());
   bool ok = status == BookStatus::Ok && pages > 0;

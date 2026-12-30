@@ -279,11 +279,16 @@ void Reader::initLayoutArena() {
 }
 
 namespace {
+// In place of the print of the fonts: pages with boxes, because the memory was too small
+// for all fonts. They are good until the book opens again: then there is a new try.
+constexpr uint32_t kFewFonts = 0xFE000000;
 // Pages with letters of a backup font: only while that is still the same font.
 BookStatus openCacheReader(PageCacheReader& r, CacheStorage& store, const char* name, uint32_t generation,
-                           Arena& arena, bool lazy, const CpFamily* family) {
+                           Arena& arena, bool lazy, const CpFamily* family, uint8_t mostFonts) {
   const BookStatus status = r.open(store, name, generation, arena, lazy);
-  if (status == BookStatus::Ok && r.kinds() != 0 && family != nullptr && family->kindsPrint(r.kinds()) != r.kindsPrint()) return BookStatus::Stale;
+  if (status != BookStatus::Ok || r.kinds() == 0 || family == nullptr) return status;
+  const uint32_t print = mostFonts != CpFamily::kAllFonts ? kFewFonts + mostFonts : family->kindsPrint(r.kinds());
+  if (print != r.kindsPrint()) return BookStatus::Stale;
   return status;
 }
 }  // namespace
@@ -428,7 +433,7 @@ constexpr uint32_t kSaveAfterGlyphs = 24;
 }  // namespace
 
 void Reader::loadLayoutFonts() {
-  family_->setMemoryLeft(memoryLeft_);
+  family_->setMemoryLeft(memoryLeft_, largestPiece_);
   if (memoryBelow(100 * 1024)) family_->releaseFiles();
   family_->beginLayout();
   if (store_->exists(kLayoutFontsFile)) {
@@ -685,7 +690,9 @@ void hostBackups(CpFamily& family, const std::string& cacheDir, int sizePt) {
   }
   family.onKind = [&family, cacheDir, sizePt, dirs](int kind) {
     const std::string dir = (*dirs)[static_cast<size_t>(kind)];
-    if (dir.empty() || !family.beginBackup()) return CpFamily::KindFont::None;
+    if (dir.empty()) return CpFamily::KindFont::None;
+    if (hostMemoryLeft != nullptr && hostMemoryLeft() < 16 * 1024) return CpFamily::KindFont::NoMemory;
+    if (!family.beginBackup()) return CpFamily::KindFont::None;
     std::string error;
     const std::string cache = cacheDir + "/ttf-" + dir.substr(dir.find_last_of('/') + 1);
     const bool ok = loadTtfDir(family, dir, cache, sizePt, &error) || family.loadDir(dir, &error);
@@ -749,7 +756,7 @@ const ChapterInfo& Reader::findChapter(size_t index) {
     PageCacheReader existing;
     indexArena_.reset();
     if (store_->exists(name.c_str()) &&
-        openCacheReader(existing, *store_, name.c_str(), generation_, indexArena_, lazyIndex(), family_) == BookStatus::Ok &&
+        openCacheReader(existing, *store_, name.c_str(), generation_, indexArena_, lazyIndex(), family_, chapters_[index].mostFonts) == BookStatus::Ok &&
         existing.pageCount() >= (info.laidOut ? info.pages : 0)) {
       info.secondFile = second;
       info.pages = existing.pageCount();
@@ -1048,9 +1055,22 @@ const ChapterInfo& Reader::buildChapter(size_t index, uint32_t untilPages, const
   if (info.laidOut && info.partial && info.pages >= untilPages && stop && stop()) return info;
   if (build_ != nullptr && build_->index != index) dropBuild();
   if (build_ != nullptr) resumeBuild();
-  if (build_ == nullptr && !startBuild(index)) return info;
-  runBuild(untilPages, stop);
-  return info;
+  for (;;) {
+    family_->setMost(info.mostFonts);
+    if (build_ == nullptr && memoryBelow(kRestMemory)) family_->rest();
+    if (build_ != nullptr || startBuild(index)) runBuild(untilPages, stop);
+    // Not enough memory for the fonts of all scripts: half of them, those that the book
+    // asked for first, and at the end only the font of the text. A page with boxes is
+    // better than none.
+    if (info.status != BookStatus::OutOfMemory || interrupted_ || build_ != nullptr || family_->fontsWanted() != 0 ||
+        family_->backups() == 0 || info.mostFonts == 0) {
+      return info;
+    }
+    info.mostFonts = static_cast<uint8_t>(std::min<uint32_t>(info.mostFonts, family_->backups()) / 2);
+    info.status = BookStatus::Ok;
+    info.laidOut = info.partial = false;
+    info.pages = info.totalPages = 0;
+  }
 }
 
 bool Reader::startBuild(size_t index) {
@@ -1166,8 +1186,9 @@ void Reader::runBuild(uint32_t untilPages, const std::function<bool()>& stop) {
   BookStatus status = BookStatus::Ok;
   bool stopped = false;
   while (status == BookStatus::Ok && !b.session.done()) {
-    status = b.session.step(1);
+    status = b.session.step(1, restBetween, this);
     if (family_->tablesMissing()) status = BookStatus::OutOfMemory;  // text without kerning: not kept
+    if (memoryBelow(4 * 1024) || (largestPiece_ != nullptr && largestPiece_() < 1536)) status = BookStatus::OutOfMemory;  // a failed request stops the X4
     if (family_->fontsWanted() != 0) status = BookStatus::OutOfMemory;  // the host must make a font ready first
     if (status != BookStatus::Ok || b.session.done()) break;
     if (b.session.pagesEmitted() >= untilPages && stop && stop()) {
@@ -1206,7 +1227,7 @@ void Reader::finishBuild(BookStatus status, bool stopped) {
   ChapterInfo& info = chapters_[b.index];
   const uint32_t built = b.session.pagesEmitted();
   b.kinds = family_->usedKinds();
-  b.writer.setKinds(b.kinds, family_->kindsPrint(b.kinds));
+  b.writer.setKinds(b.kinds, info.mostFonts != CpFamily::kAllFonts ? kFewFonts + info.mostFonts : family_->kindsPrint(b.kinds));
   addBookKinds(b.kinds);
   // While paused, info.pages can be the pages of this same build.
   const uint32_t before = info.laidOut && !b.shown ? info.pages : 0;
@@ -1276,7 +1297,7 @@ bool Reader::pauseBuild() {
   const uint32_t built = b.session.pagesEmitted();
   b.writer.setTotalChars(0);
   b.kinds = family_->usedKinds();
-  b.writer.setKinds(b.kinds, family_->kindsPrint(b.kinds));
+  b.writer.setKinds(b.kinds, info.mostFonts != CpFamily::kAllFonts ? kFewFonts + info.mostFonts : family_->kindsPrint(b.kinds));
   addBookKinds(b.kinds);
   const bool better = !info.laidOut || b.shown || built > info.pages;
   const auto workUsed = static_cast<uint32_t>(b.workUsed);
@@ -1389,10 +1410,11 @@ BookStatus Reader::openChapterFile(PageCacheReader& pages, size_t index) {
   CacheStorage* store = store_;
   if (build_ != nullptr && build_->index == index && build_->paused && build_->shown) store = &build_->pages;
   return openCacheReader(pages, *store, cacheName(index, chapters_[index].secondFile).c_str(), generation_, indexArena_,
-                         lazyIndex(), family_);
+                         lazyIndex(), family_, chapters_[index].mostFonts);
 }
 
 bool Reader::openPage(size_t chapterIndex, uint32_t pageIndex, Page* page, size_t* mark) {
+  if (build_ == nullptr || build_->paused) family_->setMost(panelRead_ ? panelMostFonts_ : chapters_[chapterIndex].mostFonts);
   if (panelRead_) {
     uint8_t small[64];
     Arena arena;
@@ -1775,6 +1797,7 @@ void Reader::endPage() {
     pageBuf_.release();
   }
   pageOpen_ = false;
+  if (memoryBelow(CpFamily::kMemoryForDrawing)) family_->rest(), family_->releaseFiles();
 }
 
 #if !defined(ARDUINO)

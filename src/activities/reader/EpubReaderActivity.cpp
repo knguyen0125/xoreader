@@ -591,9 +591,32 @@ void EpubReaderActivity::idlePrewarmTick() {
   }
 }
 
+#if XO_ENGINE
+bool EpubReaderActivity::panelWaitsXo(const XoPanel panel) {
+  if (xoPageOpen) return false;
+  xoPanelWaits = panel;
+  return true;
+}
+
+// Main loop. A press ends the wait: the reader wants something else now.
+bool EpubReaderActivity::openWaitingPanelXo() {
+  if (xoPanelWaits == XoPanel::None) return false;
+  using Button = MappedInputManager::Button;
+  for (const Button b : {Button::Back, Button::Confirm, Button::Left, Button::Right, Button::Up, Button::Down}) {
+    if (mappedInput.wasPressed(b)) xoPanelWaits = XoPanel::None;
+  }
+  if (!xoPageOpen) return false;
+  const XoPanel panel = std::exchange(xoPanelWaits, XoPanel::None);
+  if (panel == XoPanel::Notes) openFootnoteSelect(false);
+  if (panel == XoPanel::Words) openDictionaryWordSelect();
+  if (panel == XoPanel::Clip) startClipSelectionXo();
+  return panel != XoPanel::None;
+}
+#endif
+
 void EpubReaderActivity::openDictionaryWordSelect() {
 #if XO_ENGINE
-  if (!section) return;
+  if (!section || panelWaitsXo(XoPanel::Words)) return;
   auto panel = makeUniqueNoThrow<XoPanelActivity>(renderer, mappedInput, XoPanelActivity::Mode::Words,
                                                   static_cast<size_t>(currentSpineIndex),
                                                   static_cast<uint32_t>(section->currentPage));
@@ -781,6 +804,7 @@ std::vector<std::pair<uint32_t, uint32_t>> EpubReaderActivity::clippingsXo() con
 
 void EpubReaderActivity::startClipSelectionXo() {
   if (!section || !epub || section->currentPage < 0 || section->currentPage >= section->pageCount) return;
+  if (panelWaitsXo(XoPanel::Clip)) return;
   auto panel = makeUniqueNoThrow<XoPanelActivity>(
       renderer, mappedInput, XoPanelActivity::Mode::Clip, static_cast<size_t>(currentSpineIndex),
       static_cast<uint32_t>(section->currentPage), clippingsXo());
@@ -816,8 +840,7 @@ void EpubReaderActivity::startClipSelectionXo() {
 
 bool EpubReaderActivity::pageHasFootnotes() const {
 #if XO_ENGINE
-  const XoReaderBook* book = XoReaderBook::current();
-  return book != nullptr && !book->pageLinks().empty();
+  return xoPageHasLinks;
 #else
   return !currentPageFootnotes.empty();
 #endif
@@ -825,7 +848,7 @@ bool EpubReaderActivity::pageHasFootnotes() const {
 
 void EpubReaderActivity::openFootnoteSelect(const bool reopenMenuOnCancel) {
 #if XO_ENGINE
-  if (!section || !pageHasFootnotes()) return;
+  if (!section || !pageHasFootnotes() || panelWaitsXo(XoPanel::Notes)) return;
   auto panel = makeUniqueNoThrow<XoPanelActivity>(renderer, mappedInput, XoPanelActivity::Mode::Notes,
                                                   static_cast<size_t>(currentSpineIndex),
                                                   static_cast<uint32_t>(section->currentPage));
@@ -904,6 +927,7 @@ void EpubReaderActivity::loop() {
 
 #if XO_ENGINE
   noteInputXo();
+  if (openWaitingPanelXo()) return;
 #endif
   rememberBookOnceRendered();
 
@@ -4023,6 +4047,7 @@ XoReaderBook* EpubReaderActivity::openBookXo(const std::string& path, GfxRendere
 
 // A backup font is not ready: XoReaderBook::get makes it, then the page comes.
 void EpubReaderActivity::reopenForFontsXo() {
+  xoPageOpen = false;
   XoReaderBook::close();
   requestUpdate();
 }
@@ -4030,6 +4055,7 @@ void EpubReaderActivity::reopenForFontsXo() {
 void EpubReaderActivity::renderBookXo(const int marginTop, const int marginRight, const int marginBottom,
                                       const int marginLeft) {
   const unsigned long startedMs = millis();
+  xoPageOpen = false;
   XoReaderBook* book = openBookXo(epub->getPath(), renderer, marginTop, marginRight, marginBottom, marginLeft);
   if (book == nullptr) {
     renderer.clearScreen();
@@ -4063,7 +4089,16 @@ void EpubReaderActivity::renderBookXo(const int marginTop, const int marginRight
   xoDrawnPage = section->currentPage;
   LOG_DBG("XO", "[PAGE] %u ms before the drawing", static_cast<unsigned>(millis() - startedMs));
   redrawPageXo(*book, true, true);
-  if (book->wantsFonts()) {
+  const bool boxes = book->reader().fewFonts(static_cast<size_t>(xoDrawnSpine)) &&
+                     std::find(xoAgainChapters.begin(), xoAgainChapters.end(), xoDrawnSpine) == xoAgainChapters.end();
+  if (boxes) xoAgainChapters.push_back(xoDrawnSpine);
+  const bool again = boxes || (book->lettersMissing() && (xoAgainSpine != xoDrawnSpine || xoAgainPage != xoDrawnPage));
+  if (again) {
+    LOG_INF("XO", "[PAGE] letters are missing: the book opens again");
+    xoAgainSpine = xoDrawnSpine;
+    xoAgainPage = xoDrawnPage;
+  }
+  if (book->wantsFonts() || again) {
     reopenForFontsXo();
     return;
   }
@@ -4079,6 +4114,7 @@ void EpubReaderActivity::renderBookXo(const int marginTop, const int marginRight
   } else {
     ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
   }
+  xoPageOpen = true;
   lastRenderCompleteMs = millis();
   markPageRendered();
 
@@ -4216,6 +4252,7 @@ void EpubReaderActivity::redrawPageXo(XoReaderBook& book, const bool statusBar, 
                      SETTINGS.smoothText != 0, grays, early)) {
     LOG_ERR("ERS", "XOReader could not draw ch %d p %d", xoDrawnSpine, xoDrawnPage);
   }
+  xoPageHasLinks = !book.pageLinks().empty();
   if (statusBar) {
     updateBookmarkFlag();
     renderStatusBar();

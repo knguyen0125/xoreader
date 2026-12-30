@@ -95,6 +95,7 @@ class XoPanelActivity final : public Activity {
   enum class Then : uint8_t { Nothing, Open, Back };
   Then then_ = Then::Nothing;
   bool openLink_ = false;      // render: lay the selected note out first
+  bool again_ = false;         // this note was drawn again for its letters
   bool openText_ = false;      // render: lay out definition_ first
   bool jump_ = false;          // loop: leave, to the selected link's place
   bool cancel_ = false;        // loop: leave

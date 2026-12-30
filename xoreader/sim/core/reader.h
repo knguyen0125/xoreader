@@ -100,6 +100,7 @@ struct ChapterInfo {
   bool buildChecked = false;  // the cache files were looked at
   bool secondFile = false;    // the best pages are in the cache file with the "b" name
   bool imagesReady = false;   // every image of its pages is decoded, or it has none (prepareChapter)
+  uint8_t mostFonts = 0xFF;   // less: its pages have boxes, because the memory was too small (CpFamily::setMost)
   uint8_t scanFlags = 0;      // what the chapter contains (ChapterScan), 0: not known yet
   uint32_t totalPages = 0;    // partial: an estimate of the pages of the whole chapter; else = pages
 };
@@ -161,7 +162,7 @@ class Reader {
   // The host's free memory in bytes. When it is low (a book with a large
   // table of contents or stylesheet), an image decode goes without the
   // stylesheet, and a stopped layout ends instead of a pause. Not set: enough.
-  void setMemoryLeft(size_t (*left)()) { memoryLeft_ = left; }
+  void setMemoryLeft(size_t (*left)(), size_t (*largest)() = nullptr) { memoryLeft_ = left, largestPiece_ = largest; }
   void setLayoutScratch(uint8_t* mem, size_t size) {
     layoutScratch_ = mem;
     layoutScratchSize_ = mem != nullptr ? size : 0;
@@ -170,6 +171,10 @@ class Reader {
   void useFonts(CpFamily* family) { externalFonts_ = family; }
   // A backup font needs work that takes more memory than there is: the host makes
   // it ready and opens the book again. CpFamily::KindFont::Later.
+  // The memory was too small for the fonts of all scripts: there are boxes. When the host
+  // opens the book again, the memory has no holes, and there is a new try.
+  bool fewFonts(size_t chapter) const { return chapter < chapters_.size() && chapters_[chapter].mostFonts != 0xFF; }
+  bool panelFewFonts() const { return panelMostFonts_ != 0xFF; }
   uint32_t bookKinds() const { return bookKinds_; }  // of all chapters so far (CpFamily::usedKinds)
   bool wantsFonts() const { return family_ != nullptr && family_->fontsWanted() != 0; }
   // Renders a page into any frame target (the X4 passes use its plane formats).
@@ -519,6 +524,8 @@ class Reader {
   NoteResult findNote(const freeink::book::ZipEntry& entry, const char* index, const char* id, uint32_t* from,
                       uint32_t* to);
   bool layoutPanel(PanelSource& source, const char* href, bool bookStyle, const PanelBox& box, std::string* error);
+  bool layoutPanelOnce(PanelSource& source, const char* href, bool bookStyle, const PanelBox& box, std::string* error, bool* memory);
+  uint8_t panelMostFonts_ = 0xFF;
   static constexpr uint32_t kPanelGeneration = 0x504E4C31;
   uint32_t panelPages_ = 0;
   int16_t panelBottom_ = 0;
@@ -542,10 +549,19 @@ class Reader {
   size_t openMark_ = 0;
   bool (*allocCheck_)(size_t) = nullptr;
   size_t (*memoryLeft_)() = nullptr;
+  size_t (*largestPiece_)() = nullptr;
   MemBlock pageBuf_;  // the open page's data, when it does not fit in the front of the work block
   bool memoryBelow(size_t bytes) const { return memoryLeft_ != nullptr && memoryLeft_() < bytes; }
   // The PNG decoder takes about 45 KB of heap next to the lent block.
   static constexpr size_t kDecodeMemory = 72 * 1024;
+  static constexpr size_t kStepMemory = 26 * 1024;
+  // A chapter can have more scripts than fonts fit: with less memory than this, the backup
+  // fonts close between two pieces of the text. The next letters open those that they need.
+  static void restBetween(void* reader) {
+    auto* r = static_cast<Reader*>(reader);
+    if (r->memoryBelow(kStepMemory)) r->family_->rest();
+  }
+  static constexpr size_t kRestMemory = 80 * 1024;  // with less, a layout starts with only the font of the text
   // What must stay free next to a paused layout, for the page and the screens.
   static constexpr size_t kLargePageMemory = 24 * 1024;  // left after a page block of more than 12 KB
   static constexpr size_t kPauseMemory = 24 * 1024;

@@ -486,12 +486,25 @@ XoReaderBook* XoReaderBook::readyFonts(GfxRenderer& renderer) {
 
 // The engine met the first letter of a kind that the reading font does not have.
 // Also during a layout: the page file is open, and memory is short.
+std::shared_ptr<xo::TtfFamily> XoReaderBook::openBackup(const std::string& dir, GfxRenderer& renderer) {
+  auto family = xoTtf::ready(dir, {}, renderer) ? xoTtf::open(dir, {}, renderer) : nullptr;
+  backups_.erase(std::remove_if(backups_.begin(), backups_.end(), [](const auto& b) { return b.expired(); }), backups_.end());
+  if (family) {
+    family->setInterrupt(stopLetters_);
+    backups_.push_back(family);
+  }
+  return family;
+}
+
 xo::CpFamily::KindFont XoReaderBook::addKind(const int kind, GfxRenderer& renderer) {
   using KindFont = xo::CpFamily::KindFont;
   const xoScripts::Font font = xoScripts::fontFor(kind, layout_.fontDir);
   if (font.print == 0) return KindFont::None;
   constexpr size_t kLeave = 28 * 1024;
   const size_t before = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+  // At the opening of a book there is no more memory to win: it would open for ever.
+  if (before < kLeave && opening_) noRoom_ = true;
+  if (before < kLeave && noRoom_) return KindFont::NoMemory;
   if (before < kLeave || (font.vector && !xoTtf::ready(font.dir, {}, renderer))) {
     LOG_INF("XO", "[FONT] %s for %s: the book must open again", font.name.c_str(), freeink::book::letterKinds::kNames[kind]);
     return KindFont::Later;
@@ -499,10 +512,9 @@ xo::CpFamily::KindFont XoReaderBook::addKind(const int kind, GfxRenderer& render
   if (!fonts_->beginBackup()) return KindFont::None;
   int added = 0;
   if (font.vector) {
-    if (auto family = xoTtf::open(font.dir, {}, renderer)) {
-      added = family->addTo(*fonts_, layout_.sizePt);
+    if (auto family = openBackup(font.dir, renderer)) {
+      added = family->addTo(*fonts_, layout_.sizePt, [this, dir = font.dir, &renderer] { return openBackup(dir, renderer); });
       addFontFiles(font.dir, layout_.sizePt);  // the word list
-      backups_.push_back(std::move(family));
     }
   } else {
     added = addFontFiles(font.dir, layout_.sizePt);
@@ -599,7 +611,8 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
             static_cast<unsigned>(largest));
     return ok;
   });
-  reader_->setMemoryLeft([]() -> size_t { return heap_caps_get_free_size(MALLOC_CAP_INTERNAL); });
+  reader_->setMemoryLeft([]() -> size_t { return heap_caps_get_free_size(MALLOC_CAP_INTERNAL); },
+                         []() -> size_t { return heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL); });
   logHeap("engine objects");
   if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) < budget.render + 1024) {
     LOG_ERR("XO", "not enough memory: no free piece of %u B", static_cast<unsigned>(budget.render));
@@ -689,7 +702,11 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
   // aborts. XOReaderBook::get frees the previous book first to avoid that.
   bool opened = false;
   withFrameBufferScratch(renderer, *reader_,
-                         [&] { opened = reader_->openWith(files_->book, files_->cache, options, &error); });
+                         [&] {
+                           opening_ = true;
+                           opened = reader_->openWith(files_->book, files_->cache, options, &error);
+                           opening_ = false;
+                         });
   logHeap("after open");
   if (!opened) {
     LOG_ERR("XO", "open failed: %s", error.c_str());
@@ -856,7 +873,10 @@ bool XoReaderBook::lettersAhead(GfxRenderer& renderer, const size_t index, const
   }
   bool done = true;
   ttf_->setInterrupt(stop);
-  for (auto& b : backups_) b->setInterrupt(stop);
+  stopLetters_ = stop;
+  for (auto& b : backups_) {
+    if (const auto f = b.lock()) f->setInterrupt(stop);
+  }
   while (lettersTo_ + 1 < pages && lettersTo_ < page + kPagesAhead) {
     if (stop()) {
       done = false;
@@ -873,7 +893,10 @@ bool XoReaderBook::lettersAhead(GfxRenderer& renderer, const size_t index, const
     ++lettersTo_;
   }
   ttf_->setInterrupt({});
-  for (auto& b : backups_) b->setInterrupt({});
+  stopLetters_ = {};
+  for (auto& b : backups_) {
+    if (const auto f = b.lock()) f->setInterrupt({});
+  }
   xoTtf::log(ttf_.get(), "pages ahead");
   LOG_DBG("XO", "[TTF] letters up to p %u: %u ms", static_cast<unsigned>(lettersTo_ + 1), static_cast<unsigned>(millis() - t0));
   return done;
