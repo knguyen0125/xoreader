@@ -151,6 +151,12 @@ int main(int argc, char** argv) {
     else if (arg == "--indent-pct" && a + 1 < argc) options.indentPct = static_cast<int16_t>(atoi(argv[++a]));
     else if (arg == "--gap-pct" && a + 1 < argc) options.paragraphGapPct = static_cast<uint8_t>(atoi(argv[++a]));
     else if (arg == "--line-height" && a + 1 < argc) options.lineHeight = argv[++a];
+    else if (arg == "--margins" && a + 1 < argc) {  // top,right,bottom,left: a page as the X4 has it
+      int m[4] = {};
+      if (sscanf(argv[++a], "%d,%d,%d,%d", &m[0], &m[1], &m[2], &m[3]) != 4) return 2;
+      options.marginTop = static_cast<int16_t>(m[0]), options.marginRight = static_cast<int16_t>(m[1]);
+      options.marginBottom = static_cast<int16_t>(m[2]), options.marginLeft = static_cast<int16_t>(m[3]);
+    }
     else if (arg == "--cache" && a + 1 < argc) options.cacheDir = argv[++a];
     else if (arg[0] != '-') bookPath = argv[a];
     else {
