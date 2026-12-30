@@ -1,5 +1,9 @@
 #pragma once
 
+#if XO_ENGINE && !XO_CPFONT
+#include "SdCardFontOff.h"
+#else
+
 #ifdef BOARD_HAS_PSRAM
 #include <HalMemory.h>
 #endif
@@ -393,3 +397,5 @@ class SdCardFont {
   // from the RAM-resident full interval table, without SD I/O.
   static bool onCoverageQuery(void* ctx, uint32_t codepoint);
 };
+
+#endif  // XO_ENGINE && !XO_CPFONT

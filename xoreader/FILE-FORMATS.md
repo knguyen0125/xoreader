@@ -253,11 +253,12 @@ The letters for code (U+EC00 and following) come from a further source, `NotoSan
 | File | Content |
 |---|---|
 | `/.crosspoint/xo-script-fonts.txt` | The choice of the reader, one line for each kind: `khmer=NotoSerifKhmer`. A kind without a line is automatic. **Not a cache: the X4 cannot make it again.** |
+| `/.crosspoint/xo-font-weights.txt` | The weights of each reading font: `Bitter Variable=500,700`. The font of the firmware is `(built-in)`. **Not a cache.** |
 | `covers.bin` | `u32` version (2), `u32` number of families. For each: `u32` hash of its folder, `u32` bytes of the font file that was looked at, `u32` the kinds that it has. |
 
 ## Word list
 
-`<language>.words` in the folder of a font family: `thai`, `lao`, `khmer` or `myanmar`. `tools/words.py` writes it from a list of ICU.
+`<language>.words` in `/fonts/words` (or `/.fonts/words`), for all fonts of the script, or in the folder of a font family, for this one: `thai`, `lao`, `khmer` or `myanmar`. `tools/words.py` writes it from a list of ICU.
 
 | At | Type | Notes |
 |---|---|---|

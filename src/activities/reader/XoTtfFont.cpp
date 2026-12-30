@@ -249,6 +249,14 @@ bool ready(const std::string& fontDir, const xo::TtfFamily::Weights& weights, Gf
   return !sources.empty() && xo::TtfFamily::ready(std::make_shared<SdTtfStorage>(folderOf(fontDir), renderer), std::move(sources), weights);
 }
 
+std::vector<std::pair<std::string, uint32_t>> files(const std::string& fontDir) {
+  std::vector<std::pair<std::string, uint32_t>> all;
+  for (const auto& f : fontsIn(fontDir)) {
+    if (!f.mono) all.push_back({f.path, f.size});
+  }
+  return all;
+}
+
 std::string regularFile(const std::string& fontDir) {
   std::vector<xo::TtfSource> fonts = fontsIn(fontDir);
   const xo::TtfSource* best = nullptr;

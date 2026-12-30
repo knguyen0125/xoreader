@@ -1,3 +1,4 @@
+#if !XO_ENGINE || XO_CPFONT  // XOReader without .cpfont files: SdCardFontOff.h
 #include "SdCardFont.h"
 
 #include <FontPsram.h>  // PSRAM-preferring resident buffers (font memory lift)
@@ -2188,3 +2189,5 @@ const uint8_t* SdCardFont::getOverflowBitmap(const EpdGlyph* glyph) const {
 }
 
 SdCardFont* SdCardFont::fromMissCtx(void* ctx) { return static_cast<OverflowContext*>(ctx)->self; }
+
+#endif  // !XO_ENGINE || XO_CPFONT

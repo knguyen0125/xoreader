@@ -50,12 +50,15 @@
 
     // PSRAM boards also accept vector (.ttf/.otf) uploads; set from /api/fonts.
     let allowVector = false;
+    let allowCpfont = true;  // XOReader without .cpfont files: false
 
     function fontExtRe() {
+      if (!allowCpfont) return /\.(ttf|otf)$/i;
       return allowVector ? /\.(cpfont|ttf|otf)$/i : /\.cpfont$/i;
     }
 
     function supportedExts() {
+      if (!allowCpfont) return '.ttf or .otf';
       return allowVector ? '.cpfont, .ttf or .otf' : '.cpfont';
     }
 
@@ -67,6 +70,7 @@
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
         allowVector = !!data.vectorFonts;
+        allowCpfont = data.cpfonts !== false;
         // Build rows with DOM APIs and textContent so on-device family names
         // (which can contain arbitrary characters) cannot break markup or
         // execute script via innerHTML / inline onclick interpolation.
@@ -140,7 +144,8 @@
     // e.g. Bookerly_12.cpfont, or the style token for vector fonts, e.g.
     // Bookerly-Bold.ttf).
     function familyFromFilename(name) {
-      const stem = name.replace(/\.(cpfont|ttf|otf)$/i, '');
+      // Bitter[wght].ttf, Bitter-VariableFont_wght.ttf: the family is Bitter.
+      const stem = name.replace(/\.(cpfont|ttf|otf)$/i, '').replace(/\[.*$|[-_ ]VariableFont.*$/i, '');
       const cut = Math.max(stem.lastIndexOf('-'), stem.lastIndexOf('_'));
       return cut > 0 ? stem.slice(0, cut) : stem;
     }

@@ -289,6 +289,10 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
   const char* sfn = doc["sdFontFamilyName"] | "";
   strncpy(sdFontFamilyName, sfn, sizeof(sdFontFamilyName) - 1);
   sdFontFamilyName[sizeof(sdFontFamilyName) - 1] = '\0';
+#if XO_ENGINE
+  fontWeight = doc["fontWeight"] | fontWeight;  // of an older version: XoFontWeights takes them over
+  boldWeight = doc["boldWeight"] | boldWeight;
+#endif
   const char* ufn = doc["uiFontFamilyName"] | "";
   strncpy(uiFontFamilyName, ufn, sizeof(uiFontFamilyName) - 1);
   uiFontFamilyName[sizeof(uiFontFamilyName) - 1] = '\0';

@@ -1,5 +1,9 @@
 #pragma once
 
+#if XO_ENGINE && !XO_CPFONT
+#include "SdCardFontOff.h"
+#else
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -70,3 +74,5 @@ class SdCardFontManager {
   uint8_t loadedPointSize_ = 0;
   std::vector<LoadedFont> loaded_;
 };
+
+#endif  // XO_ENGINE && !XO_CPFONT

@@ -94,6 +94,7 @@ class XoTextSettingsActivity final : public UiTabListActivity {
   void readFamilies();
   void readSizes();
   std::string mainDir() const;
+  bool isBuiltIn() const { return mainDir().empty(); }  // also when the family is not on the card
   void rebuildRows();
   std::string labelOf(const Line& line) const;
   std::string valueOf(const Line& line);

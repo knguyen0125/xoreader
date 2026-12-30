@@ -1,36 +1,44 @@
 #!/usr/bin/env python3
 """Word lists for scripts without spaces between words (Thai, Lao, Khmer, Myanmar).
 
-    tools/words.py NAME OUT_FILE
+    tools/words.py NAME OUT_FILE     one list
+    tools/words.py all OUT_FOLDER    khmer.words, lao.words, myanmar.words, thai.words, LICENSE-words.txt
 
 It packs a word list of ICU into a small file that the X4 reads as it is (xoreader/FILE-FORMATS.md,
-"Word list"): a tree of letters, with equal parts stored once.
+"Word list"): a tree of letters, with equal parts stored once. The words in
+fonts/words/NAME.txt are added: words that the list of ICU lacks.
 """
-import os, struct, sys, urllib.request
+import hashlib, os, struct, sys, urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ICU = "https://raw.githubusercontent.com/unicode-org/icu/release-76-1/icu4c/source/data/brkitr/dictionaries/"
-# name: file, first letter, number of the script (text/Indic.h)
+# name: file, first letter, number of the script (text/Indic.h), check sum of the file
 LISTS = {
-    "thai": ("thaidict.txt", 0x0E00, 10),
-    "lao": ("laodict.txt", 0x0E80, 11),
-    "khmer": ("khmerdict.txt", 0x1780, 12),
-    "myanmar": ("burmesedict.txt", 0x1000, 13),
+    "thai": ("thaidict.txt", 0x0E00, 10, "3166abde40c0f44ab91c28f5ce96d7d1472cb7882e1c0bda0a72f8f69dba4274"),
+    "lao": ("laodict.txt", 0x0E80, 11, "3c876934a3fa81031d2333525eafaca6a7c9f842e3b98f18c38880420afb5d36"),
+    "khmer": ("khmerdict.txt", 0x1780, 12, "87bee2d17cd5148aa36957eb05409eefc124de8ad519b81b789298ef3e60b5d9"),
+    "myanmar": ("burmesedict.txt", 0x1000, 13, "61d8abc3d9102b2f9bf0c9f44db0d7ab89b18172d8cd26832e4c83174bd8673b"),
 }
 PART = 128 * 1024  # what the X4 can copy into one place of its flash
 LAST, END, NEXT, LEAF = 0x80, 0x100, 0x200, 0x400
 
 
 def read(name):
-    file, first, _ = LISTS[name]
+    file, first, _, check = LISTS[name]
     path = ROOT / "out" / "font-sources" / file
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         urllib.request.urlretrieve(ICU + file, str(path) + ".part")
         os.replace(str(path) + ".part", path)
+    if hashlib.sha256(path.read_bytes()).hexdigest() != check:
+        sys.exit("%s is not the file of ICU 76-1: delete it, and run this again" % path)
     found = set()
-    for line in open(path, encoding="utf-8-sig"):
+    lines = list(open(path, encoding="utf-8-sig"))
+    own = ROOT / "fonts" / "words" / (name + ".txt")
+    if own.exists():
+        lines += open(own, encoding="utf-8-sig")
+    for line in lines:
         word = line.split("\t")[0].strip().replace("\u200b", "")
         if word and not line.startswith("#") and len(word) <= 60 and all(0 <= ord(c) - first < 128 for c in word):
             found.add(word)
@@ -110,7 +118,7 @@ def lookup(units, first, word):
 
 
 def make(name, file):
-    _, first, script = LISTS[name]
+    _, first, script, _ = LISTS[name]
     found = read(name)
     units = pack(found, first)
     assert all(lookup(units, first, w) for w in found)
@@ -127,4 +135,15 @@ def make(name, file):
 
 
 if __name__ == "__main__":
-    print(make(sys.argv[1], sys.argv[2]))
+    if sys.argv[1] != "all":
+        print(make(sys.argv[1], sys.argv[2]))
+        sys.exit()
+    out = Path(sys.argv[2])
+    out.mkdir(parents=True, exist_ok=True)
+    notice = ["The word lists are made from the ones of ICU 76-1.\n\n", (ROOT / "fonts" / "words" / "LICENSE-unicode.txt").read_text(encoding="utf-8")]
+    for name in sorted(LISTS):
+        print("  ", make(name, out / (name + ".words")))
+        source = open(ROOT / "out" / "font-sources" / LISTS[name][0], encoding="utf-8-sig")
+        head = [line.lstrip() for line in source if line.lstrip().startswith("#")]
+        notice += ["\n==== %s.words, from %s\n\n" % (name, LISTS[name][0]), *[h for h in head if "TODO" not in h]]
+    (out / "LICENSE-words.txt").write_text("".join(notice), encoding="utf-8")

@@ -714,6 +714,7 @@ bool Reader::loadFonts(std::string* error) {
           return false;
         }
         hostBackups(*cpfont_, options_.cacheDir, options_.sizePt);
+        if (const char* words = getenv("XO_WORDS")) cpfont_->useWordFolder(words);
         family_ = cpfont_.get();
 #else
         *error = "no font family";

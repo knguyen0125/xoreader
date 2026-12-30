@@ -21,6 +21,7 @@
 #include "RecentBooksStore.h"
 #include "SdCardFontSystem.h"
 #include "activities/reader/EpubReaderActivity.h"
+#include "activities/reader/XoFontWeights.h"
 #include "activities/reader/XoScriptFonts.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -332,14 +333,19 @@ XoTextSettingsActivity::Values XoTextSettingsActivity::valuesOf(const Row row) {
     case Row::RegularWeight:
     case Row::BoldWeight: {
       const bool bold = row == Row::BoldWeight;
-      uint8_t CrossPointSettings::* const setting = bold ? &CrossPointSettings::boldWeight : &CrossPointSettings::fontWeight;
+      const std::string family = isBuiltIn() ? std::string() : std::string(SETTINGS.sdFontFamilyName);
+      const xoWeights::Weights now = xoWeights::of(family);
       const int min = bold ? CrossPointSettings::BOLD_WEIGHT_MIN : CrossPointSettings::FONT_WEIGHT_MIN;
       const int max = bold ? CrossPointSettings::BOLD_WEIGHT_MAX : CrossPointSettings::FONT_WEIGHT_MAX;
       constexpr int kStep = CrossPointSettings::FONT_WEIGHT_STEP;
       v.count = (max - min) / kStep + 1;
-      v.now = std::clamp((SETTINGS.*setting - min) / kStep, 0, v.count - 1);
+      v.now = std::clamp(((bold ? now.bold : now.text) - min) / kStep, 0, v.count - 1);
       v.name = [min](int i) { return std::to_string((min + i * kStep) * 10); };
-      v.set = [setting, min](int i) { SETTINGS.*setting = static_cast<uint8_t>(min + i * kStep); };
+      v.set = [family, bold, min](int i) {
+        xoWeights::Weights w = xoWeights::of(family);
+        (bold ? w.bold : w.text) = static_cast<uint8_t>(min + i * kStep);
+        xoWeights::set(family, w);
+      };
       break;
     }
     case Row::LineSpacing:

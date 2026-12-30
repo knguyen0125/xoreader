@@ -370,6 +370,7 @@ uint32_t CpFamily::kindsPrint(uint32_t kinds) const {
     h = (h ^ static_cast<uint32_t>(k)) * 16777619u;
     h = (h ^ kindPrint_[k]) * 16777619u;
     h = (h ^ (chosen_ >> k & 1)) * 16777619u;
+    if (k < freeink::book::indicText::kScripts && wordsPrint_[k] != 0) h = (h ^ wordsPrint_[k]) * 16777619u;  // other line ends
   }
   return h;
 }
@@ -1722,7 +1723,7 @@ constexpr uint32_t kWordsPart = freeink::book::WordList::kPartUnits * 2;
 
 // "XOWL", u16 version, u8 script, u8 parts, u32 bytes, u32 letters of the
 // longest word, u32 hash of each part
-bool CpFamily::addWords(std::unique_ptr<FontFileSource> file) {
+bool CpFamily::addWords(std::unique_ptr<FontFileSource> file, uint8_t member) {
   uint8_t head[kWordsHead];
   if (file == nullptr || file->readAt(0, head, sizeof(head)) != static_cast<int32_t>(sizeof(head)) || memcmp(head, "XOWL", 4) != 0 || rd16(head + 4) != 1) {
     return false;
@@ -1730,7 +1731,7 @@ bool CpFamily::addWords(std::unique_ptr<FontFileSource> file) {
   std::unique_ptr<Words, WordsDeleter> w(new (std::nothrow) Words());
   if (w == nullptr) return false;
   w->script = head[6];
-  w->member = adding_;
+  w->member = member;
   w->bytes = rd32(head + 8);
   w->list.longest = 0;
   const uint32_t parts = (w->bytes + kWordsPart - 1) / kWordsPart;
@@ -1739,21 +1740,36 @@ bool CpFamily::addWords(std::unique_ptr<FontFileSource> file) {
     return false;
   }
   for (uint32_t k = 0; k < parts; ++k) w->keys[k] = rd32(head + 16 + 4 * k);
-  if (adding_ == 0) fingerprint_ = (fingerprint_ ^ w->bytes) * 16777619u;  // other line ends
+  if (member == 0) fingerprint_ = (fingerprint_ ^ w->bytes) * 16777619u;  // other line ends
   file->release();
   w->file = std::move(file);
   words_.push_back(std::move(w));
   return true;
 }
 
+CpFamily::Words* CpFamily::wordsOf(int script, int member) const {
+  for (const auto& w : words_) {
+    if (w->script == script && w->member == member) return w.get();
+  }
+  return nullptr;
+}
+
 const freeink::book::WordList* CpFamily::wordList(int script) {
   // Only the list of the font for this script. A font for another script can bring
   // one too, and then the line ends would depend on when that font was loaded.
   // The one of the reading font comes first.
-  const bool own = std::any_of(words_.begin(), words_.end(), [script](const auto& w) { return w->script == script && w->member == 0; });
-  const int member = own ? 0 : memberOf(script);
-  for (auto& w : words_) {
-    if (w->script != script || w->member != member) continue;
+  Words* w = wordsOf(script, 0);
+  if (w == nullptr) {
+    if (const int member = memberOf(script); member > 0) w = wordsOf(script, member);
+  }
+  if (w == nullptr) {
+    if ((wordsAsked_ >> script & 1) == 0 && onWords) {
+      wordsAsked_ |= 1u << script;
+      if (auto file = onWords(script)) addWords(std::move(file), kShared);
+    }
+    w = wordsOf(script, kShared);
+  }
+  if (w != nullptr) {
     if (w->tried) return w->list.units > 0 ? &w->list : nullptr;
     const uint32_t parts = (w->bytes + kWordsPart - 1) / kWordsPart;
     const auto bytesOf = [&](uint32_t k) { return k + 1 < parts ? kWordsPart : w->bytes - k * kWordsPart; };
@@ -2028,6 +2044,17 @@ void CpFamily::addWordLists(const std::string& dir) {
     if (FILE* fp = fopen((dir + "/" + n).c_str(), "rb")) addWords(std::make_unique<HostFontFile>(fp));
   }
   if (d != nullptr) closedir(d);
+}
+
+void CpFamily::useWordFolder(const std::string& dir) {
+  const auto open = [dir](int script) { return fopen((dir + "/" + freeink::book::letterKinds::kNames[script] + ".words").c_str(), "rb"); };
+  for (int script = 0; script < freeink::book::indicText::kScripts; ++script) {
+    if (FILE* fp = open(script)) setWordsPrint(script, HostFontFile(fp).size() | 1u);
+  }
+  onWords = [open](int script) -> std::unique_ptr<FontFileSource> {
+    FILE* fp = open(script);
+    return fp != nullptr ? std::make_unique<HostFontFile>(fp) : nullptr;
+  };
 }
 
 bool CpFamily::loadDir(const std::string& dir, std::string* error) {

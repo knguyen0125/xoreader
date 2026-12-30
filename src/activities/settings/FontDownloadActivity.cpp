@@ -1,3 +1,4 @@
+#if !XO_ENGINE || XO_CPFONT  // XOReader without .cpfont files: SdCardFontOff.h
 #include "FontDownloadActivity.h"
 
 #include <ArduinoJson.h>
@@ -1081,3 +1082,5 @@ void FontDownloadActivity::render(RenderLock&& lock) {
 
   renderer.displayBuffer();
 }
+
+#endif  // !XO_ENGINE || XO_CPFONT

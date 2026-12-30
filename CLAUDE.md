@@ -149,7 +149,7 @@ Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the no
 | Anti-aliasing | Style tab, off by default. The page shows after the normal refresh; the gray edges come 0.24 s later (upload of the planes 0.09, refresh 0.145 s), then 0.08 s to restore the frame (2026-12-24). The planes are drawn while the first refresh runs, from the page that is still open. With less than 78 KB free, one plane is drawn after it (0.03 s more). A press before them skips them. Human saw no difference in the text (2026-12-22), although the gray refresh ran on every page: the hinted, darkened font has only 18 % gray ink pixels (1.7 % of the page); without hinting 32 %. |
 | Images | Always in 4 gray levels, with the same second refresh (0.4-0.8 s more on such pages), also when text anti-aliasing is off. In the first frame every gray of an image is black. A panel over a page (note, definition) has only that frame. |
 
-**TTF and OTF fonts (2026-12-29, trial, branch `xoreader-ttf`, ADR 0010).**
+**TTF and OTF fonts (2026-12-29, branch `xoreader-ttf`, ADR 0010). Since 2026-12-30 the X4 reads only these: `XO_CPFONT` is 0 (ADR 0012). Where this file says `.cpfont` for the X4, that is before this day.**
 
 | Topic | How it works |
 |---|---|
@@ -158,9 +158,10 @@ Host checks: `scripts/check-crosspoint.sh BOOK.epub...` renders a book in the no
 | Files | `/.crosspoint/xo/ttf/<hash>/`: an index, and one file of letters for each size (`FILE-FORMATS.md`). Raise `kIndexVersion` or `kImagesVersion` in `TtfFamily.cpp` after a change. |
 | Index | Made once, before the engine takes its memory (`xoTtf::makeIndexIfNew`): 6-8 s for Latin, 11 s for a variable font, 12-18 s for CJK. Lowest free memory 25 KB. |
 | Letters | 3 ms for a new Latin letter, 5 ms in a variable font, 12 ms for WenKai, 30 ms for Noto CJK (CFF). `lettersAhead` draws those of the next 4 pages in the background. |
-| Weights | "Regular Weight" (300-700) and "Bold Weight" (500-900) in Text Settings, Style, for variable fonts. Italic goes with the text, bold italic with bold. Each pair of weights has its own files. |
+| OTF | The same as TTF, also with shaping. A new letter takes longer. Not supported: variable OTF (`CFF2`), `.ttc`. Test fonts: `tests/ttf/make-otf.py`. |
+| Weights | "Regular Weight" (300-700) and "Bold Weight" (500-900) in Text Settings, for variable fonts. Each font keeps its own (`XoFontWeights`, `/.crosspoint/xo-font-weights.txt`): Bitter starts at 500, all others at 400 (Human). Italic goes with the text, bold italic with bold. Each pair of weights has its own index and letters. |
 | Memory while a page shows | 101-105 KB free (XO-Bitter: 105 KB). |
-| Scripts with shaping (2026-12-30) | The index has the layout tables as a `CPSH` part (`LayoutFont` in `TtfFamily.cpp`), so `CpFamily::shape` is the same for both formats. The flash store takes up to 512 KB for one font (`FlashBlobCache`, 24 places). Variable fonts: `Face::variation` in the shaper. The word lists (`khmer.words`) stay files next to the font. |
+| Scripts with shaping (2026-12-30) | The index has the layout tables as a `CPSH` part (`LayoutFont` in `TtfFamily.cpp`), so `CpFamily::shape` is the same for both formats. The flash store takes up to 512 KB for one font (`FlashBlobCache`, 24 places). Variable fonts: `Face::variation` in the shaper. The word lists (`khmer.words`) are in `/fonts/words` for all fonts of the script (`CpFamily::onWords`, on the computer `XO_WORDS=DIR`); one next to a font goes before it. `tools/words.py all DIR` makes them, with check sums, and `fonts/words/khmer.txt` takes own words. |
 | Letters for code (2026-12-30) | `NotoSansMono.ttf` in the firmware is a source of each family (`TtfSource::mono`). Its weight is 50 less than the text, 450 to 650, bold 700. |
 | Tests | `tests/ttf/run.sh` (tables, damaged fonts), `tests/ttf/parity.sh` (the same pages as with `.cpfont`), `tests/ttf/filters.py`, `tests/indic/compare.py` and `strange.py --ttf` with `out/ttf-families` (`tests/ttf/families.sh --get`, once), `../test/xo_flash_blobs/run.sh`. All in `test.sh`. |
 | Not done | Fonts inside a book, optical sizes. |
@@ -332,8 +333,8 @@ On 2026-12-29, the first X4 got the trial of TTF fonts (`out/x4-backup/xoreader-
 
 Found by the page check (643 EPUB files; pages with the fault at 10 / 14 / 20 pt, 2026-12-26; in brackets the morning of 2026-12-24):
 
-- **"Get More Fonts" has no download yet (Human's decision):** from where? Until then it says how to copy files. CrossPoint's "Manage Fonts" still downloads `.cpfont` families, and the new list of fonts does not show them.
-- **The `.cpfont` code can go out** when Human decides it: TTF gives the same pages for all scripts.
+- **"Get More Fonts" has no download yet (Human, 2026-12-30: later):** it reads `manifest.json` of a pre-release on GitHub, for example `fonts-1`, and gets a font with its word list. `scripts/build-font-release.py` makes the content. The upload needs Human's approval. Until then the screen says how to copy files.
+- **Variable OTF fonts (`CFF2`)** are refused. They are rare: Google Fonts has TTF files.
 - **(Done: kerning of the font builder, 2026-12-29.)** 3,599 of 700,000 pairs in XO-Bitter were wrong by at most about 1 px: the exceptions of a lookup were added to the value of the class. Now the first subtable that knows the pair decides, and HarfBuzz gives the same for all pairs. The two reference fonts and 569 reference pages are new. The font files on Human's cards, and the CJK families in `out/`, still have the old kerning: build them again with the next change of the fonts, because new files make each book prepare again.
 - **A cover in a PNG file of Project Gutenberg (1600 x 2400) takes 13 s** at the first opening, before 25 s (2026-12-29: no divisions for each pixel in `pngle.c`). The page shows after 0.1 s with an empty frame. The rest is the unzip and the filters of 11.5 MB.
 - **Words cut in narrow table columns** (2,814 / 11,563 / 30,496; before 2,917 / 11,785 / 33,491). Human: ignore them for now. KOReader draws tables at 80 % of the text size. On the 60 worst runs this has 11-15 % fewer cut words, but Human decided on 2026-12-24: tables keep the full size.

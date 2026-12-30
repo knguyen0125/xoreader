@@ -56,6 +56,7 @@
 #include "activities/ActivityManager.h"
 #if XO_ENGINE
 #include "activities/reader/XoReaderBook.h"
+#include "activities/reader/XoFontWeights.h"
 #include "activities/reader/XoScriptFonts.h"
 #include <text/LetterKinds.h>
 #endif
@@ -1134,7 +1135,11 @@ void loop() {
           strlcpy(SETTINGS.sdFontFamilyName, name.c_str(), sizeof(SETTINGS.sdFontFamilyName));
           SETTINGS.fontPointSize = static_cast<uint8_t>(cmd.substring(bar + 1).toInt());
           const int second = cmd.indexOf('|', bar + 1);
-          if (second > 0) SETTINGS.fontWeight = static_cast<uint8_t>(cmd.substring(second + 1).toInt() / 10);
+          if (second > 0) {
+            auto weights = xoWeights::of(SETTINGS.sdFontFamilyName);
+            weights.text = static_cast<uint8_t>(cmd.substring(second + 1).toInt() / 10);
+            xoWeights::set(SETTINGS.sdFontFamilyName, weights, false);
+          }
         }
       } else if (cmd.startsWith("BACKUP ")) {
         // CMD:BACKUP khmer=Family: the font for a kind of letters, saved. "khmer=": automatic.

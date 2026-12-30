@@ -48,7 +48,9 @@ print(f"   variable font against fixed weights: {n} numbers, {other} not the sam
 sys.exit(worst > 1 or scaled > 8 or n == 0)
 P
 if [ -x build/asan/bin/xo-render ]; then
-  python3 -I tests/ttf/strange.py --count "${1:-120}" "$D/fixed" "$D/variable" "$D/cjk" || bad=1
+  mkdir -p "$D/otf"
+  for s in Regular Bold Italic BoldItalic; do "$PY" -I tests/ttf/make-otf.py "$D/fixed/Bitter-$s.ttf" "$D/otf/Bitter-$s.otf" 2>/dev/null; done
+  python3 -I tests/ttf/strange.py --count "${1:-120}" "$D/fixed" "$D/variable" "$D/cjk" "$D/otf" || bad=1
 else
   echo "   NOT TESTED: damaged fonts (no build/asan)"
 fi

@@ -1,3 +1,4 @@
+#if !XO_ENGINE || XO_CPFONT  // XOReader without .cpfont files: SdCardFontOff.h
 #include "SdCardFontManager.h"
 
 #include <EpdFontFamily.h>
@@ -137,3 +138,5 @@ int SdCardFontManager::getFontId(const std::string& familyName, const uint8_t po
   }
   return 0;
 }
+
+#endif  // !XO_ENGINE || XO_CPFONT

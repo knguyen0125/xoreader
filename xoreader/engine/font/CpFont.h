@@ -139,10 +139,15 @@ class CpFamily {
   void loadKinds(const Asked& asked);  // before the first letter
   // A word list next to the fonts (khmer.words). Its tables are in use only
   // during a layout that has text of its script.
-  bool addWords(std::unique_ptr<FontFileSource> file);
+  bool addWords(std::unique_ptr<FontFileSource> file) { return addWords(std::move(file), adding_); }
+  // The list that all fonts of a script share, for a font that brings none. It is
+  // asked for at the first text of the script. `print`: changes with the list, 0: none.
+  std::function<std::unique_ptr<FontFileSource>(int script)> onWords;
+  void setWordsPrint(int script, uint32_t print) { wordsPrint_[script] = print; }
   // Host helper: adds every *.cpfont file in `dir`, then finish().
   bool loadDir(const std::string& dir, std::string* error);
   void addWordLists(const std::string& dir);
+  void useWordFolder(const std::string& dir);  // the lists for all fonts: khmer.words...
   // Call after the last addFile. False when no file loaded.
   bool finish(std::string* error);
 
@@ -261,6 +266,11 @@ class CpFamily {
   };
   std::vector<std::unique_ptr<Words, WordsDeleter>> words_;
   void releaseWords();
+  static constexpr uint8_t kShared = 0xFF;  // the "font" of a list for all fonts
+  bool addWords(std::unique_ptr<FontFileSource> file, uint8_t member);
+  Words* wordsOf(int script, int member) const;
+  uint32_t wordsPrint_[freeink::book::indicText::kScripts] = {};
+  uint32_t wordsAsked_ = 0;  // one bit for each script
   bool read(const SizeFile& f, uint32_t offset, void* dst, uint32_t len, Stats::Kind kind = Stats::kTables);
 
   std::vector<std::unique_ptr<SizeFile>> files_;

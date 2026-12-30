@@ -42,7 +42,8 @@ inline bool ttfName(const std::string& file, TtfName* out) {
   } kWords[] = {{"extralight", 200}, {"ultralight", 200}, {"extrabold", 800}, {"ultrabold", 800}, {"semibold", 600}, {"demibold", 600},
                 {"oblique", 0},      {"italic", 0},       {"regular", 400},   {"medium", 500},    {"normal", 400},   {"light", 300},
                 {"black", 900},      {"heavy", 900},      {"extra", 1},       {"ultra", 1},       {"semi", 1},       {"demi", 1},
-                {"roman", 400},      {"book", 400},       {"bold", 700},      {"thin", 100},      {"fallback", 1}};
+                {"roman", 400},      {"book", 400},       {"bold", 700},      {"thin", 100},      {"fallback", 1},
+                {"it", 0},           {"obl", 0}};  // Adobe: SourceSerif4-BoldIt.otf
   size_t end = low.size();  // of the family
   bool italic = false, first = true;
   uint16_t weight = 0;

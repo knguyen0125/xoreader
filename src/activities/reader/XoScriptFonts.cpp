@@ -37,9 +37,28 @@ std::vector<Cover> gCovers;
 std::string gChoice[kinds::kKinds];
 bool gRead = false;
 std::vector<std::string> gGivenUp;
+struct WordList {
+  std::string path;
+  uint32_t bytes = 0;
+} gWords[freeink::book::indicText::kScripts];
 bool gPrintKnown = false;  // print()
 
 std::string dirOf(const SdCardFontFamilyInfo& family) { return std::string(family.root) + "/" + family.name; }
+
+// The word lists that all fonts share: /fonts/words/khmer.words.
+void readWords() {
+  for (int k = 0; k < freeink::book::indicText::kScripts; ++k) {
+    gWords[k] = {};
+    if (!freeink::book::indicText::noSpaces(k)) continue;
+    for (const char* root : {SdCardFontRegistry::FONTS_DIR_HIDDEN, SdCardFontRegistry::FONTS_DIR_VISIBLE}) {
+      const std::string path = std::string(root) + "/words/" + kinds::kNames[k] + ".words";
+      HalFile f = Storage.open(path.c_str(), O_RDONLY);
+      if (!f || f.isDirectory()) continue;
+      gWords[k] = {path, static_cast<uint32_t>(f.fileSize())};
+      break;
+    }
+  }
+}
 
 uint32_t rd32(const uint8_t* p) { return p[0] | p[1] << 8 | p[2] << 16 | static_cast<uint32_t>(p[3]) << 24; }
 
@@ -53,6 +72,7 @@ constexpr Probe kProbes[] = {{kinds::kChinese, {0x7684, 0x4EBA, 0x3002}},
                              {kinds::kKorean, {0xAC00, 0xD55C, 0}},
                              {kinds::kOther, {0x61, 0x3B1, 0x436}}};
 
+#if XO_CPFONT
 // A .cpfont: its list of characters. The scripts of the shaper need its tables too.
 uint32_t kindsOfCpfont(HalFile& f) {
   uint8_t head[64];
@@ -80,6 +100,7 @@ uint32_t kindsOfCpfont(HalFile& f) {
   for (size_t p = 0; p < std::size(kProbes); ++p) all |= has[p] == 7 ? 1u << kProbes[p].kind : 0u;
   return all;
 }
+#endif
 
 uint32_t kindsOfTtf(HalFile& f) {
   constexpr int kScripts = freeink::book::indicText::kScripts;
@@ -106,6 +127,7 @@ HalFile firstFile(const SdCardFontFamilyInfo& family) {
     if (!path.empty()) best = Storage.open(path.c_str(), O_RDONLY);
     return best;
   }
+#if XO_CPFONT
   HalFile dir = Storage.open(dirOf(family).c_str(), O_RDONLY);
   if (!dir || !dir.isDirectory()) return best;
   for (HalFile f = dir.openNextFile(); f; f = dir.openNextFile()) {
@@ -114,6 +136,7 @@ HalFile firstFile(const SdCardFontFamilyInfo& family) {
     const size_t n = strlen(name);
     if (name[0] != '.' && !f.isDirectory() && n > 7 && strcmp(name + n - 7, ".cpfont") == 0) return f;
   }
+#endif
   return best;
 }
 
@@ -138,6 +161,7 @@ void read() {
   if (!gRead) {
     gRead = true;
     readChoice();
+    readWords();
     HalFile f = Storage.open(kCoverFile, O_RDONLY);
     uint32_t head[2] = {};
     if (f && f.read(head, sizeof(head)) == static_cast<int>(sizeof(head)) && head[0] == kCoverVersion && head[1] <= 256) {
@@ -163,7 +187,11 @@ void read() {
     if (old != gCovers.end()) {
       c.kinds = old->kinds;
     } else {
+      #if XO_CPFONT
       c.kinds = family.vector ? kindsOfTtf(f) : kindsOfCpfont(f);
+#else
+      c.kinds = kindsOfTtf(f);
+#endif
       changed = true;
       LOG_INF("XO", "[FONT] %s has the kinds %05x", family.name.c_str(), static_cast<unsigned>(c.kinds));
     }
@@ -241,6 +269,12 @@ void choose(const int kind, const std::string& family) {
   if (!f || f.write(text.data(), text.size()) != text.size()) LOG_ERR("XO", "[FONT] %s cannot be written", kChoiceFile);
 }
 
+std::string words(const int kind, uint32_t* bytes) {
+  read();
+  *bytes = gWords[kind].bytes;
+  return gWords[kind].path;
+}
+
 void giveUp(const std::string& dir) {
   gPrintKnown = false;
   if (std::find(gGivenUp.begin(), gGivenUp.end(), dir) == gGivenUp.end()) gGivenUp.push_back(dir);
@@ -296,7 +330,9 @@ uint32_t print(const std::string& mainDir, const bool again) {
   static std::string lastDir;
   static uint32_t last = 0;
   if (gPrintKnown && !again && lastDir == mainDir) return last;
+  if (again) readWords();
   uint32_t h = 2166136261u;
+  for (const WordList& w : gWords) h = (h ^ w.bytes) * 16777619u;
   for (int k = 0; k < kinds::kKinds; ++k) {
     const Font font = fontFor(k, mainDir);
     h = (h ^ font.print ^ (font.chosen ? 1u : 0u)) * 16777619u;

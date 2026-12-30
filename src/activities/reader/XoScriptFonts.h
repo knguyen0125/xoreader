@@ -35,6 +35,9 @@ std::vector<std::string> familiesFor(int kind);
 std::string choice(int kind);
 void choose(int kind, const std::string& family);
 
+// The word list for a script (Thai, Lao, Khmer, Myanmar) that all fonts share; empty: none.
+std::string words(int kind, uint32_t* bytes);
+
 // A font that cannot be used: until the next start nobody asks for it again.
 void giveUp(const std::string& dir);
 

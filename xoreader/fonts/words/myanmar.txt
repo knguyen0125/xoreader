@@ -1,0 +1,1 @@
+# Burmese words that the list of ICU lacks, one on each line. tools/words.py adds them.

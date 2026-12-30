@@ -402,6 +402,9 @@ void SdCardFontRegistry::scanDirectory(const char* dirPath, SdCardFontFamilyInfo
 
     uint8_t size, style;
     if (parseFilename(nameBuffer, size, style)) {
+#if XO_ENGINE && !XO_CPFONT
+      continue;  // only TTF and OTF fonts
+#endif
       // .cpfont: reject duplicate (pointSize, style) — style is always 0 in v4,
       // so two files at the same size would silently shadow each other.
       bool duplicate = false;

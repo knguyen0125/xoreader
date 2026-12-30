@@ -1,4 +1,7 @@
 #include "FontInstaller.h"
+#if XO_ENGINE
+#include "activities/reader/XoTtfFont.h"
+#endif
 
 #include <HalStorage.h>
 #include <Logging.h>
@@ -20,6 +23,9 @@ bool FontInstaller::isValidFamilyName(const char* name) {
 
   for (const char* p = name; *p != '\0'; ++p) {
     char c = *p;
+#if XO_ENGINE
+    if (c == ' ') continue;  // "Noto Serif"
+#endif
     if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_') {
       return false;
     }
@@ -47,6 +53,9 @@ static bool isValidFontFilenameWithExt(const char* name, const char* ext) {
   const size_t baseLen = nameLen - extLen;
   for (size_t i = 0; i < baseLen; ++i) {
     char c = name[i];
+#if XO_ENGINE
+    if (c == '[' || c == ']' || c == ',') continue;  // Bitter[wght].ttf
+#endif
     if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_') {
       return false;
     }
@@ -138,6 +147,16 @@ FontInstaller::Error FontInstaller::deleteFamily(const char* familyName) {
     removedAny = true;
   }
 
+#if XO_ENGINE
+  // The files of a font without a folder: Bitter-Regular.ttf in /fonts.
+  for (const char* root : roots) {
+    if (sawAny) break;
+    for (const auto& [path, bytes] : xoTtf::files(std::string(root) + "/" + familyName)) {
+      if (!Storage.remove(path.c_str())) return Error::SD_WRITE_ERROR;
+      sawAny = true;
+    }
+  }
+#endif
   if (!sawAny) {
     LOG_DBG("FONT", "Family not found in any fonts root: %s", familyName);
     return Error::OK;  // Already gone

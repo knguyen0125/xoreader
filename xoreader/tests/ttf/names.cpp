@@ -34,6 +34,10 @@ int main() {
                {"Moonlight.ttf", "Moonlight", 0, 400},
                {"Macbook.ttf", "Macbook", 0, 400},
                {"CenturySchoolBook.ttf", "CenturySchool", 0, 400},
+               {"SourceSerif4-It.otf", "SourceSerif4", 2, 400},
+               {"SourceSerif4-BoldIt.otf", "SourceSerif4", 3, 700},
+               {"SourceSerif4-SemiboldIt.otf", "SourceSerif4", 3, 600},
+               {"Bandit.otf", "Bandit", 0, 400},
                {"-.ttf", "-", 0, 400},
                {"NotoSerif-Regular-Fallback.ttf", "NotoSerif", 0, 400}};
   int bad = 0;

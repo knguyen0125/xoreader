@@ -515,12 +515,14 @@ int xoAddFontFiles(xo::CpFamily& fonts, const std::string& fontDir, const std::f
       }
       continue;
     }
+#if XO_CPFONT
     if (n < 8 || strcmp(name + n - 7, ".cpfont") != 0) continue;
     const char* mark = strrchr(name, '_');
     if (wanted && !wanted(mark != nullptr ? atoi(mark + 1) : 0)) continue;
     auto* source = new SdFontFile(std::move(f), fontDir + "/" + name);
     if (paths != nullptr) paths->push_back(fontDir + "/" + name);
     if (fonts.addFile(name, std::unique_ptr<xo::FontFileSource>(source))) ++count;
+#endif
   }
   return count;
 }
@@ -596,6 +598,19 @@ bool XoReaderBook::open(const std::string& epubPath, const Layout& layout, GfxRe
     fonts_->setKindFont(k, font.print, font.chosen);
   }
   fonts_->onKind = [this, &renderer](const int kind) { return addKind(kind, renderer); };
+  for (int k = 0; k < freeink::book::indicText::kScripts; ++k) {
+    uint32_t bytes = 0;
+    if (!xoScripts::words(k, &bytes).empty()) fonts_->setWordsPrint(k, bytes | 1u);
+  }
+  fonts_->onWords = [](const int script) -> std::unique_ptr<xo::FontFileSource> {
+    uint32_t bytes = 0;
+    const std::string path = xoScripts::words(script, &bytes);
+    HalFile f;
+    if (!path.empty()) f = Storage.open(path.c_str(), O_RDONLY);
+    if (!f) return nullptr;
+    LOG_INF("XO", "[FONT] %s", path.c_str());
+    return std::unique_ptr<xo::FontFileSource>(new SdFontFile(std::move(f), path));
+  };
   std::string error;
   if (count == 0 || !fonts_->finish(&error)) {
     LOG_ERR("XO", "no font (%s)", error.c_str());

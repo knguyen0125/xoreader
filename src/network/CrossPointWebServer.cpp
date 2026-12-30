@@ -41,6 +41,9 @@
 #include "ClippingStore.h"
 #include "CrossPointSettings.h"
 #include "FontInstaller.h"
+#if XO_ENGINE
+#include "activities/reader/XoTtfFont.h"
+#endif
 #include "OpdsServerStore.h"
 #include "ProtectedPaths.h"
 #include "SdCardFontSystem.h"
@@ -3262,6 +3265,16 @@ void CrossPointWebServer::handleFontsPage() const {
 // walks the folders again for every file, which is slow with many families.
 // Unreadable files report size 0.
 static void addFontFiles(const SdCardFontFamilyInfo& family, JsonArray files) {
+#if XO_ENGINE
+  if (family.vector) {
+    for (const auto& [path, bytes] : xoTtf::files(std::string(family.root) + "/" + family.name)) {
+      JsonObject entry = files.add<JsonObject>();
+      entry["name"] = path.substr(path.rfind('/') + 1);
+      entry["size"] = bytes;
+    }
+    return;
+  }
+#endif
   char path[SdCardFontFamilyInfo::PATH_BUFFER_SIZE];
   char folder[sizeof(path)] = "";
   for (const auto& file : family.files) {
@@ -3306,11 +3319,15 @@ void CrossPointWebServer::handleFontList() const {
   server->setContentLength(CONTENT_LENGTH_UNKNOWN);
   server->send(200, "application/json", "");
   ChunkedReply reply(*server);
-  char head[80];
+  char head[96];
+#if XO_ENGINE && !XO_CPFONT  // TTF and OTF fonts on each board, and only these
+  snprintf(head, sizeof(head), "{\"maxFamilies\":%d,\"vectorFonts\":true,\"cpfonts\":false,\"families\":[", SdCardFontRegistry::MAX_SD_FAMILIES);
+#else
   // Vector (.ttf/.otf) fonts need PSRAM to stay resident; DRAM-only boards
   // only take pre-rendered .cpfont uploads.
   snprintf(head, sizeof(head), "{\"maxFamilies\":%d,\"vectorFonts\":%s,\"families\":[",
            SdCardFontRegistry::MAX_SD_FAMILIES, HalMemory::getPsramHeap().totalBytes > 0 ? "true" : "false");
+#endif
   reply.write(head);
 
   JsonDocument doc;
@@ -3371,9 +3388,17 @@ void CrossPointWebServer::handleFontUploadData() {
       // "../../.crosspoint/settings.json" as a "filename" and have it written
       // outside the fonts directory. Vector fonts need PSRAM to stay
       // resident, so DRAM-only boards only accept .cpfont.
+#if XO_ENGINE
+      const bool psramCapable = true;  // the book engine draws from the card
+#else
       const bool psramCapable = HalMemory::getPsramHeap().totalBytes > 0;
+#endif
       fontUpload.isVector = psramCapable && FontInstaller::isValidVectorFontFilename(filename.c_str());
+#if XO_ENGINE && !XO_CPFONT
+      if (!fontUpload.isVector) {
+#else
       if (!fontUpload.isVector && !FontInstaller::isValidCpfontFilename(filename.c_str())) {
+#endif
         LOG_ERR("WEB", "Invalid font filename: %s", filename.c_str());
         break;
       }
