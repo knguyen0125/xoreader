@@ -8,6 +8,12 @@
 #include <vector>
 
 #include "VectorFontSupport.h"
+#if XO_ENGINE && !XO_CPFONT && !CROSSPOINT_VECTOR_FONTS
+#define XO_FONT_NAMES 1  // the small form
+#include <deque>
+
+#include "XoFontNames.h"
+#endif
 
 struct SdCardFontFileInfo {
   // Filename, stored only when SdCardFontFamilyInfo::filePath() cannot rebuild
@@ -28,8 +34,13 @@ struct SdCardFontFamilyInfo {
   // can be opened through filePath() with a buffer of this size.
   static constexpr size_t PATH_BUFFER_SIZE = 160;
 
+#if XO_FONT_NAMES
+  xo::FontName name;
+  xo::NoFiles<SdCardFontFileInfo> files;
+#else
   std::string name;  // directory name, e.g. "NotoSansCJK"
   std::vector<SdCardFontFileInfo> files;
+#endif
   // SdCardFontRegistry::FONTS_DIR_HIDDEN or FONTS_DIR_VISIBLE: static storage,
   // never freed, so a pointer is enough.
   const char* root = nullptr;
@@ -110,6 +121,12 @@ class SdCardFontRegistry {
 
  private:
   std::vector<SdCardFontFamilyInfo> families_;  // sorted alphabetically
+#if XO_FONT_NAMES
+  std::unique_ptr<char[]> names_;    // of all families, one after the other
+  std::deque<std::string> scanned_;  // the names while the folders are read
+  xo::FontName keep(const char* name) { return xo::FontName(scanned_.emplace_back(name).c_str()); }
+  void packNames();  // from scanned_ to names_
+#endif
 
   static bool parseFilename(const char* filename, uint8_t& size, uint8_t& style);
   // True when `filename` is exactly "<family>_<size>.cpfont", the name
