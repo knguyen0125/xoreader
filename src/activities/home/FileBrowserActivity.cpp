@@ -452,19 +452,21 @@ void FileBrowserActivity::showEntryActions() {
   utf8ComposeNfcInPlace(fileNameBuffer.get());
 
 #if XO_ENGINE
-  // XOReader: "Prepare Book" is the second row for an EPUB book.
   const bool canPrepare = !isDirectory && FsHelpers::hasEpubExtension(entry);
-  std::vector<const char*> fileActionOptions = {tr(STR_OPEN), tr(STR_DELETE)};
+  std::vector<const char*> fileActionOptions = {tr(STR_OPEN)};
+  if (canPrepare) fileActionOptions.push_back(tr(STR_PREPARE_BOOK));
   if (!isDirectory) fileActionOptions.push_back(tr(STR_RENAME));
-  if (canPrepare) fileActionOptions.insert(fileActionOptions.begin() + 1, tr(STR_PREPARE_BOOK));
+  const std::string deleteText = std::string(tr(STR_DELETE)) + "…";  // it asks first
+  fileActionOptions.push_back(deleteText.c_str());
+  const int last = static_cast<int>(fileActionOptions.size()) - 1;
   RenderLock lock(*this);
   optionPopup.show("", fileNameBuffer.get(), fileActionOptions.data(), static_cast<int>(fileActionOptions.size()),
-                   /*currentIndex=*/0, [this, canPrepare](int index) {
+                   /*currentIndex=*/0, [this, canPrepare, last](int index) {
                      if (canPrepare && index == 1) {
                        prepareSelected();
                        return;
                      }
-                     if (canPrepare && index > 1) --index;
+                     index = index == 0 ? 0 : index == last ? 1 : 2;
 #else
   const char* fileActionOptions[] = {tr(STR_OPEN), tr(STR_DELETE), tr(STR_RENAME)};
   RenderLock lock(*this);
@@ -479,6 +481,9 @@ void FileBrowserActivity::showEntryActions() {
                        startRename();
                      }
                    });
+#if XO_ENGINE
+  optionPopup.asList(/*marks=*/false, /*apart=*/last);
+#endif
   lock.unlock();
   requestUpdate();
 }

@@ -94,6 +94,7 @@ class XoLibraryActivity final : public UiTabListActivity {
   void openPath(const std::string& path);
   std::string pathOf(int row);
   void showOptions(int row);
+  void showListOptions();
   void editDetails(const std::string& path);
   void removeRecent(const std::string& path, const std::string& title);
   void deleteBook(const std::string& path, const std::string& title);

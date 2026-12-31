@@ -130,6 +130,8 @@ void XoContentsActivity::showActions(const int row) {
     else if (marks) renameBookmark(row);
     else readClipping(row);
   });
+  popup_.asList(/*marks=*/false, /*apart=*/1);
+
   requestUpdate();
 }
 

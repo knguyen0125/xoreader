@@ -92,6 +92,7 @@ void XoOptionsActivity::activateIndex(const int index) {
                     orientation_ = static_cast<uint8_t>(choice);
                     close(-1);  // the reader turns the page
                   });
+      popup_.asList(/*marks=*/true);
       break;
     case Row::AutoTurn: {
       const char* labels[std::size(kRates)];
@@ -106,6 +107,7 @@ void XoOptionsActivity::activateIndex(const int index) {
                       requestUpdate();
                     }
                   });
+      popup_.asList(/*marks=*/true);
       break;
     }
   }
@@ -181,9 +183,9 @@ void XoOptionsActivity::buildScreen(UiScreen& screen) {
         item.label = tr(STR_BT_PAGE_TURNER);
         GUI.setCheckboxRow(item, SETTINGS.ble.enabled);
         break;
-      case Row::GoTo: item.label = tr(STR_GO_TO_PERCENT); break;
-      case Row::Sync: item.label = tr(STR_SYNC_PROGRESS); break;
-      case Row::Prepare: item.label = tr(STR_PREPARE_CHAPTERS); break;
+      case Row::GoTo: item.label = tr(STR_GO_TO_PERCENT), item.value = kOpens; break;
+      case Row::Sync: item.label = tr(STR_SYNC_PROGRESS), item.value = kOpens; break;
+      case Row::Prepare: item.label = tr(STR_PREPARE_BOOK), item.value = kOpens; break;
       case Row::Settings: item.label = tr(STR_READER_SETTINGS), item.value = kOpens; break;
     }
   }

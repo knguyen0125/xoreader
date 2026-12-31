@@ -98,7 +98,7 @@ void draw(GfxRenderer& renderer, const MappedInputManager& input, const Model& m
   renderer.drawText(SMALL_FONT_ID, kSide, y, previous.c_str());
   renderer.drawText(SMALL_FONT_ID, width - kSide - renderer.getTextWidth(SMALL_FONT_ID, next.c_str()), y, next.c_str());
 
-  const char* names[] = {tr(STR_CLOSE_NOTE), tr(STR_BOOKMARK_OPTION), tr(STR_CONTENTS), tr(STR_OPTIONS)};
+  const char* names[] = {tr(STR_CLOSE_NOTE), model.bookmarked ? tr(STR_REMOVE) : tr(STR_BOOKMARK_OPTION), tr(STR_CONTENTS), tr(STR_OPTIONS)};
   if (!portrait(renderer)) {
     const auto labels = input.mapLabels(names[0], names[1], names[2], names[3]);
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);

@@ -51,6 +51,17 @@ class GfxRenderer {
   HalDisplay& display;
   RenderMode renderMode;
   mutable bool absoluteGrayPlanes = false;
+#if XO_ENGINE
+  // The gray of a selection is a pattern of dots, and the dots touch the letters on it.
+  // Such an area is known until the screen is cleared, and text on it gets a white edge.
+  struct SoftArea {
+    int16_t x = 0, y = 0, w = 0, h = 0;
+  };
+  mutable SoftArea softAreas_[4];
+  mutable uint8_t softNext_ = 0;
+  void noteSoftArea(int x, int y, int width, int height) const;
+  bool onSoftArea(int x, int y) const;
+#endif
   bool ditherImagesInBw = false;
   Orientation orientation;
   bool fadingFix;

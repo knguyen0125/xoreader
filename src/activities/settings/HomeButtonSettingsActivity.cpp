@@ -23,6 +23,9 @@ void HomeButtonSettingsActivity::activateIndex(int index) {
                      SETTINGS.*field = static_cast<uint8_t>(selected);
                      SETTINGS.saveToFile();
                    });
+#if XO_ENGINE
+  optionPopup.asList(/*marks=*/true);
+#endif
   requestUpdate();
 }
 

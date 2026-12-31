@@ -756,6 +756,22 @@ void GfxRenderer::drawCenteredText(const int fontId, const int y, const char* te
   drawText(fontId, x, y, text, black, style, baseDir);
 }
 
+#if XO_ENGINE
+void GfxRenderer::noteSoftArea(const int x, const int y, const int width, const int height) const {
+  if (width < 40 || height < 20) return;  // a scroll bar
+  softAreas_[softNext_] = {static_cast<int16_t>(x), static_cast<int16_t>(y), static_cast<int16_t>(width), static_cast<int16_t>(height)};
+  softNext_ = static_cast<uint8_t>((softNext_ + 1) % std::size(softAreas_));
+}
+
+bool GfxRenderer::onSoftArea(const int x, const int y) const {
+  if (renderMode != BW) return false;
+  for (const SoftArea& a : softAreas_) {
+    if (x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h) return true;
+  }
+  return false;
+}
+#endif
+
 void GfxRenderer::drawText(const int fontId, const int x, const int y, const char* text, const bool black,
                            const EpdFontFamily::Style style, const BidiUtils::BidiBaseDir baseDir,
                            const int8_t tracking) const {
@@ -770,6 +786,15 @@ void GfxRenderer::drawText(const int fontId, const int x, const int y, const cha
 
   std::string visual;
   const VisualText visualText = resolveVisualText(text, visual, baseDir, fontMap, resolvedFontId, style);
+#if XO_ENGINE
+  if (black && onSoftArea(x, y + getLineHeight(fontId) / 2) && !(fontCacheManager_ && fontCacheManager_->isScanning())) {
+    for (int dy = -1; dy <= 1; ++dy) {
+      for (int dx = -1; dx <= 1; ++dx) {
+        if (dx != 0 || dy != 0) drawVisualText(fontId, resolvedFontId, x + dx, y + dy, visualText.text, visualText.shaped, false, style, tracking);
+      }
+    }
+  }
+#endif
   drawVisualText(fontId, resolvedFontId, x, y, visualText.text, visualText.shaped, black, style, tracking);
 }
 
@@ -782,6 +807,15 @@ void GfxRenderer::drawText(const int fontId, const int x, const int y, const Lai
   const int resolvedFontId = resolveTextFontId(fontId, text.text, style);
   std::string visual;
   const VisualText visualText = resolveLaidOutText(text, visual, baseDir, fontMap, resolvedFontId, style);
+#if XO_ENGINE
+  if (black && onSoftArea(x, y + getLineHeight(fontId) / 2) && !(fontCacheManager_ && fontCacheManager_->isScanning())) {
+    for (int dy = -1; dy <= 1; ++dy) {
+      for (int dx = -1; dx <= 1; ++dx) {
+        if (dx != 0 || dy != 0) drawVisualText(fontId, resolvedFontId, x + dx, y + dy, visualText.text, visualText.shaped, false, style, tracking);
+      }
+    }
+  }
+#endif
   drawVisualText(fontId, resolvedFontId, x, y, visualText.text, visualText.shaped, black, style, tracking);
 }
 
@@ -1171,6 +1205,9 @@ void GfxRenderer::drawPixelDither<Color::DarkGray>(const int x, const int y) con
 void GfxRenderer::fillRectDither(const int x, const int y, const int width, const int height, Color color,
                                  const DitherMode mode) const {
   if (mode == DitherMode::PreserveInk && color == Color::White) return;
+#if XO_ENGINE
+  if (color == Color::LightGray) noteSoftArea(x, y, width, height);
+#endif
   switch (color) {
     case Color::Clear:
       break;
@@ -1468,6 +1505,9 @@ void GfxRenderer::fillRoundedRect(const int x, const int y, const int width, con
   if (width <= 0 || height <= 0) {
     return;
   }
+#if XO_ENGINE
+  if (color == Color::LightGray) noteSoftArea(x, y, width, height);
+#endif
 
   // Assume if we're not rounding all corners then we are only rounding one side
   const int roundedSides = (!roundTopLeft || !roundTopRight || !roundBottomLeft || !roundBottomRight) ? 1 : 2;
@@ -1864,6 +1904,9 @@ static unsigned long start_ms = 0;
 
 void GfxRenderer::clearScreen(const uint8_t color) const {
   start_ms = millis();
+#if XO_ENGINE
+  for (SoftArea& area : softAreas_) area = {};
+#endif
   if (_stripActive) {
     // Clear only the active band's scratch, not the shared framebuffer.
     memset(_stripBuf, color, static_cast<size_t>(panelWidthBytes) * _stripRows);

@@ -178,6 +178,9 @@ void OpdsServerListActivity::handleSelection() {
                        SETTINGS.opdsFilenameFormat = static_cast<uint8_t>(idx);
                        SETTINGS.saveToFile();
                      });
+#if XO_ENGINE
+    optionPopup.asList(/*marks=*/true);
+#endif
     requestUpdate();
     return;
   }

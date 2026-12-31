@@ -108,7 +108,7 @@ constexpr Row kRows[] = {
     {SettingsSection::Reader, kSame, StrId::STR_CUSTOMISE_STATUS_BAR, SettingAction::CustomiseStatusBar},
     {SettingsSection::Reader, StrId::STR_SECTION_CACHE, StrId::STR_PREPARE_AHEAD},
     {SettingsSection::Reader, kSame, StrId::STR_PREPARE_BOOKS, SettingAction::PrepareBooks},
-    {SettingsSection::Reader, kSame, StrId::STR_CLEAR_READING_CACHE, SettingAction::ClearCache},
+    {SettingsSection::Reader, StrId::STR_SECTION_RESET, StrId::STR_CLEAR_READING_CACHE, SettingAction::ClearCache},
 
     {SettingsSection::Library, StrId::STR_SECTION_SORTING, StrId::STR_LIBRARY_AUTHOR_SORT},
     {SettingsSection::Library, kSame, StrId::STR_LIBRARY_SERIES_SORT},
@@ -299,6 +299,9 @@ void SettingsActivity::toggleSelectedSetting() {
                          SETTINGS.saveToFile();
                          rebuildSettings();
                        });
+#if XO_ENGINE
+      optionPopup.asList(/*marks=*/true);
+#endif
       requestUpdate();
       return;
     }
@@ -318,10 +321,16 @@ void SettingsActivity::toggleSelectedSetting() {
       };
       if (!setting.enumStringValues.empty()) {
         optionPopup.show(setting.nameId, setting.enumStringValues, cur, std::move(onSelect));
+#if XO_ENGINE
+        optionPopup.asList(/*marks=*/true);
+#endif
       } else {
         const auto enumLabels = setting.enumLabels();
         optionPopup.show(setting.nameId, enumLabels.data(), static_cast<int>(enumLabels.size()), cur,
                          std::move(onSelect));
+#if XO_ENGINE
+        optionPopup.asList(/*marks=*/true);
+#endif
       }
       requestUpdate();
       return;
@@ -507,6 +516,9 @@ void SettingsActivity::toggleSelectedSetting() {
           }
           rebuildSettings();
         });
+#if XO_ENGINE
+        optionPopup.asList(/*marks=*/true);
+#endif
         requestUpdate();
         return;
       }
@@ -522,6 +534,9 @@ void SettingsActivity::toggleSelectedSetting() {
           pluginevents::refreshSubscriptions();
           rebuildSettings();
         });
+#if XO_ENGINE
+        optionPopup.asList(/*marks=*/true);
+#endif
         requestUpdate();
         return;
       }
@@ -599,7 +614,7 @@ namespace {
 bool opensScreen(const SettingInfo& setting) {
   if (setting.type == SettingType::ACTION) return setting.action != SettingAction::RefreshLibrary;
   const size_t choices = setting.enumStringValues.empty() ? setting.enumLabels().size() : setting.enumStringValues.size();
-  return setting.type == SettingType::ENUM && choices > 2;
+  return (setting.type == SettingType::ENUM && choices > 2) || setting.nameId == StrId::STR_TIME_TO_SLEEP;
 }
 }  // namespace
 

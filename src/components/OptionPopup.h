@@ -71,6 +71,16 @@ class OptionPopup {
     activate(currentIndex, std::move(onSelect));
   }
 
+#if XO_ENGINE
+  // Call it after show(): the options fill the screen as a normal list (XoOptionList.cpp).
+  // `marks`: a box shows the value in use. `apart`: free space before this row.
+  void asList(const bool marks, const int apart = -1) {
+    list = true;
+    inUse = marks ? selectedIndex.load() : -1;
+    apartRow = apart;
+  }
+#endif
+
   bool handleInput(MappedInputManager& input, const std::function<void()>& requestUpdate) {
     if (!active) return false;
 
@@ -160,9 +170,15 @@ class OptionPopup {
 
   bool processRender(GfxRenderer& renderer, const MappedInputManager& input) const {
     if (!active) return false;
+#if XO_ENGINE
+    if (list) renderList(renderer);
+#endif
     const auto popupLabels = input.mapLabels(tr(STR_BACK), tr(STR_SELECT), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
     GUI.drawButtonHints(renderer, popupLabels.btn1, popupLabels.btn2, popupLabels.btn3, popupLabels.btn4);
-    render(renderer);
+#if XO_ENGINE
+    if (!list)
+#endif
+      render(renderer);
     renderer.displayBuffer();
     return true;
   }
@@ -326,9 +342,18 @@ class OptionPopup {
     followSelection = true;
     onSelectCallback = std::move(onSelect);
     message.clear();
+#if XO_ENGINE
+    list = false;
+#endif
     uiReady = false;
     active = count > 0;
   }
+
+#if XO_ENGINE
+  void renderList(const GfxRenderer& renderer) const;
+  bool list = false;
+  int inUse = -1, apartRow = -1;
+#endif
 
   bool active = false;
   std::string title;

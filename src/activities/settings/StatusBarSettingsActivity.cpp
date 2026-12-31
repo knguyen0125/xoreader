@@ -144,6 +144,9 @@ void StatusBarSettingsActivity::handleSelection() {
                          SETTINGS.statusBarProgressBar = idx;
                          SETTINGS.saveToFile();
                        });
+#if XO_ENGINE
+      optionPopup.asList(/*marks=*/true);
+#endif
       return;
     case ITEM_PROGRESS_BAR_THICKNESS:
       optionPopup.show(StrId::STR_PROGRESS_BAR_THICKNESS, progressBarThicknessNames, PROGRESS_BAR_THICKNESS_ITEMS,
@@ -151,12 +154,18 @@ void StatusBarSettingsActivity::handleSelection() {
                          SETTINGS.statusBarProgressBarThickness = idx;
                          SETTINGS.saveToFile();
                        });
+#if XO_ENGINE
+      optionPopup.asList(/*marks=*/true);
+#endif
       return;
     case ITEM_TITLE:
       optionPopup.show(StrId::STR_TITLE, titleNames, TITLE_ITEMS, SETTINGS.statusBarTitle, [this](int idx) {
         SETTINGS.statusBarTitle = idx;
         SETTINGS.saveToFile();
       });
+#if XO_ENGINE
+      optionPopup.asList(/*marks=*/true);
+#endif
       return;
     case ITEM_BATTERY:
       SETTINGS.statusBarBattery = (SETTINGS.statusBarBattery + 1) % 2;
@@ -167,6 +176,9 @@ void StatusBarSettingsActivity::handleSelection() {
                          SETTINGS.xtcStatusBarMode = idx;
                          SETTINGS.saveToFile();
                        });
+#if XO_ENGINE
+      optionPopup.asList(/*marks=*/true);
+#endif
       return;
     case ITEM_CLOCK:
       SETTINGS.statusBarClock = (SETTINGS.statusBarClock + 1) % STATUS_BAR_CLOCK_ITEMS;

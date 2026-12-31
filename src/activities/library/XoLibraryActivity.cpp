@@ -423,6 +423,27 @@ void XoLibraryActivity::onRowLongPress(const int row) {
   else showOptions(row);
 }
 
+// Hold on a tab: what changes the whole list.
+void XoLibraryActivity::showListOptions() {
+  RenderLock lock(*this);
+  const bool letters = view() == View::Titles;
+  std::vector<const char*> texts = {tr(STR_SEARCH), tr(STR_LIBRARY_TURN)};
+  if (letters) texts.push_back(tr(STR_LIBRARY_GO_TO_LETTER));
+  texts.push_back(tr(STR_LIBRARY_REBUILD));
+  app.clearTapFlash();
+  popup_.show(tr(STR_LIBRARY), texts.data(), static_cast<int>(texts.size()), 0, [this, letters](const int i) {
+    swallowHeldReleases();
+    if (i == 0) openSearch();
+    else if (i == 1) selectTab(tab_, true);
+    else if (i == 2 && letters) {
+      RenderLock lock(*this);
+      goInto(View::Letters, 0);
+    } else refreshLibrary(true);
+  });
+  popup_.asList(/*marks=*/false);
+  requestUpdate();
+}
+
 void XoLibraryActivity::showOptions(const int row) {
   RenderLock lock(*this);
   if (row < 0 || row >= listCount()) return;
@@ -446,16 +467,19 @@ void XoLibraryActivity::showOptions(const int row) {
   std::vector<Choice> choices;
   const auto add = [&](const Choice c, const char* text) { choices.push_back(c), texts.push_back(text); };
   if (SETTINGS.holdActions == 0 || mappedInput.hasTouch()) add(Open, tr(STR_OPEN));  // else the button says it
-  if (FsHelpers::hasEpubExtension(path)) add(Prepare, tr(STR_PREPARE_BOOK));
-  if (books_.isOpen()) add(Edit, tr(STR_EDIT_DETAILS));
   add(percent == 100 ? Unfinished : Finished, percent == 100 ? tr(STR_MARK_UNFINISHED) : tr(STR_MARK_FINISHED));
-  if (SETTINGS.holdActions == 0) add(Search, tr(STR_SEARCH));
-  if (view() == View::Titles) add(Letters, tr(STR_LIBRARY_GO_TO_LETTER));
-  add(Turn, tr(STR_LIBRARY_TURN));
+  if (books_.isOpen()) add(Edit, tr(STR_EDIT_DETAILS));
+  if (FsHelpers::hasEpubExtension(path)) add(Prepare, tr(STR_PREPARE_BOOK));
   if (stored) add(Remove, tr(STR_REMOVE_FROM_RECENTS));
   if (percent >= 0) add(ClearCache, tr(STR_DELETE_CACHE));
-  add(Delete, tr(STR_DELETE));
-  add(Refresh, tr(STR_LIBRARY_REBUILD));
+  if (SETTINGS.holdActions == 0) {  // the tabs cannot show them
+    add(Search, tr(STR_SEARCH));
+    add(Turn, tr(STR_LIBRARY_TURN));
+    if (view() == View::Titles) add(Letters, tr(STR_LIBRARY_GO_TO_LETTER));
+    add(Refresh, tr(STR_LIBRARY_REBUILD));
+  }
+  const std::string deleteText = std::string(tr(STR_DELETE)) + "…";  // it asks first
+  add(Delete, deleteText.c_str());
   app.clearTapFlash();
   popup_.show("", title.c_str(), texts.data(), static_cast<int>(texts.size()), 0, [this, path, title, choices](const int i) {
     swallowHeldReleases();
@@ -509,6 +533,7 @@ void XoLibraryActivity::showOptions(const int row) {
       }
     }
   });
+  popup_.asList(/*marks=*/false, /*apart=*/static_cast<int>(texts.size()) - 1);
   requestUpdate();
 }
 
@@ -674,7 +699,7 @@ bool XoLibraryActivity::handleCustomInput() {
 bool XoLibraryActivity::handleButtons() {
   const int row = ringPos() - 1;
   if (SETTINGS.holdActions != 0 && mappedInput.wasLongPressed(MappedInputManager::Button::Confirm, SETTINGS.holdMs())) {
-    if (row < 0) openSearch();
+    if (row < 0) showListOptions();
     else if (row < listCount()) onRowLongPress(row);
     return true;
   }
@@ -802,7 +827,8 @@ void XoLibraryActivity::buildRows(UiScreen& screen) {
     if (isBook && label.empty()) label = tr(STR_LIBRARY_UNKNOWN_TITLE);
     fui::ListItem item;
     item.label = label.c_str();
-    if (!subtitle.empty()) item.subtitle = subtitle.c_str();
+    // A book without an author has an empty second line: all titles stand at the same height.
+    if (!subtitle.empty() || isBook) item.subtitle = subtitle.empty() ? " " : subtitle.c_str();
     if (!value.empty()) item.value = value.c_str();
     item.actionValue = static_cast<int16_t>(row);
     items_.push_back(item);
