@@ -3192,7 +3192,11 @@ ScreenshotInfo EpubReaderActivity::getScreenshotInfo() const {
       const bool lastPage = section && currentSpineIndex == epub->getSpineItemsCount() - 1 && !section->isBuilding() &&
                             !section->isPartial() && position.displayPage() >= position.totalPages;
       const float chapterEnd = static_cast<float>(position.displayPage()) / static_cast<float>(position.totalPages);
+#if XO_ENGINE  // rounded as in the status bar: the Library and Home show the same number
+      const int endPct = static_cast<int>(epub->calculateProgress(currentSpineIndex, chapterEnd) * 100.0f + 0.5f);
+#else
       const int endPct = static_cast<int>(epub->calculateProgress(currentSpineIndex, chapterEnd) * 100.0f);
+#endif
       info.endProgressPercent = lastPage ? 100 : std::clamp(endPct, 0, 99);
     }
   }

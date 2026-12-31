@@ -130,7 +130,8 @@ void ReaderActivity::onExit() {
   if (bookRemembered) {
     const ScreenshotInfo info = getScreenshotInfo();
     const bool end = isAtEndOfBook();
-    xoKeepPlace(bookPath, end ? 100 : info.totalPages > 0 ? (getProgressBasisPoints() + 50) / 100 : -1, info.endProgressPercent == 100);
+    xoKeepPlace(bookPath, end ? 100 : info.totalPages > 0 ? std::min(99, info.endProgressPercent) : -1,
+                info.endProgressPercent == 100);  // the open page counts as read, as in the status bar
     if (!end) xoKeepChapter(bookPath, chapterTitleNow());
   }
   XoReaderBook::close();
