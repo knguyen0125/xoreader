@@ -2721,16 +2721,18 @@ void EpubReaderActivity::paintReaderMenu() {
   const int items = epub->getTocItemsCount();
   if (!menuChaptersRead) {
     menuChaptersRead = true;
-    // Each entry is a read of the card. More marks than these would be one black line.
-    constexpr int kMostMarks = 60;
-    if (items <= kMostMarks) {
-      for (int i = 0; i < items; ++i) {
-        const int spine = epub->getTocItem(i).spineIndex;
-        if (spine < 0) continue;
-        const auto at = static_cast<uint16_t>(epub->calculateProgress(spine, 0) * 1000.0f + 0.5f);
-        if (menuChapters.empty() || menuChapters.back() != at) menuChapters.push_back(at);
-      }
+    // Each entry is a read of the card, once for a book. Marks need 4 px each, else they
+    // would be one black line: of chapters that are nearer to each other, the first one.
+    constexpr int kMostReads = 200;
+    const uint32_t startMs = millis();
+    const int nearest = 4000 / std::max(1, renderer.getScreenWidth() - 40);  // 4 px in permille
+    for (int i = 0; i < items && i < kMostReads; ++i) {
+      const int spine = epub->getTocItem(i).spineIndex;
+      if (spine < 0) continue;
+      const auto at = static_cast<uint16_t>(epub->calculateProgress(spine, 0) * 1000.0f + 0.5f);
+      if (menuChapters.empty() || at >= menuChapters.back() + nearest) menuChapters.push_back(at);
     }
+    LOG_DBG("ERS", "Reader menu: %d entries, %u marks, %lu ms", items, static_cast<unsigned>(menuChapters.size()), millis() - startMs);
   }
   model.chapter = currentChapterTitle();
   const ChapterPosition position = chapterPosition();
