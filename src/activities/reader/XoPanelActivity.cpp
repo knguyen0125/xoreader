@@ -575,10 +575,7 @@ void XoPanelActivity::drawStrip() {
   if (kind_ == Kind::Clip) {
     snprintf(hint, sizeof(hint), "%s", started_ ? tr(STR_CLIP_TO) : tr(STR_CLIP_FROM));
   } else if (SETTINGS.holdActions != 0) {
-    // The number of the button that is Confirm: the reader can exchange them.
-    const auto at = mappedInput.mapLabels("", "x", "", "");
-    const int number = at.btn1[0] != 0 ? 1 : at.btn2[0] != 0 ? 2 : at.btn3[0] != 0 ? 3 : 4;
-    snprintf(hint, sizeof(hint), tr(STR_HOLD_SWITCHES), number);
+    snprintf(hint, sizeof(hint), tr(STR_HOLD_SWITCHES), tr(STR_OPEN));  // the name on the button
   }
   const int hintWidth = renderer.getTextWidth(SMALL_FONT_ID, hint);
   if (hint[0] != 0 && x + hintWidth + 2 * kPad <= width) {

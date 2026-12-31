@@ -14,12 +14,10 @@
 #include "BookmarkEntry.h"
 #include "ChapterPosition.h"
 #include "ClipSelectionActivity.h"
-#include "EpubReaderMenuActivity.h"
 #include "LinkNoteTitle.h"
 #include "ProgressMapper.h"
 #include "ReaderActivity.h"
-#include "ReaderToolbarUi.h"
-#include "components/OptionPopup.h"
+#include "XoReaderMenu.h"
 
 #if XO_ENGINE
 #include "XoReaderBook.h"
@@ -74,53 +72,22 @@ class EpubReaderActivity final : public ReaderActivity {
   unsigned long bookmarkMessageTime = 0UL;
   bool pendingReadFolderMove = false;
 
-  // Toolbar reader menu (SETTINGS.readerMenuStyle == READER_MENU_TOOLBAR): drawn
-  // over the page instead of pushing the full-screen list menu. Select opens the
-  // Toolbar; its tools open the Contents/Text/More bottom-sheet panels.
-  enum class Overlay { None, Toolbar, Contents, Text, More };
-  // Written by the loop task and read by the render task, which paints the
-  // overlay as soon as it sees it open.
-  std::atomic<Overlay> overlay{Overlay::None};
-  int focusedTool = 0;  // toolbar tool focus: 0=Contents, 1=Text, 2=More
-  int panelIndex = 0;   // selected row within the active panel
-  // Panel list navigation: a tap steps one row, a hold jumps PANEL_HOLD_STEP rows in one go
-  // (a contents list runs to hundreds of chapters). One jump per hold, not a repeat -- every
-  // step repaints the panel, so repeating is bounded by the e-ink refresh anyway and reads as
-  // sluggish. True once a hold has jumped, so the release that ends it is swallowed.
-  static constexpr unsigned long PANEL_HOLD_MS = 1500;
-  static constexpr int PANEL_HOLD_STEP = 10;
-  bool panelHoldJumped = false;
-  // Whether the panel draws its cursor row. Button boards always do; touch
-  // boards only once a button has moved it, so a tapped row is not left inverted.
-  bool panelCursorShown = false;
-  // FreeInkUI chrome + tap targets for the overlay; created when it opens,
-  // released when it closes.
-  std::unique_ptr<ReaderToolbarUi> toolbarUi;
-  // Modal option picker over the panel (same component the Settings screens
-  // use), for enum rows: font size / line spacing / alignment / orientation /
-  // auto page turn. Toggle rows stay one-tap toggles, as in Settings.
-  OptionPopup overlayPopup;
-  // True while a clean-page snapshot (renderer.storeBwBuffer) backs the open
-  // overlay, letting panel->toolbar steps restore the page without a full
-  // re-render. Discarded on close / whenever the page under the overlay changes.
-  bool overlayPageStored = false;
-  // Counts the overlay paints renderBook() makes after rendering a page. It
-  // tells openOverlay() that the render task painted the overlay it was
-  // opening while it waited for the RenderLock.
-  std::atomic<uint32_t> overlayPaintsAfterRender{0};
+  // The reader menu, drawn over the page (XoReaderMenu). Written by the loop
+  // task, read by the render task, which draws it over the next page.
+  std::atomic<bool> menuOpen{false};
+  int menuToc = -1;  // the chapter that the menu goes to, until its page is there
+  std::vector<uint16_t> menuChapters;  // where the chapters start, permille of the book
+  bool menuChaptersRead = false;
   // A background build step lent the framebuffer: it came back white while the panel still shows the
   // page. Until renderBook() redraws, nothing may be painted straight onto it. Set by the loop task,
   // cleared by the render task.
   std::atomic<bool> pageBufferStale{false};
-  // True while a deferred overlay chrome refresh (pushOverlayRefresh) may still
+  // True while the refresh of the menu (pushOverlayRefresh) may still
   // be running on the panel. settleOverlayRefresh() must run before the
   // framebuffer is touched or another differential refresh is pushed.
   bool overlayRefreshPending = false;
   void pushOverlayRefresh();
   void settleOverlayRefresh();
-  int autoTurnOption = 0;  // current auto page-turn rate index (More panel)
-  std::vector<EpubReaderMenuActivity::MenuItem> moreItems;
-  EpubReaderMenuActivity::MenuAction selectedMenuAction = EpubReaderMenuActivity::MenuAction::SELECT_CHAPTER;
 
   // Footnote support
   std::vector<FootnoteEntry> currentPageFootnotes;
@@ -174,7 +141,7 @@ class EpubReaderActivity final : public ReaderActivity {
   bool makeRoomForChapterBuild();
   static constexpr uint32_t BUILD_ROOM_WAIT_MS = 5000;
   static constexpr uint32_t BUILD_ROOM_STEP_MS = 50;
-  bool inputOverPage() const override { return overlay != Overlay::None || ReaderActivity::inputOverPage(); }
+  bool inputOverPage() const override { return menuOpen || ReaderActivity::inputOverPage(); }
   // "Connecting Bluetooth…" or "Bluetooth failed" in place of the status bar title.
   mutable LinkNoteTitle linkNoteTitle;
   static constexpr size_t RENDER_MIN_FREE_HEAP = 24 * 1024;
@@ -190,7 +157,7 @@ class EpubReaderActivity final : public ReaderActivity {
   void rememberCurrentContentOffset();
   bool saveProgress(int spineIndex, int currentPage, int pageCount);
   void jumpToPercent(int percent);
-  void onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction action);
+  void runMenuAction(xoReaderMenu::Action action);
   int currentTocIndex() const;
   // The table of contents' entry for titles: of the page, when the chapter file has more than one.
   int titleTocIndex() const;
@@ -200,30 +167,17 @@ class EpubReaderActivity final : public ReaderActivity {
   ChapterPosition chapterPosition() const;
   int bookPercentFor(const ChapterPosition& position) const;
   void openReaderMenu();
-  // Toolbar reader menu (see Overlay above).
-  bool usesToolbarMenu() const;
-  void openOverlay(Overlay target);
-  void openTextFromTiles();
-  void closeOverlayToPage();
-  void discardOverlayPage();
-  void handleOverlayInput();
-  void renderOverlay();
+  void closeReaderMenu();
+  void handleReaderMenu();
+  void paintReaderMenu();  // with the RenderLock
+  void openContents();
+  void openOptions();
+  void goToTocEntry(int index);
+  bool canSync() const;
   std::string currentChapterTitle() const;
-  // Text panel rows (font, size, line spacing, alignment, focus reading).
-  std::string textRowName(int row) const;
-  std::string textRowValue(int row) const;
-  void showTextRowPopup(int row);
-  // Persist + re-paginate + re-render under the open panel (live preview).
-  void applyTextSettingLive();
-  void paintOverlayPopup();
   // Persist the reader text settings, (re)load the selected SD font, and
   // re-paginate the current chapter so changes apply without re-opening the book.
   void applyReaderTextSettings();
-  // More panel rows.
-  void buildMoreActions();
-  std::string moreRowName(int row) const;
-  std::string moreRowValue(int row) const;
-  void activateMoreRow(int row);
   void openFootnoteSelect(bool reopenMenuOnCancel);
   bool pageHasFootnotes() const;
   void openDictionaryWordSelect();
@@ -233,7 +187,6 @@ class EpubReaderActivity final : public ReaderActivity {
   void startClipSelection(int initialX = -1, int initialY = -1,
                           ClipSelectionActivity::Mode mode = ClipSelectionActivity::Mode::Clip);
   int clippingAtPoint(const Page& page, int x, int y) const;
-  void openClippings();
   void applyProgressChange(const ProgressChangeResult& progress);
   bool launchKOReaderSync();
   unsigned long confirmLongPressThreshold() const;

@@ -129,12 +129,13 @@ void UiTabListActivity::buildTabBar(UiScreen& screen) {
     tabProps.contentInset = fui::Insets{2, 0, 2, 0};
   } else {
     tabProps.text = screen.theme().smallText;
-    tabProps.gap = static_cast<int16_t>(metrics.tabSpacing);
+    tabProps.gap = tabGap >= 0 ? tabGap : static_cast<int16_t>(metrics.tabSpacing);
     // Unfocused state: no bottom inset, so the pill (and the 2px selected
     // underline drawn along its bottom edge) reaches the band's 1px divider —
     // legacy Lyra drew the underline sitting on that rule, not floating above.
     tabProps.tabInset = tabsFocused ? fui::Insets{2, 4, 4, 4} : fui::Insets{2, 4, 0, 4};
     tabProps.contentInset = fui::Insets{2, 0, 2, 0};
+    if (tabGap >= 0) tabProps.tabInset.left = tabProps.tabInset.right = 1;
   }
   const int16_t tabLineHeight = screen.target().lineHeight(tabProps.text.font);
   const int16_t preferredTabHeight =
@@ -194,7 +195,7 @@ void UiTabListActivity::buildTabBar(UiScreen& screen) {
   // Leave space on both sides of the tab labels and selection highlights.
   // Draw the line below the tabs across the full background width.
   const auto divider = static_cast<int16_t>(std::max(1, metrics.headerUnderlineSize));
-  const auto side = static_cast<int16_t>(metrics.contentSidePadding);
+  const auto side = tabSide >= 0 ? tabSide : static_cast<int16_t>(metrics.contentSidePadding);
   const fui::Rect slotsRect{static_cast<int16_t>(contentTabRect.x + side), tabRect.y,
                             static_cast<int16_t>(contentTabRect.width - 2 * side),
                             static_cast<int16_t>(tabRect.height - divider)};

@@ -83,6 +83,12 @@ class MappedInputManager {
   bool suppressPowerAfterRestart() const { return isPowerHeld() && powerButtonInput.suppressesHold(); }
   bool injectRemoteClick(RemoteButton button);
 #if XO_ENGINE && defined(CROSSPOINT_SERIAL_TEST_HOOKS)
+  // One press of a button of the device itself, for one pass of the main loop.
+  bool injectTestPress(const Button button) {
+    testButton_ = button;
+    if (button == Button::Power) powerSingleClickFrame = true;
+    return testPressed_ = true;
+  }
   bool injectTestHold() { return remoteHold_ = injectRemoteClick(RemoteButton::Confirm); }  // a long press
 #endif
   bool hasRemoteClick() const { return remoteInput.button != RemoteButton::None; }
@@ -189,6 +195,9 @@ class MappedInputManager {
   mutable RemoteButtonInput remoteInput;
 #if XO_ENGINE && defined(CROSSPOINT_SERIAL_TEST_HOOKS)
   mutable bool remoteHold_ = false;
+  mutable bool testPressed_ = false;
+  Button testButton_ = Button::Back;
+  bool testHas(Button button) const;
 #endif
   mutable HomeButtonInput homeButtonInput;
   mutable PowerButtonInput powerButtonInput;

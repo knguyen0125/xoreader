@@ -799,13 +799,6 @@ void setup() {
             (BoardConfig::isX4Pro() || BoardConfig::isX4Classic()) ? "DOWN" : "UP");
   }
 
-  // Touch boards default the reader menu to the toolbar overlay instead of the
-  // full-screen list. Seeded before the load: fromJson() falls back to the
-  // in-memory value only when the file carries no readerMenuStyle key, so a
-  // user's saved choice (either style) still wins.
-  if (gpio.hasTouch()) {
-    SETTINGS.readerMenuStyle = CrossPointSettings::READER_MENU_TOOLBAR;
-  }
   SETTINGS.loadFromFile();
   // Push the saved timezone's POSIX rule into the clock (migrating the legacy
   // UTC-offset setting on first boot after the update).
@@ -1103,9 +1096,15 @@ void loop() {
                                     : key == "PREV"  ? RemoteButton::Previous
                                                      : RemoteButton::None;
 #if XO_ENGINE
-        // CMD:KEY HOLD: a long press of Confirm.
+        // CMD:KEY HOLD: a long press of Confirm. UP, DOWN, LEFT, RIGHT, POWER: a press of this button.
         const bool accepted =
-            key == "HOLD" ? mappedInputManager.injectTestHold() : mappedInputManager.injectRemoteClick(button);
+            key == "HOLD"    ? mappedInputManager.injectTestHold()
+            : key == "UP"    ? mappedInputManager.injectTestPress(MappedInputManager::Button::Up)
+            : key == "DOWN"  ? mappedInputManager.injectTestPress(MappedInputManager::Button::Down)
+            : key == "LEFT"  ? mappedInputManager.injectTestPress(MappedInputManager::Button::Left)
+            : key == "RIGHT" ? mappedInputManager.injectTestPress(MappedInputManager::Button::Right)
+            : key == "POWER" ? mappedInputManager.injectTestPress(MappedInputManager::Button::Power)
+                             : mappedInputManager.injectRemoteClick(button);
 #else
         const bool accepted = mappedInputManager.injectRemoteClick(button);
 #endif

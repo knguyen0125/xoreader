@@ -18,6 +18,7 @@ void MappedInputManager::update(const bool deferHomeButtonAction) const {
   remoteInput.reset();
 #if XO_ENGINE && defined(CROSSPOINT_SERIAL_TEST_HOOKS)
   remoteHold_ = false;
+  testPressed_ = false;
 #endif
   gpio.update();
   const bool powerHeld = gpio.isPressed(HalGPIO::BTN_POWER);
@@ -459,7 +460,21 @@ bool MappedInputManager::injectRemoteClick(const RemoteButton button) {
   return remoteInput.click(button);
 }
 
+#if XO_ENGINE && defined(CROSSPOINT_SERIAL_TEST_HOOKS)
+bool MappedInputManager::testHas(const Button button) const {
+  if (!testPressed_) return false;
+  if (button == testButton_) return true;
+  const bool next = testButton_ == Button::Down || testButton_ == Button::Right;
+  const bool previous = testButton_ == Button::Up || testButton_ == Button::Left;
+  return (next && (button == Button::NavNext || button == Button::PageForward)) ||
+         (previous && (button == Button::NavPrevious || button == Button::PageBack));
+}
+#endif
+
 bool MappedInputManager::wasPressed(const Button button) const {
+#if XO_ENGINE && defined(CROSSPOINT_SERIAL_TEST_HOOKS)
+  if (testHas(button)) return true;
+#endif
   if (button == Button::Confirm && remoteInput.button == RemoteButton::Confirm) return true;
   if (button == Button::Back && remoteInput.button == RemoteButton::Back) return true;
   if ((button == Button::NavNext || button == Button::Right) && remoteInput.button == RemoteButton::Next) return true;
@@ -474,6 +489,9 @@ bool MappedInputManager::wasPressed(const Button button) const {
 }
 
 bool MappedInputManager::wasReleased(const Button button) const {
+#if XO_ENGINE && defined(CROSSPOINT_SERIAL_TEST_HOOKS)
+  if (testHas(button)) return true;
+#endif
   if (button == Button::Power && CrossPointSettings::hasPowerDoubleClick() &&
       SETTINGS.doublePwrBtn != CrossPointSettings::IGNORE) {
     return false;  // Classified clicks are dispatched once through homeAction.
