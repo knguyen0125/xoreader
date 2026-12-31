@@ -25,6 +25,12 @@ constexpr int kBarHeight = 24;
 
 bool portrait(const GfxRenderer& renderer) { return renderer.getOrientation() == GfxRenderer::Portrait; }
 
+// Where the text of a list row starts: the title of a list stands on the same line.
+int textSide() {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  return metrics.listInset + metrics.listSidePadding;
+}
+
 // The buttons are in the menu itself in portrait. In the other orientations the
 // physical ones are at another edge: the usual hints show them.
 int buttonsHeight(const GfxRenderer& renderer) {
@@ -113,7 +119,7 @@ void draw(GfxRenderer& renderer, const MappedInputManager& input, const Model& m
   }
 }
 
-int sheetTitleHeight(const GfxRenderer& renderer) { return kLine + kGap + renderer.getLineHeight(UI_12_FONT_ID) + 6; }
+int sheetTitleHeight(const GfxRenderer& renderer) { return kLine + kGap + renderer.getLineHeight(UI_12_FONT_ID) + 10; }
 
 void drawSheet(GfxRenderer& renderer, const int top, const size_t chapter, const uint32_t page, const char* title,
                const char* right) {
@@ -131,7 +137,7 @@ void drawSheet(GfxRenderer& renderer, const int top, const size_t chapter, const
   renderer.fillRect(0, top, width, height - top, false);
   if (top > 0) renderer.fillRect(0, top, width, kLine, true);
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
-  const int y = (top > 0 ? top : safe.y) + kLine + kGap, left = safe.x + kSide, end = safe.x + safe.width - kSide;
+  const int y = (top > 0 ? top : safe.y) + kLine + kGap, left = safe.x + textSide(), end = safe.x + safe.width - textSide();
   renderer.drawText(UI_12_FONT_ID, left, y, title, true, EpdFontFamily::BOLD);
   if (right[0] != 0) {
     const int dy = renderer.getFontAscenderSize(UI_12_FONT_ID) - renderer.getFontAscenderSize(UI_10_FONT_ID);

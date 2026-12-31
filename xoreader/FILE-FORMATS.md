@@ -46,6 +46,8 @@ The Library has four files in `/.crosspoint/xo/`. The headers in `lib/XoLibrary/
 | `books.bin` | The details of all books, in the sequence of CrossPoint's `library.idx`: the ones in the book, and the ones that show (`XoBooks.h`) | One `library.idx`. A book with the same path, size and time is not read again. |
 | `lists.bin` | The sorted rows of the tabs Author, Series and Name (`XoLists.h`) | One `books.bin` and the sort settings |
 | `shelf.bin` | 16 bytes for each opened book: path hash, progress in %, check sum (`XoShelf.h`). A record changes in its place and never lies in two sectors, so this file needs no temporary name. | A record: while its sum is correct. |
+| `stats.bin` | How long the reader read: totals in the first 512 bytes, then 16 bytes for each book (`XoStats.h`) | Always. **No program can make it again: do not delete it.** |
+| `chapter.txt` | The path of the book that was open last, and its chapter, for the first screen | Until the next book |
 | `corrections.jsonl` | What the reader changed with "Edit Details": plain text, one JSON object on each line (`XoCorrections.h`) | Always. **No program can make it again: do not delete it.** |
 
 `<chapter>` has at least 4 digits and counts from 0. The digit of `x0` to `x7` is the last hexadecimal digit of the name, modulo 8. The digit of `i0` to `i7` is the hash modulo 8. The names are short on purpose: a search in a folder reads it from its start, and a name of more than 8.3 characters takes more entries. `sim/core/cache_names.h` has the rules.

@@ -32,6 +32,7 @@ XoOptionsActivity::XoOptionsActivity(GfxRenderer& renderer, MappedInputManager& 
   rows_.push_back(Row::Orientation);
   rows_.push_back(Row::AutoTurn);
   if (bleturner::status().compiledIn && SETTINGS.ble.peerAddr[0] != '\0') rows_.push_back(Row::Bluetooth);
+  rows_.push_back(Row::GoTo);
   if (canSync) rows_.push_back(Row::Sync);
   rows_.push_back(Row::Prepare);
   rows_.push_back(Row::Settings);
@@ -69,6 +70,7 @@ void XoOptionsActivity::activateIndex(const int index) {
   switch (rows_[static_cast<size_t>(index)]) {
     case Row::Text: close(static_cast<int>(Action::TextSettings)); return;
     case Row::Select: close(static_cast<int>(Action::SelectText)); return;
+    case Row::GoTo: close(static_cast<int>(Action::GoToPercent)); return;
     case Row::Sync: close(static_cast<int>(Action::Sync)); return;
     case Row::Prepare: close(static_cast<int>(Action::PrepareBook)); return;
     case Row::Settings: close(static_cast<int>(Action::ReaderSettings)); return;
@@ -145,7 +147,7 @@ void XoOptionsActivity::buildScreen(UiScreen& screen) {
       item.sectionHeading = tr(STR_SECTION_SCREEN);
       screenDone = true;
     }
-    if (!bookDone && row >= Row::Sync) {
+    if (!bookDone && row >= Row::GoTo) {
       item.sectionHeading = tr(STR_SECTION_BOOK);
       bookDone = true;
     }
@@ -176,6 +178,7 @@ void XoOptionsActivity::buildScreen(UiScreen& screen) {
         item.label = tr(STR_BT_PAGE_TURNER);
         GUI.setCheckboxRow(item, SETTINGS.ble.enabled);
         break;
+      case Row::GoTo: item.label = tr(STR_GO_TO_PERCENT); break;
       case Row::Sync: item.label = tr(STR_SYNC_PROGRESS); break;
       case Row::Prepare: item.label = tr(STR_PREPARE_CHAPTERS); break;
       case Row::Settings: item.label = tr(STR_READER_SETTINGS); break;

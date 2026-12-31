@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds the fonts in the firmware: Noto Sans (upright, italic; every weight from
-# 300 to 900) and Noto Sans Mono for code, with the letters below.
+# 300 to 900) and Noto Sans Mono for code, with the letters below. Some arrows
+# come from Noto Sans Math (google/fonts, ofl/notosansmath), as noto-sans-math.ttf.
 #
 #   scripts/build-builtin-font.sh          writes fonts/builtin/*.ttf
 #   scripts/build-builtin-font.sh --check  fails when they are not current
@@ -10,7 +11,7 @@ set -e
 cd "$(dirname "$0")/.."
 SRC=out/font-sources; PY=out/font-venv/bin/python; TO=fonts/builtin
 [ "$1" = --check ] && TO=$(mktemp -d)
-for f in noto-sans noto-sans-italic noto-sans-mono; do
+for f in noto-sans noto-sans-italic noto-sans-mono noto-sans-math; do
   [ -f "$SRC/$f.ttf" ] || { echo "   NOT TESTED: no $SRC/$f.ttf. fonts/build.sh XO-NotoSans downloads it"; exit 0; }
 done
 [ -x "$PY" ] || uv venv -q out/font-venv
@@ -28,6 +29,11 @@ make_font() { # source, axes, letters, name
 }
 make_font noto-sans "wdth=100 wght=300:900" "$LETTERS" "NotoSans.ttf"
 make_font noto-sans-italic "wdth=100 wght=300:900" "$LETTERS" "NotoSans-Italic.ttf"
+# Arrows that books use in notes: Noto Sans has none of them.
+SIGNS="U+21A9,U+21AA,U+21B5,U+21BA,U+21D1"
+for f in NotoSans NotoSans-Italic; do
+  "$PY" scripts/add-signs.py "$TO/$f.ttf" "$SRC/noto-sans-math.ttf" "$SIGNS" "$W/$f-signs.ttf" && mv "$W/$f-signs.ttf" "$TO/$f.ttf"
+done
 make_font noto-sans-mono "wdth=70 wght=400:700" "U+0020-007E" "NotoSansMono.ttf"
 rm -rf "$W"
 if [ "$1" = --check ]; then

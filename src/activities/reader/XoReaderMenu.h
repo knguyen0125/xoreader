@@ -17,6 +17,7 @@ namespace xoReaderMenu {
 enum class Action : uint8_t {
   TextSettings,
   SelectText,
+  GoToPercent,
   Sync,
   PrepareBook,
   ReaderSettings,

@@ -21,7 +21,7 @@ class XoOptionsActivity final : public UiListActivity {
   bool acceptsRemoteInput() const override { return routingReady(); }
 
  private:
-  enum class Row : uint8_t { Text, Select, Night, Orientation, AutoTurn, Bluetooth, Sync, Prepare, Settings };
+  enum class Row : uint8_t { Text, Select, Night, Orientation, AutoTurn, Bluetooth, GoTo, Sync, Prepare, Settings };
 
   int listCount() const override { return static_cast<int>(rows_.size()); }
   void buildScreen(UiScreen& screen) override;

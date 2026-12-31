@@ -14,6 +14,9 @@ class ReaderSession {
   int64_t startTime() const { return startEpoch; }
   int64_t endTime() const { return startEpoch > 0 ? startEpoch + duration : 0; }
   uint32_t durationSeconds() const { return duration; }
+  // XOReader: the same without a clock. The progress of the pages that were read in this time.
+  uint32_t activeSeconds() const { return active; }
+  uint16_t gainedBp() const { return gained; }
   uint16_t startProgressBp() const { return startProgress; }
   uint16_t endProgressBp() const { return endProgress; }
 
@@ -24,6 +27,8 @@ class ReaderSession {
   int64_t anchorEpoch = 0;
   int64_t startEpoch = 0;
   uint32_t duration = 0;
+  uint32_t active = 0;
+  uint16_t gained = 0;
   uint16_t anchorProgress = 0;
   uint16_t startProgress = 0;
   uint16_t endProgress = 0;

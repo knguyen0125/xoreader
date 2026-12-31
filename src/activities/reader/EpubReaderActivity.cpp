@@ -42,6 +42,7 @@
 #include "DictionaryWordSelectActivity.h"
 #include "EpubReaderActivity.h"
 #include "EpubReaderFootnoteSelectActivity.h"
+#include "EpubReaderPercentSelectionActivity.h"
 #include "EpubReaderUtils.h"
 #include "KOReaderCredentialStore.h"
 #include "KOReaderSyncActivity.h"
@@ -406,6 +407,10 @@ void EpubReaderActivity::openReaderMenu() {
 void EpubReaderActivity::closeReaderMenu() {
   mappedInput.resetHomeButtonInput();
   menuOpen = false;
+  {
+    RenderLock lock;
+    settleOverlayRefresh();
+  }
   requestUpdate();  // the page without the menu
 }
 
@@ -970,6 +975,8 @@ void EpubReaderActivity::loop() {
     showFontDamagedMessage = false;
     requestUpdate();
   }
+
+  if (bookmarkTick()) return;
 
   // The reader menu has all input while it shows, before the automatic page turn.
   if (menuOpen) {
@@ -2647,7 +2654,7 @@ void EpubReaderActivity::renderStatusBar() const {
   }
 
 #if XO_ENGINE
-  drawFoldXo();
+  drawRibbonXo();
   const bool bookmarkSign = false;
 #else
   const bool bookmarkSign = currentPageBookmarked;
@@ -2657,16 +2664,22 @@ void EpubReaderActivity::renderStatusBar() const {
 }
 
 #if XO_ENGINE
-// A page with a bookmark has a folded corner. It ends before the corner of the
-// text, so it never covers a letter, with any margin.
-void EpubReaderActivity::drawFoldXo() const {
+// A page with a bookmark has a ribbon at its right edge. It lies in the margin,
+// so it never covers a letter, and it is long: the glass of the X4 has round
+// corners, which hide a mark in the corner itself (Human, 2026-12-31).
+void EpubReaderActivity::drawRibbonXo() const {
   if (!currentPageBookmarked) return;
+  constexpr int kLength = 72, kMost = 14;
   int top, right, bottom, left;
   renderer.getOrientedViewableTRBL(&top, &right, &bottom, &left);
-  const int size = std::min(top + right + 2 * SETTINGS.screenMargin, 40) - 2, width = renderer.getScreenWidth();
+  const int width = std::clamp(right + SETTINGS.screenMargin - 2, 3, kMost), x = renderer.getScreenWidth() - width;
   // The gray planes of a page in gray levels have zero bits where the first frame stays as it is.
   const bool ink = renderer.getRenderMode() == GfxRenderer::BW || renderer.grayPlanesAreAbsolute();
-  for (int y = 0; y < size; ++y) renderer.fillRect(width - size + y, y, size - y, 1, ink);
+  renderer.fillRect(x, 0, width, kLength, ink);
+  for (int i = 0; i < width / 2; ++i) {  // its end: two points
+    renderer.fillRect(x, kLength + i, width / 2 - i, 1, ink);
+    renderer.fillRect(x + width - (width / 2 - i), kLength + i, width / 2 - i, 1, ink);
+  }
 }
 #endif
 
@@ -2747,7 +2760,7 @@ void EpubReaderActivity::paintReaderMenu() {
     book->showLinesBetween(0, 0);
     updateBookmarkFlag();
     model.bookmarked = currentPageBookmarked;
-    drawFoldXo();
+    drawRibbonXo();
   }
 #endif
   xoReaderMenu::draw(renderer, mappedInput, model);
@@ -2787,8 +2800,16 @@ void EpubReaderActivity::handleReaderMenu() {
   if (mappedInput.wasReleased(Button::Confirm)) {
     openContents();
   } else if (mappedInput.wasReleased(Button::Left)) {
+    // The page shows its ribbon at once. To find the place in the chapter takes up to
+    // some seconds in a long one: that comes after it (bookmarkTickXo).
     menuOpen = false;
-    addBookmark();  // the page shows it with its folded corner
+    {
+      RenderLock lock;
+      settleOverlayRefresh();  // with the menu still in the frame buffer: else it stays on the glass
+      bookmarkSoon = !currentPageBookmarked;
+      bookmarkAskedMs = millis();
+    }
+    requestUpdate();
   } else if (mappedInput.wasReleased(Button::Right)) {
     openOptions();
   }
@@ -2803,7 +2824,7 @@ void EpubReaderActivity::openContents() {
     toc = currentTocIndex();
   }
   auto contents = makeUniqueNoThrow<XoContentsActivity>(
-      renderer, mappedInput, epub, toc, bookPercentFor(chapterPosition()), static_cast<size_t>(currentSpineIndex),
+      renderer, mappedInput, epub, toc, static_cast<size_t>(currentSpineIndex),
       static_cast<uint32_t>(section ? section->currentPage : 0));
   if (!contents) return;
   startActivityForResult(std::move(contents), [this](const ActivityResult& result) {
@@ -2820,8 +2841,6 @@ void EpubReaderActivity::openContents() {
       nextPageNumber = 0;
       section.reset();
       requestUpdate();
-    } else if (const auto* percent = std::get_if<PercentResult>(&result.data)) {
-      jumpToPercent(percent->percent);
     } else if (const auto* place = std::get_if<ProgressChangeResult>(&result.data)) {
       applyProgressChange(*place);
     }
@@ -2872,6 +2891,15 @@ void EpubReaderActivity::runMenuAction(const xoReaderMenu::Action action) {
       startActivityForResult(std::move(settings), [this](const ActivityResult&) {
         applyReaderTextSettings();
         requestUpdate();
+      });
+      break;
+    }
+    case Action::GoToPercent: {
+      auto dialog = makeUniqueNoThrow<EpubReaderPercentSelectionActivity>(renderer, mappedInput, bookPercentFor(chapterPosition()));
+      if (!dialog) break;
+      startActivityForResult(std::move(dialog), [this](const ActivityResult& result) {
+        if (result.isCancelled) requestUpdate();
+        else jumpToPercent(std::get<PercentResult>(result.data).percent);
       });
       break;
     }
@@ -3038,7 +3066,20 @@ void EpubReaderActivity::loadCachedBookmarks() {
   updateBookmarkFlag();
 }
 
-void EpubReaderActivity::addBookmark() {
+// The bookmark that the page shows already is saved now. True: the loop waits for the page.
+bool EpubReaderActivity::bookmarkTick() {
+  if (!bookmarkSoon.has_value()) return false;
+  if (section && (RenderLock::peek() || lastRenderCompleteMs < bookmarkAskedMs) && millis() - bookmarkAskedMs < 5000) {
+    const auto turn = ReaderUtils::detectPageTurn(mappedInput);  // a press waits
+    if (turn.prev || turn.next) pendingManualTurn = queueTurn(pendingManualTurn, turn.next);
+    return true;
+  }
+  bookmarkSoon.reset();
+  addBookmark(/*show=*/false);
+  return false;
+}
+
+void EpubReaderActivity::addBookmark(const bool show) {
   if (!section || !epub) return;
   LOG_DBG("ERS", "Toggle bookmark at spine %d, page %d", currentSpineIndex, section ? section->currentPage : -1);
   int currentPage;
@@ -3107,7 +3148,7 @@ void EpubReaderActivity::addBookmark() {
   if (!BookmarkFile::save(epub->getPath(), cachedBookmarks)) {
     LOG_ERR("ERS", "Failed to save bookmarks");
   }
-  requestUpdate();
+  if (show) requestUpdate();
 }
 
 bool EpubReaderActivity::bookmarkIsHere(const BookmarkEntry& bookmark, const int page, const int pageCount) const {
@@ -3123,6 +3164,10 @@ bool EpubReaderActivity::bookmarkIsHere(const BookmarkEntry& bookmark, const int
 }
 
 void EpubReaderActivity::updateBookmarkFlag() {
+  if (bookmarkSoon.has_value()) {
+    currentPageBookmarked = *bookmarkSoon;
+    return;
+  }
   if (!section || !epub || cachedBookmarks.empty()) {
     currentPageBookmarked = false;
     return;

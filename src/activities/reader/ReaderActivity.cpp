@@ -131,6 +131,7 @@ void ReaderActivity::onExit() {
     const ScreenshotInfo info = getScreenshotInfo();
     const bool end = isAtEndOfBook();
     xoKeepPlace(bookPath, end ? 100 : info.totalPages > 0 ? (getProgressBasisPoints() + 50) / 100 : -1, info.endProgressPercent == 100);
+    if (!end) xoKeepChapter(bookPath, chapterTitleNow());
   }
   XoReaderBook::close();
   sdFontSystem.useUiScripts(renderer);
@@ -162,6 +163,9 @@ void ReaderActivity::onExit() {
 void ReaderActivity::prepareForSleep() { flushReaderSession(); }
 
 void ReaderActivity::flushReaderSession() {
+#if XO_ENGINE
+  xoReading::add(bookPath, readerSession.activeSeconds(), readerSession.gainedBp());
+#endif
   if (!readerSession.isEmitWorthy()) {
     readerSession.reset();
     return;

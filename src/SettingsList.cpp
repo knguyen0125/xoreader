@@ -215,6 +215,7 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
                           StrId::STR_LONG_PRESS_BEHAVIOR_ORIENTATION},
                          "longPressButtonBehavior", StrId::STR_CAT_CONTROLS));
 #if XO_ENGINE
+  emit(SettingInfo::Toggle(StrId::STR_STATS_ON_HOME, &CrossPointSettings::homeStats, "homeStats", StrId::STR_CAT_DISPLAY));
   emit(SettingInfo::Toggle(StrId::STR_HOLD_ACTIONS, &CrossPointSettings::holdActions, "holdActions",
                            StrId::STR_CAT_CONTROLS));
   emit(SettingInfo::Enum(StrId::STR_HOLD_TIME, &CrossPointSettings::holdTime,

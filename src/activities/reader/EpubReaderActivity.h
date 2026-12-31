@@ -192,7 +192,10 @@ class EpubReaderActivity final : public ReaderActivity {
   unsigned long confirmLongPressThreshold() const;
   void toggleAutoPageTurn(uint8_t selectedPageTurnOption);
   void loadCachedBookmarks();
-  void addBookmark();
+  void addBookmark(bool show = true);
+  bool bookmarkTick();
+  std::optional<bool> bookmarkSoon;  // the page shows it, and it is not saved yet
+  unsigned long bookmarkAskedMs = 0;
   void updateBookmarkFlag();
 
   void navigateToHref(const std::string& href, bool savePosition = false);
@@ -260,7 +263,7 @@ class EpubReaderActivity final : public ReaderActivity {
   };
   void updateTocXo(XoReaderBook& book);
   void openSelectXo(XoPanel panel);
-  void drawFoldXo() const;
+  void drawRibbonXo() const;
   std::vector<std::pair<uint32_t, uint32_t>> clippingsXo() const;  // of this chapter, as places in its text
   std::vector<XoTocEntry> xoToc;
   uint32_t xoTocSerial = 0;
@@ -294,6 +297,7 @@ class EpubReaderActivity final : public ReaderActivity {
   void beginLoanTimeSync();
   std::string getBookTitle() const override { return epub ? epub->getTitle() : ""; }
   std::string getBookAuthor() const override { return epub ? epub->getAuthor() : ""; }
+  std::string chapterTitleNow() const override { return currentChapterTitle(); }
   std::string getBookThumbBmpPath() const override { return epub ? epub->getThumbBmpPath() : ""; }
   int getProgressBasisPoints() const override;
   void renderBook() override;

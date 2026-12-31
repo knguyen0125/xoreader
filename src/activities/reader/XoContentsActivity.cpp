@@ -11,7 +11,6 @@
 #include "ClippingStore.h"
 #include "CrossPointSettings.h"
 #include "DictionaryDefinitionActivity.h"
-#include "EpubReaderPercentSelectionActivity.h"
 #include "MappedInputManager.h"
 #include "XoReaderMenu.h"
 #include "activities/util/KeyboardEntryActivity.h"
@@ -23,16 +22,12 @@
 namespace fui = freeink::ui;
 
 XoContentsActivity::XoContentsActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::shared_ptr<Epub> epub,
-                                       const int tocIndex, const int percent, const size_t chapter, const uint32_t page)
+                                       const int tocIndex, const size_t chapter, const uint32_t page)
     : UiTabListActivity("XoContents", renderer, mappedInput, /*wantsTouchLongPress=*/true),
       epub_(std::move(epub)),
       tocIndex_(tocIndex),
-      percent_(percent),
       chapter_(chapter),
-      page_(page) {
-  tabSide = 10;
-  tabGap = 2;
-}
+      page_(page) {}
 
 void XoContentsActivity::onEnter() {
   UiTabListActivity::onEnter();
@@ -46,8 +41,7 @@ int XoContentsActivity::listCount() const {
   switch (tab_) {
     case kChapters: return epub_->getTocItemsCount();
     case kBookmarks: return static_cast<int>(bookmarks_.size());
-    case kClippings: return static_cast<int>(CLIPPINGS.clippingCount());
-    default: return 1;
+    default: return static_cast<int>(CLIPPINGS.clippingCount());
   }
 }
 
@@ -55,8 +49,7 @@ const char* XoContentsActivity::tabLabel(const int tab) const {
   switch (tab) {
     case kChapters: return tr(STR_CHAPTERS);
     case kBookmarks: return tr(STR_BOOKMARKS);
-    case kClippings: return tr(STR_CLIPPINGS);
-    default: return tr(STR_GO_TO_PERCENT);
+    default: return tr(STR_CLIPPINGS);
   }
 }
 
@@ -93,17 +86,6 @@ void XoContentsActivity::activateIndex(const int row) {
     if (item.spineIndex < 0) return;  // an entry without a place in the book
     setResult(ChapterResult{item.spineIndex, item.anchor});
     finish();
-  } else if (tab_ == kPercent) {
-    auto dialog = makeUniqueNoThrow<EpubReaderPercentSelectionActivity>(renderer, mappedInput, percent_);
-    if (!dialog) return;
-    startActivityForResult(std::move(dialog), [this](const ActivityResult& result) {
-      if (result.isCancelled) {
-        requestUpdate();
-        return;
-      }
-      setResult(PercentResult{std::get<PercentResult>(result.data)});
-      finish();
-    });
   } else if (tab_ == kBookmarks) {
     const BookmarkEntry& mark = bookmarks_[static_cast<size_t>(row)];
     ProgressChangeResult to{};
@@ -139,7 +121,7 @@ void XoContentsActivity::activateIndex(const int row) {
 
 // A hold on a bookmark or a clipping.
 void XoContentsActivity::showActions(const int row) {
-  if (popup_.isActive() || row < 0 || row >= listCount() || (tab_ != kBookmarks && tab_ != kClippings)) return;
+  if (popup_.isActive() || row < 0 || row >= listCount() || tab_ == kChapters) return;
   app.clearTapFlash();
   const bool marks = tab_ == kBookmarks;
   const StrId options[] = {marks ? StrId::STR_RENAME : StrId::STR_OPEN, StrId::STR_DELETE};
@@ -207,7 +189,7 @@ bool XoContentsActivity::handleCustomInput() {
 
 bool XoContentsActivity::handleButtons() {
   using Button = MappedInputManager::Button;
-  if (SETTINGS.holdActions != 0 && ringPos() > 0 && (tab_ == kBookmarks || tab_ == kClippings) &&
+  if (SETTINGS.holdActions != 0 && ringPos() > 0 && tab_ != kChapters &&
       mappedInput.wasLongPressed(Button::Confirm, SETTINGS.holdMs())) {
     showActions(ringPos() - 1);
     return true;
@@ -277,20 +259,16 @@ void XoContentsActivity::readRows(const int first) {
       const int toc = epub_->getTocIndexForSpineIndex(mark.computedSpineIndex);
       subtitles_[i] = std::to_string(static_cast<int>(std::clamp(mark.percentage, 0.0f, 1.0f) * 100.0f + 0.5f)) + "%, " +
                       (toc >= 0 ? epub_->getTocItem(toc).title : std::string(tr(STR_UNNAMED)));
-    } else if (tab_ == kClippings) {
+    } else {
       const Clipping* clipping = CLIPPINGS.clippingAt(static_cast<size_t>(row));
       char text[clippingPreview::BUFFER_BYTES] = "";
       size_t length = 0;
       if (clipping != nullptr) CLIPPINGS.readClippingPreview(static_cast<size_t>(row), text, sizeof(text), length);
       labels_[i] = text;
       subtitles_[i] = clipping != nullptr && clipping->chapterTitle[0] != '\0' ? clipping->chapterTitle : tr(STR_CLIPPINGS);
-    } else {
-      labels_[i] = tr(STR_GO_TO);
-      subtitles_[i] = std::to_string(percent_) + "%";
     }
     item.label = labels_[i].c_str();
-    if (tab_ == kPercent) item.value = subtitles_[i].c_str();
-    else if (!subtitles_[i].empty()) item.subtitle = subtitles_[i].c_str();
+    if (!subtitles_[i].empty()) item.subtitle = subtitles_[i].c_str();
     item.actionValue = static_cast<int16_t>(row);
     items_[i] = item;
   }
@@ -329,7 +307,7 @@ void XoContentsActivity::buildScreen(UiScreen& screen) {
   props.action = ACTION_ROW;
   props.inputMask = fui::InputTouch | fui::InputLongPress;
   props.valueInset = 8;
-  if (tab_ == kBookmarks || tab_ == kClippings) {
+  if (tab_ != kChapters) {
     readRows(activeNav().top);  // the subtitles count for the height of a row
     props.items = items_;
     props.itemsWindowFirst = static_cast<uint16_t>(windowFirst_);

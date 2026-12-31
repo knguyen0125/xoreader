@@ -75,9 +75,6 @@ class UiTabListActivity : public UiListActivity {
   // with more tabs (Settings) keep the default of 0 (fill the slot).
   int16_t tabPillMaxPad = 0;
 
-  // XOReader: less than the usual space beside and between the tabs, for four long names. -1: as usual.
-  int16_t tabSide = -1, tabGap = -1;
-
  private:
   static void tabActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
 };

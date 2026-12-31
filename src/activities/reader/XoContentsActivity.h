@@ -1,7 +1,7 @@
 #pragma once
 
 // XOReader: "Contents" in the reader menu, a list over the page: the chapters,
-// the bookmarks and the clippings of the book, and "Go to %".
+// the bookmarks and the clippings of the book.
 
 #include <Epub.h>
 
@@ -13,17 +13,17 @@
 #include "activities/UiTabListActivity.h"
 #include "components/OptionPopup.h"
 
-// Result: cancelled, a ChapterResult, a ProgressChangeResult or a PercentResult.
+// Result: cancelled, a ChapterResult or a ProgressChangeResult.
 class XoContentsActivity final : public UiTabListActivity {
  public:
   XoContentsActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::shared_ptr<Epub> epub, int tocIndex,
-                     int percent, size_t chapter, uint32_t page);
+                     size_t chapter, uint32_t page);
   void onEnter() override;
   void render(RenderLock&&) override;
   bool acceptsRemoteInput() const override { return routingReady(); }
 
  private:
-  enum Tab : int { kChapters, kBookmarks, kClippings, kPercent, kTabs };
+  enum Tab : int { kChapters, kBookmarks, kClippings, kTabs };
 
   int listCount() const override;
   int tabCount() const override { return kTabs; }
@@ -51,7 +51,7 @@ class XoContentsActivity final : public UiTabListActivity {
   void close();
 
   std::shared_ptr<Epub> epub_;
-  const int tocIndex_, percent_;
+  const int tocIndex_;
   const size_t chapter_;
   const uint32_t page_;
   int tab_ = kChapters;

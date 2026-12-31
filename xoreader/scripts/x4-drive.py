@@ -22,7 +22,7 @@ opened File Transfer and "Join Network" on the X4.
 import argparse, glob, os, struct, subprocess, sys, time, zlib
 
 
-SCREENS = {b"XoEditDetails", b"XoPickName", b"SeriesNumber", b"Home", b"EpubReader", b"EpubReaderMenu", b"EpubReaderChapterSelection", b"XoPanel", b"XoContents", b"XoOptions", b"XoPrepare",
+SCREENS = {b"XoEditDetails", b"XoPickName", b"SeriesNumber", b"Home", b"EpubReader", b"EpubReaderMenu", b"EpubReaderChapterSelection", b"XoPanel", b"XoContents", b"XoOptions", b"XoStats", b"XoPrepare",
            b"Library", b"Confirmation", b"FileBrowser", b"Settings", b"SettingsList",
            b"TextSettings", b"EpubReaderClippings", b"EpubReaderBookmarks", b"DictionaryDefinition", b"QrDisplay"}
 

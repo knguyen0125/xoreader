@@ -312,6 +312,7 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t prepareAhead = PREPARE_2;
   // XOReader: a hold of a button has an action of its own (Select on a page), after this time.
   uint8_t holdActions = 1;
+  uint8_t homeStats = 1;  // the reading time on the first screen
   enum HOLD_TIME { HOLD_400 = 0, HOLD_500 = 1, HOLD_700 = 2, HOLD_1000 = 3, HOLD_1500 = 4, HOLD_TIME_COUNT };
   uint8_t holdTime = HOLD_500;
   unsigned long holdMs() const {

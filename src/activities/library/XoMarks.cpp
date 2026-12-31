@@ -42,6 +42,7 @@ void xoKeepPlace(const std::string& path, const int percent, const bool lastPage
 }
 
 void xoMarkMoved(const std::string& from, const std::string& to) {
+  xolib::Stats::move(hashOf(from), hashOf(to));
   const uint64_t hash = hashOf(from);
   ShelfMark mark;
   bool known = false;
@@ -50,6 +51,53 @@ void xoMarkMoved(const std::string& from, const std::string& to) {
   change(to, [&](ShelfMark& m) { m = mark; });
   Shelf::forget(hash);
 }
+
+namespace {
+constexpr const char* kChapterFile = "/.crosspoint/xo/chapter.txt";  // the path, then the title
+}
+
+void xoKeepChapter(const std::string& path, const std::string& title) {
+  const std::string text = path + "\n" + title;
+  if (Storage.readFile(kChapterFile) == text.c_str()) return;
+  Storage.mkdir("/.crosspoint/xo");
+  if (!Storage.writeFile(kChapterFile, text.c_str())) LOG_ERR("LIB", "chapter.txt cannot be written");
+}
+
+std::string xoChapterOf(const std::string& path) {
+  const std::string text = Storage.readFile(kChapterFile).c_str();
+  const size_t end = path.size();
+  return text.size() > end && text.compare(0, end, path) == 0 && text[end] == '\n' ? text.substr(end + 1) : std::string();
+}
+
+namespace xoReading {
+
+void add(const std::string& path, const uint32_t seconds, const uint16_t gained) {
+  if (seconds != 0 && !xolib::Stats::add(hashOf(path), seconds, gained)) LOG_ERR("LIB", "stats.bin cannot be written");
+}
+
+Times of(const std::string& path, const int percent) {
+  Times times;
+  times.totals = xolib::Stats::totals();
+  times.all = (times.totals.seconds + 30) / 60;
+  times.average = times.totals.averageMinutes();
+  if (!path.empty()) {
+    const auto book = xolib::Stats::book(hashOf(path));
+    times.book = (book.seconds + 30) / 60;
+    if (percent >= 0 && percent < 100) times.minutesLeft = book.minutesLeft(percent * 100);
+  }
+  Shelf::each([&](uint64_t, const ShelfMark& m) { times.finished += m.finished() ? 1 : 0; });
+  return times;
+}
+
+std::string text(const uint32_t minutes) {
+  char out[48];
+  if (minutes < 60) snprintf(out, sizeof(out), tr(STR_MINUTES), static_cast<int>(minutes));
+  else if (minutes >= 600 || minutes % 60 == 0) snprintf(out, sizeof(out), tr(STR_HOURS), static_cast<int>((minutes + 30) / 60));
+  else snprintf(out, sizeof(out), tr(STR_HOURS_MINUTES), static_cast<int>(minutes / 60), static_cast<int>(minutes % 60));
+  return out;
+}
+
+}  // namespace xoReading
 
 void xoForgetMark(const std::string& path) { Shelf::forget(hashOf(path)); }
 
