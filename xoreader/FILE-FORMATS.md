@@ -162,7 +162,7 @@ The data: rules, compounds (each different one once), refs (`u16` numbers of com
 
 - `ready.bin`: `u32` generation, `u32` number of the backup fonts of the book, then one bit for each chapter, the lowest bit first. 1: text and images are ready.
 - `gens.bin`: up to 32 generations as `u32`, the present one first. The pages of the others are deleted in the background.
-- `kinds.bin`: `u32` layout revision, `u32` one bit for each kind (`text/LetterKinds.h`), then 20 bytes: the kinds whose font was asked for, in this sequence, and `u8` their number. The fonts load in this sequence when the book opens.
+- `kinds.bin`: `u32` layout revision, `u32` one bit for each kind (`text/LetterKinds.h`), then 21 bytes: the kinds whose font was asked for, in this sequence, and `u8` their number. The fonts load in this sequence when the book opens.
 
 ## Unzipped files and note indexes
 

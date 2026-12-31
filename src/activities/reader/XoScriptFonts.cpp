@@ -315,6 +315,18 @@ void giveUp(const std::string& dir, const bool untilNextBook) {
 }
 
 Font fontFor(const int kind, const std::string& mainDir) {
+  if (kind == kinds::kLast) {  // the font in the firmware, when no other place has it
+    if (mainDir == xoTtf::kBuiltIn || fontFor(kinds::kOther, mainDir).dir == xoTtf::kBuiltIn ||
+        std::find(gGivenUp.begin(), gGivenUp.end(), xoTtf::kBuiltIn) != gGivenUp.end()) {
+      return {};
+    }
+    Font font;
+    font.name = "Noto Sans";
+    font.dir = xoTtf::kBuiltIn;
+    font.vector = true;
+    font.print = hashOf(font.dir) | 1u;
+    return font;
+  }
   const std::vector<std::string> names = familiesFor(kind);
   const auto made = [&](const std::string& name, bool chosen) {
     Font font;
@@ -348,7 +360,7 @@ Font fontFor(const int kind, const std::string& mainDir) {
       if (Font font = made(name, false); font.print != 0) return font;
     }
   }
-  // All other letters: at last the font in the firmware.
+  // All other letters: the font in the firmware.
   if (kind == kinds::kOther && mainDir != xoTtf::kBuiltIn && std::find(gGivenUp.begin(), gGivenUp.end(), xoTtf::kBuiltIn) == gGivenUp.end()) {
     Font font;
     font.name = "Noto Sans";

@@ -331,6 +331,13 @@ uint8_t CpFamily::memberFor(uint8_t style, uint32_t cp, bool* found) {
   used_ |= 1u << kinds::kOther;
   const auto m = static_cast<uint8_t>(memberOf(kinds::kOther));
   if (m > 0 && memberHas(m, style, inFont)) return m;
+  // The font for other languages can be one that a reader chose, without the arrow of a
+  // note (Noto Serif). The last font has the common signs.
+  if (kindPrint_[kinds::kLast] != 0) {
+    used_ |= 1u << kinds::kLast;
+    const auto last = static_cast<uint8_t>(memberOf(kinds::kLast));
+    if (last > 0 && memberHas(last, style, inFont)) return last;
+  }
   for (int k = kinds::kChinese; k <= kinds::kJapanese && kinds::isSign(inFont); ++k) {
     used_ |= 1u << k;
     const auto han = static_cast<uint8_t>(memberOf(k));
@@ -404,6 +411,7 @@ uint32_t CpFamily::kindsPrint(uint32_t kinds) const {
     h = (h ^ static_cast<uint32_t>(k)) * 16777619u;
     h = (h ^ kindPrint_[k]) * 16777619u;
     h = (h ^ (chosen_ >> k & 1)) * 16777619u;
+    if (k == freeink::book::letterKinds::kOther) h = (h ^ kindPrint_[freeink::book::letterKinds::kLast]) * 16777619u;
     if (k < freeink::book::indicText::kScripts && wordsPrint_[k] != 0) h = (h ^ wordsPrint_[k]) * 16777619u;  // other line ends
   }
   return h;

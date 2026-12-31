@@ -93,7 +93,8 @@ constexpr ScriptSample kScriptSamples[] = {
     {"zh-Hant", "人人生而自由，在尊嚴和權利上一律平等。他們賦有理性和良心。"},
     {"ja", "すべての人間は、生まれながらにして自由であり、かつ、尊厳と権利とについて平等である。"},
     {"ko", "모든 인간은 태어날 때부터 자유로우며 그 존엄과 권리에 있어 동등하다."},
-    {"el", "Όλοι οι άνθρωποι γεννιούνται ελεύθεροι. Все люди рождаются свободными. ☞ ♪ ⅔"}};
+    {"el", "Όλοι οι άνθρωποι γεννιούνται ελεύθεροι. Все люди рождаются свободными. ☞ ♪ ⅔"},
+    {"en", ""}};  // the last font has no row
 static_assert(std::size(kScriptSamples) == letterKinds::kKinds, "one text for each kind");
 
 // A font for one script only (Khmer...) is not a reading font. One with the

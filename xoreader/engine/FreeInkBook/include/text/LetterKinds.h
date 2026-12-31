@@ -25,9 +25,12 @@ constexpr uint8_t kStyleJapanese = 1u << 4;
 namespace letterKinds {
 
 // 0 to 15: the scripts of indicText. Then:
-constexpr int kChinese = 16, kJapanese = 17, kKorean = 18, kOther = 19, kKinds = 20;
+constexpr int kChinese = 16, kJapanese = 17, kKorean = 18, kOther = 19,
+              kLast = 20,  // no letters of its own: asked when no other font has a letter
+              kKinds = 21;
 constexpr const char* kNames[kKinds] = {"devanagari", "bengali", "gurmukhi", "gujarati", "oriya",   "tamil",  "telugu",  "kannada",  "malayalam", "sinhala",
-                                        "thai",       "lao",     "khmer",    "myanmar",  "hebrew",  "arabic", "chinese", "japanese", "korean",    "other"};
+                                        "thai",       "lao",     "khmer",    "myanmar",  "hebrew",  "arabic", "chinese", "japanese", "korean",    "other",
+                                        "last"};
 constexpr uint32_t kShapedFonts = 0x120000;  // + script * 0x2000 + glyph
 constexpr uint32_t kInJapanese = 0x140000;   // + character
 
