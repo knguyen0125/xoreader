@@ -2769,11 +2769,7 @@ void EpubReaderActivity::paintReaderMenu() {
 
 void EpubReaderActivity::handleReaderMenu() {
   using Button = MappedInputManager::Button;
-  // The side buttons do not jump to another chapter: nobody expects it (Human, 2026-12-31).
-  if (section && (mappedInput.wasReleased(Button::Up) || mappedInput.wasReleased(Button::Down))) {
-    openContents();
-    return;
-  }
+  // The side buttons do nothing here (Human, 2027-01-01): a chapter is chosen in Contents.
   if (mappedInput.wasReleased(Button::Back) || mappedInput.wasPowerSingleClick()) {
     closeReaderMenu();
     return;

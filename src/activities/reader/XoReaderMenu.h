@@ -2,7 +2,7 @@
 
 // XOReader: the reader menu, drawn over the lower part of the page. It shows
 // where the reader is, and what each front button does: Close, Contents,
-// Bookmark, Options. The side buttons open Contents too.
+// Bookmark, Options. The side buttons do nothing.
 
 #include <cstdint>
 #include <string>
