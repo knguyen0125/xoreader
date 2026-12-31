@@ -249,10 +249,7 @@ void XoContentsActivity::readRows(const int first) {
     if (tab_ == kChapters) {
       const auto toc = epub_->getTocItem(row);
       labels_[i] = std::string(toc.level > 1 ? (toc.level - 1) * 2 : 0, ' ') + toc.title;
-      if (row == tocIndex_) {
-        item.bold = true;
-        item.value = tr(STR_YOU_ARE_HERE);
-      }
+      item.bold = row == tocIndex_;  // the chapter of the open page
     } else if (tab_ == kBookmarks) {
       const BookmarkEntry& mark = bookmarks_[static_cast<size_t>(row)];
       labels_[i] = mark.name.empty() ? mark.summary : mark.name;

@@ -736,10 +736,11 @@ void XoLibraryActivity::buildRows(UiScreen& screen) {
   props.action = ACTION_ROW;
   props.inputMask = fui::InputTouch | fui::InputLongPress;
   props.labelText = screen.theme().bodyText;
-  props.labelText.maxLines = 2;
-  props.rowGap = std::max<int16_t>(screen.theme().listRowGap, 6);
   props.balanceWrappedLabelWithValue = false;  // a title uses all the width before "45%"
   const bool books = view() != View::Letters && view() != View::Names;
+  // All rows of a list are equally high, with an author or without one (design of 2026-12-31).
+  props.labelText.maxLines = 1;
+  if (books || tab_ == kSeries) props.rowHeight = 72;
   syncTabListViewport(screen, props);
 
   const size_t cap = static_cast<size_t>(nav.visibleRows > 0 ? nav.visibleRows : 1) + 1;

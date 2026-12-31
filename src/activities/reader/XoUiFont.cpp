@@ -25,7 +25,7 @@
 #include "XoReaderBook.h"
 #include "XoScriptFonts.h"
 #include "XoTtfFont.h"
-#include "fontIds.h"
+#include "components/UIScale.h"
 
 namespace xoUi {
 namespace {
@@ -36,9 +36,11 @@ using freeink::book::indicText::kScripts;
 constexpr struct {
   int uiFont, id;
   uint8_t pt;
-} kSizes[] = {{SMALL_FONT_ID, 0x584F5508, 8}, {UI_10_FONT_ID, 0x584F550A, 10}, {UI_12_FONT_ID, 0x584F550C, 12}};
+} kSizes[] = {{SMALL_FONT_ID, 0x584F5508, 8}, {UI_10_FONT_ID, 0x584F550A, 10}, {UI_12_FONT_ID, 0x584F550C, 12}, {UI_TITLE_FONT_ID, 0x584F550D, 13}};
 constexpr size_t kSizeCount = std::size(kSizes);
-constexpr uint32_t kPx[kSizeCount] = {(8 * 150 + 36) / 72, (10 * 150 + 36) / 72, (12 * 150 + 36) / 72};
+constexpr int kPt[kSizeCount] = {8, 10, 12, 13};
+constexpr uint32_t kPx[kSizeCount] = {(8 * 150 + 36) / 72, (10 * 150 + 36) / 72, (12 * 150 + 36) / 72, (13 * 150 + 36) / 72};
+constexpr size_t kRowSize = 2;  // the size of the rows
 constexpr uint32_t kShapedPart = freeink::book::kMaxShapedGlyph + 1u;  // glyph numbers of one script in the tokens
 constexpr uint32_t kShapedScripts = shaping::GLYPH_TOKEN_MAX_GID / kShapedPart;
 
@@ -89,14 +91,13 @@ xo::CpFamily::KindFont addKind(Letters& l, const int kind) {
   }
   if (!l.fonts.beginBackup()) return KindFont::None;
   int added = 0;
-  static constexpr int kPt[kSizeCount] = {8, 10, 12};
   if (font.vector) {
     if (auto family = xoTtf::open(font.dir, {}, *gRenderer)) {
-      added = family->addSizes(l.fonts, kPt, kSizeCount, 12, "u");
+      added = family->addSizes(l.fonts, kPt, kSizeCount, kPt[kRowSize], "u");
       l.files.push_back(std::move(family));
     }
   } else {
-    added = xoAddFontFiles(l.fonts, font.dir, [](int pt) { return pt == 8 || pt == 10 || pt == 12; }, nullptr);
+    added = xoAddFontFiles(l.fonts, font.dir, [](int pt) { return std::find(std::begin(kPt), std::end(kPt), pt) != std::end(kPt); }, nullptr);
   }
   uint32_t same = 0;
   for (int k = 0; k < kinds::kKinds; ++k) same |= xoScripts::fontFor(k, xoTtf::kBuiltIn).dir == font.dir ? 1u << k : 0u;
@@ -119,10 +120,9 @@ Letters* letters() {
   l->fonts.setMemoryLeft(freeHeap);
   l->print = xoScripts::print(xoTtf::kBuiltIn);
   auto own = xoTtf::open(xoTtf::kBuiltIn, {}, *gRenderer);
-  static constexpr int kPt[kSizeCount] = {8, 10, 12};
   std::string error;
   gFailed = true;
-  if (!own || own->addSizes(l->fonts, kPt, kSizeCount, 12, "u") == 0) return nullptr;
+  if (!own || own->addSizes(l->fonts, kPt, kSizeCount, kPt[kRowSize], "u") == 0) return nullptr;
   l->files.push_back(std::move(own));
   for (int k = 0; k < kinds::kKinds; ++k) {
     const xoScripts::Font font = xoScripts::fontFor(k, xoTtf::kBuiltIn);
@@ -296,7 +296,7 @@ void attach(GfxRenderer& renderer) {
   }
   // Clippings and definitions with HTML have the font of the menus.
   for (const int id : {NOTOSANS_12_FONT_ID, NOTOSANS_14_FONT_ID, NOTOSANS_16_FONT_ID, NOTOSANS_18_FONT_ID}) {
-    renderer.setFallbackFont(id, kSizes[kSizeCount - 1].id);
+    renderer.setFallbackFont(id, kSizes[kRowSize].id);
   }
   // Wi-Fi, the web server and the layout of a chapter ask for the memory.
   if (auto* cache = renderer.getFontCacheManager()) {

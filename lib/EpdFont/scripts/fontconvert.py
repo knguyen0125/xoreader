@@ -18,6 +18,7 @@ if hasattr(sys.stdout, 'reconfigure'):
 parser = argparse.ArgumentParser(description="Generate a header file from a font to be used with epdiy.")
 parser.add_argument("name", action="store", help="name of the font.")
 parser.add_argument("size", type=int, help="font size to use.")
+parser.add_argument("--pixels", action="store_true", help="The size is in pixels, not in points at 150 DPI.")
 parser.add_argument("fontstack", action="store", nargs='+', help="list of font files, ordered by descending priority.")
 parser.add_argument("--2bit", dest="is2Bit", action="store_true", help="generate 2-bit greyscale bitmap instead of 1-bit black and white.")
 parser.add_argument("--additional-intervals", dest="additional_intervals", action="append", help="Additional code point intervals to export as min,max. This argument can be repeated.")
@@ -36,7 +37,7 @@ GlyphProps = namedtuple("GlyphProps", ["width", "height", "advance_x", "left", "
 
 font_stack = [freetype.Face(f) for f in args.fontstack]
 is2Bit = args.is2Bit
-size = args.size
+size = args.size * 72.0 / 150.0 if args.pixels else args.size
 font_name = args.name
 load_flags = freetype.FT_LOAD_RENDER
 if args.force_autohint:
@@ -315,7 +316,10 @@ for i_start, i_end in unvalidated_intervals:
         intervals.append((start, i_end))
 
 for face in font_stack:
-    face.set_char_size(size << 6, size << 6, 150, 150)
+    if args.pixels:
+        face.set_pixel_sizes(args.size, args.size)
+    else:
+        face.set_char_size(size << 6, size << 6, 150, 150)
 
 total_size = 0
 all_glyphs = []

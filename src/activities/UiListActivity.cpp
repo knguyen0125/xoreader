@@ -241,6 +241,9 @@ void UiListActivity::syncListViewport(UiScreen& screen, fui::ListProps& props, c
   }
   props.headerText = theme.smallText;
   props.headerText.bold = true;
+  props.valueInset = 0;  // one right edge for values, boxes, "›" and the lines below headings
+  props.headerRowHeight = static_cast<int16_t>(screen.target().lineHeight(props.headerText.font) + 9);  // a selected row does not touch the line
+  props.sectionGap = 12;
 #else
   props.partialTrailingRow = true;
 #endif

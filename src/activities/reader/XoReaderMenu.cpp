@@ -10,6 +10,7 @@
 
 #include "MappedInputManager.h"
 #include "XoReaderBook.h"
+#include "components/UIScale.h"
 #include "components/UITheme.h"
 #include "components/icons/listIcons.h"
 #include "components/icons/readerToolbarIcons.h"
@@ -48,11 +49,11 @@ void drawIcon(GfxRenderer& renderer, const int which, const int x, const int y, 
     renderer.drawLine(x + 17, y + 6, x + 6, y + 17, 2, true);
     return;
   }
-  const freeink::Icon& icon = which == 1 ? icon_reader_contents_24 : which == 2 ? icon_bookmark_24 : icon_reader_more_24;
+  const freeink::Icon& icon = which == 1 ? icon_bookmark_24 : which == 2 ? icon_reader_contents_24 : icon_reader_more_24;
   fui::GfxRendererTarget target(renderer);
   target.bitmap({static_cast<int16_t>(x), static_cast<int16_t>(y), kIcon, kIcon}, fui::bitmapFromIcon(icon),
                 fui::BitmapMode::Center, fui::Paint::solid(fui::Color::Black));
-  if (which == 2 && full) {  // this page has a bookmark
+  if (which == 1 && full) {  // this page has a bookmark
     for (int row = 3; row < 21; ++row) {
       const int notch = std::max(0, (row - 15) * 6 / 5);
       renderer.fillRect(x + 5, y + row, std::max(0, 7 - notch), 1, true);
@@ -97,7 +98,7 @@ void draw(GfxRenderer& renderer, const MappedInputManager& input, const Model& m
   renderer.drawText(SMALL_FONT_ID, kSide, y, previous.c_str());
   renderer.drawText(SMALL_FONT_ID, width - kSide - renderer.getTextWidth(SMALL_FONT_ID, next.c_str()), y, next.c_str());
 
-  const char* names[] = {tr(STR_CLOSE_NOTE), tr(STR_CONTENTS), tr(STR_BOOKMARK_OPTION), tr(STR_OPTIONS)};
+  const char* names[] = {tr(STR_CLOSE_NOTE), tr(STR_BOOKMARK_OPTION), tr(STR_CONTENTS), tr(STR_OPTIONS)};
   if (!portrait(renderer)) {
     const auto labels = input.mapLabels(names[0], names[1], names[2], names[3]);
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
@@ -119,7 +120,7 @@ void draw(GfxRenderer& renderer, const MappedInputManager& input, const Model& m
   }
 }
 
-int sheetTitleHeight(const GfxRenderer& renderer) { return kLine + kGap + renderer.getLineHeight(UI_12_FONT_ID) + 10; }
+int sheetTitleHeight(const GfxRenderer& renderer) { return kLine + kGap + renderer.getLineHeight(UI_TITLE_FONT_ID) + 10; }
 
 void drawSheet(GfxRenderer& renderer, const int top, const size_t chapter, const uint32_t page, const char* title,
                const char* right) {
@@ -138,9 +139,9 @@ void drawSheet(GfxRenderer& renderer, const int top, const size_t chapter, const
   if (top > 0) renderer.fillRect(0, top, width, kLine, true);
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
   const int y = (top > 0 ? top : safe.y) + kLine + kGap, left = safe.x + textSide(), end = safe.x + safe.width - textSide();
-  renderer.drawText(UI_12_FONT_ID, left, y, title, true, EpdFontFamily::BOLD);
+  renderer.drawText(UI_TITLE_FONT_ID, left, y, title, true, EpdFontFamily::BOLD);
   if (right[0] != 0) {
-    const int dy = renderer.getFontAscenderSize(UI_12_FONT_ID) - renderer.getFontAscenderSize(UI_10_FONT_ID);
+    const int dy = renderer.getFontAscenderSize(UI_TITLE_FONT_ID) - renderer.getFontAscenderSize(UI_10_FONT_ID);
     renderer.drawText(UI_10_FONT_ID, end - renderer.getTextWidth(UI_10_FONT_ID, right), y + dy, right);
   }
 }

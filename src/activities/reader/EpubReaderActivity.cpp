@@ -2793,8 +2793,6 @@ void EpubReaderActivity::handleReaderMenu() {
   }
   if (!section) return;  // the page of another chapter comes first
   if (mappedInput.wasReleased(Button::Confirm)) {
-    openContents();
-  } else if (mappedInput.wasReleased(Button::Left)) {
     // The page shows its bookmark at once. To find the place in the chapter takes up to
     // some seconds in a long one: that comes after it (bookmarkTickXo).
     menuOpen = false;
@@ -2805,6 +2803,8 @@ void EpubReaderActivity::handleReaderMenu() {
       bookmarkAskedMs = millis();
     }
     requestUpdate();
+  } else if (mappedInput.wasReleased(Button::Left)) {
+    openContents();
   } else if (mappedInput.wasReleased(Button::Right)) {
     openOptions();
   }

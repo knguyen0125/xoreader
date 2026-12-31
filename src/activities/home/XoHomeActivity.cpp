@@ -17,6 +17,7 @@
 #include "MappedInputManager.h"
 #include "XoStatsActivity.h"
 #include "activities/library/XoMarks.h"
+#include "components/UIScale.h"
 #include "components/UITheme.h"
 #include "components/icons/blocks.h"
 #include "components/icons/library.h"
@@ -193,9 +194,9 @@ void HomeActivity::drawBook(const int top) {
 
   const int x = coverX + coverWidth + 18, textWidth = kSide + width - kPad - x;
   int y = coverY;
-  for (const auto& line : renderer.wrappedText(UI_12_FONT_ID, book_.title.c_str(), textWidth, 3, EpdFontFamily::BOLD)) {
-    renderer.drawText(UI_12_FONT_ID, x, y, line.c_str(), true, EpdFontFamily::BOLD);
-    y += renderer.getLineHeight(UI_12_FONT_ID);
+  for (const auto& line : renderer.wrappedText(UI_TITLE_FONT_ID, book_.title.c_str(), textWidth, 3, EpdFontFamily::BOLD)) {
+    renderer.drawText(UI_TITLE_FONT_ID, x, y, line.c_str(), true, EpdFontFamily::BOLD);
+    y += renderer.getLineHeight(UI_TITLE_FONT_ID);
   }
   if (!book_.author.empty()) {
     renderer.drawText(UI_10_FONT_ID, x, y + 6, renderer.truncatedText(UI_10_FONT_ID, book_.author.c_str(), textWidth).c_str());

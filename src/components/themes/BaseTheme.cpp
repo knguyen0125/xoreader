@@ -23,14 +23,21 @@
 #include "components/UIThemeTokens.h"
 #include "components/UiAppHelpers.h"
 #include "components/icons/bookmark.h"
+#include "components/icons/checkbox.h"
 #include "components/icons/cover.h"
 #include "components/icons/headerIcons.h"
 #include "fontIds.h"
 
 void BaseTheme::setCheckboxRow(freeink::ui::ListItem& item, const bool checked) {
   item.value = nullptr;
+#if XO_ENGINE
+  static const auto on = freeink::ui::bitmapFromIcon(icon_checkbox_on), off = freeink::ui::bitmapFromIcon(icon_checkbox_off);
+  item.toggle = false;
+  item.valueIcon = checked ? &on : &off;
+#else
   item.toggle = true;
   item.toggleChecked = checked;
+#endif
 }
 
 // Internal constants

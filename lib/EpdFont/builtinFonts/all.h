@@ -16,11 +16,12 @@
 #include <builtinFonts/notosans_18_bolditalic.h>
 #include <builtinFonts/notosans_18_italic.h>
 #include <builtinFonts/notosans_18_regular.h>
-#include <builtinFonts/notosans_ui_10_bold.h>
-#include <builtinFonts/notosans_ui_10_regular.h>
-#include <builtinFonts/notosans_ui_12_bold.h>
-#include <builtinFonts/notosans_ui_12_regular.h>
-#include <builtinFonts/notosans_ui_8_regular.h>
+#include <builtinFonts/notosans_ui_24_bold.h>
+#include <builtinFonts/notosans_ui_24_regular.h>
+#include <builtinFonts/notosans_ui_28_bold.h>
+#include <builtinFonts/notosans_ui_16_regular.h>
+#include <builtinFonts/notosans_ui_20_bold.h>
+#include <builtinFonts/notosans_ui_20_regular.h>
 #include <builtinFonts/ubuntu_10_bold.h>
 #include <builtinFonts/ubuntu_10_regular.h>
 #include <builtinFonts/ubuntu_12_bold.h>

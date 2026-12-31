@@ -63,6 +63,7 @@
 #endif
 #include "activities/settings/SdFirmwareUpdateActivity.h"
 #include "components/UITheme.h"
+#include "components/UIScale.h"
 #include "fontIds.h"
 #include "platform/UsbSerialJtagHandoff.h"
 #include "sync/SyncEngine.h"
@@ -127,11 +128,13 @@ EpdFontFamily notosans18FontFamily(18, &notosans18RegularFont, &notosans18BoldFo
 #endif  // !XO_ENGINE
 
 #if XO_ENGINE  // the menus: Noto Sans (xoreader/scripts/build-ui-font.sh)
-EpdFont smallFont(&notosans_ui_8_regular);
-EpdFont ui10RegularFont(&notosans_ui_10_regular);
-EpdFont ui10BoldFont(&notosans_ui_10_bold);
-EpdFont ui12RegularFont(&notosans_ui_12_regular);
-EpdFont ui12BoldFont(&notosans_ui_12_bold);
+EpdFont smallFont(&notosans_ui_16_regular);
+EpdFont ui10RegularFont(&notosans_ui_20_regular);
+EpdFont ui10BoldFont(&notosans_ui_20_bold);
+EpdFont ui12RegularFont(&notosans_ui_24_regular);
+EpdFont ui12BoldFont(&notosans_ui_24_bold);
+EpdFont uiTitleFont(&notosans_ui_28_bold);
+EpdFontFamily uiTitleFontFamily(14, &uiTitleFont, &uiTitleFont);
 #else
 EpdFont smallFont(&ubuntu_8_regular);
 EpdFont ui10RegularFont(&ubuntu_10_regular);
@@ -696,6 +699,9 @@ void setupDisplayAndFonts(bool seamless = false) {
   renderer.insertFont(UI_10_FONT_ID, ui10FontFamily);
   renderer.insertFont(UI_12_FONT_ID, ui12FontFamily);
   renderer.insertFont(SMALL_FONT_ID, smallFontFamily);
+#if XO_ENGINE
+  renderer.insertFont(UI_TITLE_FONT_ID, uiTitleFontFamily);
+#endif
 
 #if XO_ENGINE
   XoReaderBook::fontsAtStart();  // before a font file is open
