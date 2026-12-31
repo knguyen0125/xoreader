@@ -560,12 +560,7 @@ void XoPanelActivity::drawStrip() {
   const int textY = top + (stripAtTop_ ? 0 : kLine) + (height - kLine - renderer.getLineHeight(UI_10_FONT_ID)) / 2;
   int x = 0;
   for (const Kind kind : {Kind::Words, Kind::Notes, Kind::Clip}) {
-    char label[48];
-    if (kind == Kind::Notes) {
-      snprintf(label, sizeof(label), "%s %u", tr(STR_SELECT_NOTES), static_cast<unsigned>(links_.size()));
-    } else {
-      snprintf(label, sizeof(label), "%s", kind == Kind::Words ? tr(STR_SELECT_WORDS) : tr(STR_CLIP));
-    }
+    const char* label = kind == Kind::Words ? tr(STR_SELECT_WORDS) : kind == Kind::Notes ? tr(STR_SELECT_NOTES) : tr(STR_CLIP);
     const int w = renderer.getTextWidth(UI_10_FONT_ID, label, EpdFontFamily::BOLD) + 2 * kPad;
     if (kind == kind_) renderer.fillRect(x, top, w, height, true);
     renderer.drawText(UI_10_FONT_ID, x + kPad, textY, label, kind != kind_, EpdFontFamily::BOLD);
