@@ -3,12 +3,9 @@
 #include <EpdFontFamily.h>
 
 #include <functional>
-#include <memory>
 
 #include "CrossPointSettings.h"
-#include "components/themes/BaseTheme.h"
-
-class CoverGridHomeUi;
+#include "components/themes/lyra/LyraTheme.h"
 
 class UITheme {
   // Static instance
@@ -17,11 +14,10 @@ class UITheme {
  public:
   enum class TextVerticalAlignment { TOP, CENTER, BOTTOM };
 
-  UITheme();
   static UITheme& getInstance() { return instance; }
 
   const ThemeMetrics& getMetrics() const;
-  const BaseTheme& getTheme() const { return currentTheme ? *currentTheme : fallbackTheme; }
+  const BaseTheme& getTheme() const { return theme; }
   // The drawable content area: full screen minus the board's viewable insets
   // (bezel / rounded-corner clearance from BoardConfig::ACTIVE.viewableInsets,
   // oriented to the current rotation). THE single place activities should get
@@ -41,11 +37,6 @@ class UITheme {
                                       int maxLines, bool black = true,
                                       EpdFontFamily::Style style = EpdFontFamily::REGULAR,
                                       TextVerticalAlignment verticalAlignment = TextVerticalAlignment::CENTER);
-  static bool supportsCoverGrid();
-  static bool hasCoverGridHome();
-  static void drawCoverGridHome(CoverGridHomeUi& home);
-  void reload();
-  void setTheme(CrossPointSettings::UI_THEME type);
   static std::string getCoverThumbPath(std::string coverBmpPath, int coverHeight);
   static UIIcon getFileIcon(const std::string& filename);
   static int getStatusBarHeight();
@@ -57,9 +48,7 @@ class UITheme {
   static int getStatusBarOffsetY(const GfxRenderer& renderer);
 
  private:
-  BaseTheme fallbackTheme;
-  const ThemeMetrics* currentMetrics = &BaseMetrics::values;
-  std::unique_ptr<BaseTheme> currentTheme;
+  LyraTheme theme;
   mutable ThemeMetrics adjustedMetrics;
   mutable bool metricsValid = false;
   mutable bool metricsForTouch = false;

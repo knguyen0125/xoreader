@@ -397,6 +397,19 @@ On 2026-12-29, the first X4 got the trial of TTF fonts (`out/x4-backup/xoreader-
 | Tests | `tests/ttf/forms.py` compares each character with HarfBuzz, 302,420 cases (`tests/ttf/run.sh`). `tests/cjk/make.py` makes the test books. X4: 6 pages equal to the Mac. |
 | X4 | Index of Noto Serif CJK 24-34 s once. A page with known letters 83-180 ms. |
 
+### The new user interface (in work since 2026-12-31, branch `xoreader-ui`)
+
+Human approved the design (a clickable model, link in `xoreader/NOTES.local.md`; rules in `xoreader/decisions/0014-one-user-interface.md`). The X4 comes first.
+
+| Part | State |
+|---|---|
+| "UI Theme" and the themes Classic, Lyra Extended, RoundedRaff, Cover Grid | Removed. Lyra is the only look (`UITheme::theme`). A merge from CrossPoint shows their files as deleted: keep them deleted. |
+| Select on the page, folded corner, popups | Next |
+| Reader menu (without the styles List and Tiles) | Open |
+| Home and Library | Open |
+| Settings | Open |
+| Touch, X4 Classic, X4 Pro | Open. `env:xoreader` is for the X4 only. |
+
 ### To-do (in priority order)
 
 **The next two challenges (Human, 2026-12-30). Each needs a plan and an approval before the work starts:**
