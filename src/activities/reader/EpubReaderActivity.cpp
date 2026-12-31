@@ -2654,32 +2654,27 @@ void EpubReaderActivity::renderStatusBar() const {
   }
 
 #if XO_ENGINE
-  drawRibbonXo();
-  const bool bookmarkSign = false;
-#else
-  const bool bookmarkSign = currentPageBookmarked;
+  drawFoldXo();
 #endif
-  GUI.drawStatusBar(renderer, bookProgress, currentPage, pageCount, title, 0, textYOffset, true, bookmarkSign,
+  GUI.drawStatusBar(renderer, bookProgress, currentPage, pageCount, title, 0, textYOffset, true, currentPageBookmarked,
                     section ? section->isBuilding() : false);
 }
 
 #if XO_ENGINE
-// A page with a bookmark has a ribbon at its right edge. It lies in the margin,
-// so it never covers a letter, and it is long: the glass of the X4 has round
-// corners, which hide a mark in the corner itself (Human, 2026-12-31).
-void EpubReaderActivity::drawRibbonXo() const {
+// A page with a bookmark has a small folded corner at the top right, besides the sign in
+// the status bar. It starts at the corner that one can see, not at the corner of the
+// panel, which the frame of the device hides. Its size leaves free the tall letters of
+// the first line: with a margin of 5 they are 11 px below this corner and 6 px beside it
+// (measured on the X4, 2026-12-31).
+void EpubReaderActivity::drawFoldXo() const {
   if (!currentPageBookmarked) return;
-  constexpr int kLength = 72, kMost = 14;
+  constexpr int kMost = 24;
   int top, right, bottom, left;
   renderer.getOrientedViewableTRBL(&top, &right, &bottom, &left);
-  const int width = std::clamp(right + SETTINGS.screenMargin - 2, 3, kMost), x = renderer.getScreenWidth() - width;
+  const int size = top + right + std::min(kMost, 2 * SETTINGS.screenMargin + 5), width = renderer.getScreenWidth();
   // The gray planes of a page in gray levels have zero bits where the first frame stays as it is.
   const bool ink = renderer.getRenderMode() == GfxRenderer::BW || renderer.grayPlanesAreAbsolute();
-  renderer.fillRect(x, 0, width, kLength, ink);
-  for (int i = 0; i < width / 2; ++i) {  // its end: two points
-    renderer.fillRect(x, kLength + i, width / 2 - i, 1, ink);
-    renderer.fillRect(x + width - (width / 2 - i), kLength + i, width / 2 - i, 1, ink);
-  }
+  for (int y = 0; y < size; ++y) renderer.fillRect(width - size + y, y, size - y, 1, ink);
 }
 #endif
 
@@ -2760,7 +2755,7 @@ void EpubReaderActivity::paintReaderMenu() {
     book->showLinesBetween(0, 0);
     updateBookmarkFlag();
     model.bookmarked = currentPageBookmarked;
-    drawRibbonXo();
+    drawFoldXo();
   }
 #endif
   xoReaderMenu::draw(renderer, mappedInput, model);
@@ -2800,7 +2795,7 @@ void EpubReaderActivity::handleReaderMenu() {
   if (mappedInput.wasReleased(Button::Confirm)) {
     openContents();
   } else if (mappedInput.wasReleased(Button::Left)) {
-    // The page shows its ribbon at once. To find the place in the chapter takes up to
+    // The page shows its bookmark at once. To find the place in the chapter takes up to
     // some seconds in a long one: that comes after it (bookmarkTickXo).
     menuOpen = false;
     {

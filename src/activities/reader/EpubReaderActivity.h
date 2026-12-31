@@ -263,7 +263,7 @@ class EpubReaderActivity final : public ReaderActivity {
   };
   void updateTocXo(XoReaderBook& book);
   void openSelectXo(XoPanel panel);
-  void drawRibbonXo() const;
+  void drawFoldXo() const;
   std::vector<std::pair<uint32_t, uint32_t>> clippingsXo() const;  // of this chapter, as places in its text
   std::vector<XoTocEntry> xoToc;
   uint32_t xoTocSerial = 0;

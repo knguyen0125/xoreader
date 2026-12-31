@@ -73,7 +73,12 @@ void XoStatsActivity::render(RenderLock&&) {
   row(StrId::STR_STATS_AVERAGE, xoReading::text(times_.average));
   y += 20;
   renderer.fillRoundedRect(side - 10, y, width - 2 * side + 20, metrics.listRowHeight, 6, Color::LightGray);
-  row(StrId::STR_STATS_ON_HOME, SETTINGS.homeStats != 0 ? tr(STR_STATE_ON) : tr(STR_STATE_OFF));
+  // The same box as in the lists of Settings: filled when it is on (Human, 2026-12-31: no words "On" and "Off").
+  constexpr int kBox = 22, kDot = 12;
+  const int boxX = width - side - kBox - 3, boxY = y + (metrics.listRowHeight - kBox) / 2, in = (kBox - kDot) / 2;
+  renderer.drawRoundedRect(boxX, boxY, kBox, kBox, 2, 2, true);
+  if (SETTINGS.homeStats != 0) renderer.fillRoundedRect(boxX + in, boxY + in, kDot, kDot, 2, Color::Black);
+  row(StrId::STR_STATS_ON_HOME, "");
 
   const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_TOGGLE), "", "");
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);

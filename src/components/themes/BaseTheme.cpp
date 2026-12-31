@@ -40,7 +40,7 @@ constexpr int bookmarkStatusIconHeight = 14;
 constexpr int bookmarkStatusIconGap = 4;
 constexpr int bookmarkStatusIconTopCrop = 2;
 
-void drawBookmarkStatusIcon(const GfxRenderer& renderer, const int x, const int y) {
+[[maybe_unused]] void drawBookmarkStatusIcon(const GfxRenderer& renderer, const int x, const int y) {
   constexpr int bytesPerRow = bookmarkStatusIconWidth / 8;
   for (int row = 0; row < bookmarkStatusIconHeight; ++row) {
     for (int col = 0; col < bookmarkStatusIconWidth; ++col) {
@@ -988,6 +988,22 @@ void BaseTheme::drawStatusBar(GfxRenderer& renderer, const float bookProgress, c
     }
   }
 
+#if XO_ENGINE
+  // The sign of a bookmark: a small ribbon beside the page number (Human, 2026-12-31).
+  if (showStatusBarTextLane && isPageBookmarked) {
+    constexpr int kWidth = 10, kHeight = 14, kGap = 8;
+    const int x = rightClusterX - rightClusterWidth - (rightClusterWidth > 0 ? kGap : 0) - kWidth;
+    const int y = textY + renderer.getFontAscenderSize(SMALL_FONT_ID) - kHeight + 1;
+    // Only the ink is drawn: the gray planes have zero bits where the first frame stays as it is.
+    const bool ink = renderer.getRenderMode() == GfxRenderer::BW || renderer.grayPlanesAreAbsolute();
+    renderer.fillRect(x, y, kWidth, kHeight - kWidth / 2, ink);
+    for (int i = 0; i < kWidth / 2; ++i) {  // its end: two points
+      renderer.fillRect(x, y + kHeight - kWidth / 2 + i, kWidth / 2 - i, 1, ink);
+      renderer.fillRect(x + kWidth / 2 + i, y + kHeight - kWidth / 2 + i, kWidth / 2 - i, 1, ink);
+    }
+    rightClusterWidth += kWidth + kGap;
+  }
+#else
   // Draw Bookmark
   if (showStatusBarTextLane && isPageBookmarked) {
     const int bookmarkGap = leftClusterWidth > 0 ? bookmarkStatusIconGap : 0;
@@ -996,6 +1012,7 @@ void BaseTheme::drawStatusBar(GfxRenderer& renderer, const float bookProgress, c
     drawBookmarkStatusIcon(renderer, bookmarkX, bookmarkY);
     leftClusterWidth += bookmarkStatusIconWidth + bookmarkGap;
   }
+#endif
 
   // Draw Title
   if (!title.empty()) {
