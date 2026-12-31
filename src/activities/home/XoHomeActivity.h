@@ -35,6 +35,7 @@ class HomeActivity final : public Activity {
   void drawBook(int top);
   void drawFigures(int top);
   int figuresTop() const;
+  int rowHeight() const;
 
   ButtonNavigator buttonNavigator_;
   std::vector<Row> rows_;

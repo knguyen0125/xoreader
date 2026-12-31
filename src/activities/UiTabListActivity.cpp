@@ -96,6 +96,10 @@ void UiTabListActivity::syncTabListViewport(UiScreen& screen, fui::ListProps& pr
 }
 
 void UiTabListActivity::buildTabBar(UiScreen& screen) {
+#if XO_ENGINE
+  buildTabBarXo(screen);  // XoTabBar.cpp
+  return;
+#endif
   const auto& metrics = UITheme::getInstance().getMetrics();
 
   // Tabs. The selected pill dims to a dither when the selection is down in

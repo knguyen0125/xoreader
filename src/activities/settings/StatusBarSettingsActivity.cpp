@@ -21,10 +21,17 @@ namespace {
 enum MenuItem {
   ITEM_CHAPTER_PAGE_COUNT = 0,
   ITEM_BOOK_PROGRESS_PERCENTAGE,
+#if XO_ENGINE  // the sequence of the design
+  ITEM_TITLE,
+  ITEM_BATTERY,
+  ITEM_PROGRESS_BAR,
+  ITEM_PROGRESS_BAR_THICKNESS,
+#else
   ITEM_PROGRESS_BAR,
   ITEM_PROGRESS_BAR_THICKNESS,
   ITEM_TITLE,
   ITEM_BATTERY,
+#endif
   ITEM_XTC_STATUS_BAR,
   ITEM_CLOCK,  // RTC boards only
   ITEM_COUNT
@@ -38,10 +45,17 @@ static_assert(FULL_MENU_ITEMS == StatusBarSettingsActivity::MAX_STATUS_BAR_ITEMS
 const StrId menuNames[FULL_MENU_ITEMS] = {
     StrId::STR_CHAPTER_PAGE_COUNT,
     StrId::STR_BOOK_PROGRESS_PERCENTAGE,
+#if XO_ENGINE
+    StrId::STR_TITLE,
+    StrId::STR_BATTERY,
+    StrId::STR_PROGRESS_BAR,
+    StrId::STR_PROGRESS_BAR_THICKNESS,
+#else
     StrId::STR_PROGRESS_BAR,
     StrId::STR_PROGRESS_BAR_THICKNESS,
     StrId::STR_TITLE,
     StrId::STR_BATTERY,
+#endif
     StrId::STR_XTC_STATUS_BAR,
     StrId::STR_CLOCK,
 };
@@ -199,6 +213,9 @@ void StatusBarSettingsActivity::buildScreen(UiScreen& screen) {
   // items/values vector on every render.
   for (int i = 0; i < visibleItemCount; i++) {
     rowValues_[i] = rowValueText(i);
+#if XO_ENGINE
+    if (!rowValues_[i].empty() && i != ITEM_CLOCK) rowValues_[i] += " \u203A";
+#endif
     rowItems_[i].value = rowValues_[i].empty() ? nullptr : rowValues_[i].c_str();
   }
   GUI.setCheckboxRow(rowItems_[ITEM_CHAPTER_PAGE_COUNT], SETTINGS.statusBarChapterPageCount);

@@ -54,6 +54,9 @@ void SettingsListActivity::rebuildRows() {
     item.label = I18N.get(SETTINGS_SECTION_TITLES[i]);
     item.subtitle = I18N.get(SECTION_DETAILS[i]);
     item.icon = fui::bitmapFromIcon(*SECTION_ICONS[i]);
+#if XO_ENGINE
+    item.value = "\u203A";
+#endif
     item.actionValue = static_cast<int16_t>(i);
   }
 }
@@ -76,6 +79,9 @@ void SettingsListActivity::buildScreen(UiScreen& screen) {
                                                   screen.target().lineHeight(theme.smallText.font));
   const int16_t paddingY = mappedInput.hasTouch() ? theme.listTouchRowPaddingY : theme.listRowPaddingY;
   props.rowHeight = static_cast<int16_t>(std::max<int16_t>(textHeight, ICON_SIZE) + 2 * paddingY);
+#if XO_ENGINE
+  props.rowHeight = std::max<int16_t>(props.rowHeight, 84);
+#endif
   syncListViewport(screen, props);
   screen.list(props);
 }
@@ -109,5 +115,9 @@ void SettingsListActivity::drawChrome() {
   // Version rides in the header's trailing label slot: the footer position
   // conflicts with button hints on non-touch devices.
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, renderer.getScreenWidth(), metrics.headerHeight},
+#if XO_ENGINE
+                 tr(STR_SETTINGS_TITLE));  // the version is in System, About
+#else
                  tr(STR_SETTINGS_TITLE), CROSSPOINT_VERSION);
+#endif
 }

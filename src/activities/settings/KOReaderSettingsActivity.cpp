@@ -17,6 +17,37 @@
 namespace fui = freeink::ui;
 
 namespace {
+#if XO_ENGINE  // the design of 2026-12-31: first the account, then what the sync does
+constexpr int IDX_SERVER_TYPE = 0;
+constexpr int IDX_SERVER_URL = 1;
+constexpr int IDX_CUSTOM_HEADER_1 = 2;
+constexpr int IDX_CUSTOM_HEADER_2 = 3;
+constexpr int IDX_USERNAME = 4;
+constexpr int IDX_PASSWORD = 5;
+constexpr int IDX_AUTHENTICATE = 6;
+constexpr int IDX_SIGN_UP = 7;
+constexpr int IDX_SYNC_BEHAVIOR = 8;
+constexpr int IDX_SYNC_ON_SLEEP = 9;
+constexpr int IDX_SYNC_CLIPPINGS = 10;
+constexpr int IDX_MATCH_METHOD = 11;
+constexpr int IDX_SEND_METADATA = 12;
+
+constexpr StrId menuNames[KOReaderSettingsActivity::MENU_ITEMS] = {
+    StrId::STR_SERVER_TYPE,
+    StrId::STR_SYNC_SERVER_URL,
+    StrId::STR_CUSTOM_HEADER_1,
+    StrId::STR_CUSTOM_HEADER_2,
+    StrId::STR_USERNAME,
+    StrId::STR_PASSWORD,
+    StrId::STR_AUTHENTICATE,
+    StrId::STR_SIGN_UP,
+    StrId::STR_SYNC_BEHAVIOR,
+    StrId::STR_SYNC_ON_SLEEP,
+    StrId::STR_SYNC_CLIPPINGS,
+    StrId::STR_DOCUMENT_MATCHING,
+    StrId::STR_SEND_METADATA,
+};
+#else
 constexpr int IDX_USERNAME = 0;
 constexpr int IDX_PASSWORD = 1;
 constexpr int IDX_SERVER_URL = 2;
@@ -36,6 +67,7 @@ constexpr StrId menuNames[KOReaderSettingsActivity::MENU_ITEMS] = {
     StrId::STR_CUSTOM_HEADER_1, StrId::STR_CUSTOM_HEADER_2, StrId::STR_DOCUMENT_MATCHING, StrId::STR_SEND_METADATA,
     StrId::STR_SYNC_BEHAVIOR,   StrId::STR_SYNC_CLIPPINGS,  StrId::STR_SYNC_ON_SLEEP,     StrId::STR_SIGN_UP,
     StrId::STR_AUTHENTICATE};
+#endif
 
 constexpr int SERVER_TYPE_ITEMS = 3;
 constexpr StrId serverTypeNames[SERVER_TYPE_ITEMS] = {StrId::STR_CROSSPOINT, StrId::STR_KOSYNC_SERVER,
@@ -50,6 +82,10 @@ KOReaderSettingsActivity::KOReaderSettingsActivity(GfxRenderer& renderer, Mapped
     rowItems_[i].label = I18N.get(menuNames[i]);
     rowItems_[i].actionValue = static_cast<int16_t>(i);
   }
+#if XO_ENGINE
+  rowItems_[IDX_SERVER_TYPE].sectionHeading = tr(STR_SECTION_ACCOUNT);
+  rowItems_[IDX_SYNC_BEHAVIOR].sectionHeading = tr(STR_SECTION_BEHAVIOR);
+#endif
 }
 
 int KOReaderSettingsActivity::listCount() const { return MENU_ITEMS; }
@@ -207,6 +243,17 @@ void KOReaderSettingsActivity::buildScreen(UiScreen& screen) {
     } else {
       rowValues_[i] = KOREADER_STORE.hasCredentials() ? "" : std::string("[") + tr(STR_SET_CREDENTIALS_FIRST) + "]";
     }
+#if XO_ENGINE
+    if (i == IDX_SERVER_URL) {  // short, so that it fits beside its name
+      const std::string url = KOREADER_STORE.getServerUrl();
+      const auto scheme = url.find("://");
+      rowValues_[i] = url.empty() ? tr(STR_DEFAULT_VALUE) : scheme == std::string::npos ? url : url.substr(scheme + 3);
+    }
+    const bool toggles = i == IDX_SEND_METADATA || i == IDX_SYNC_CLIPPINGS || i == IDX_SYNC_ON_SLEEP;
+    const bool twoChoices = i == IDX_MATCH_METHOD || i == IDX_SYNC_BEHAVIOR;
+    const bool waits = (i == IDX_SIGN_UP || i == IDX_AUTHENTICATE) && !KOREADER_STORE.hasCredentials();
+    if (!toggles && !twoChoices && !waits) rowValues_[i] += rowValues_[i].empty() ? "\u203A" : " \u203A";
+#endif
     rowItems_[i].value = rowValues_[i].empty() ? nullptr : rowValues_[i].c_str();
   }
   GUI.setCheckboxRow(rowItems_[IDX_SEND_METADATA], KOREADER_STORE.getSendMetadata());

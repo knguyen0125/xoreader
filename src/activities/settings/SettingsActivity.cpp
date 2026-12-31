@@ -594,12 +594,21 @@ void SettingsActivity::openSleepTimeoutPicker() {
       });
 }
 
+namespace {
+// This row opens a screen, or a list of more than two choices.
+bool opensScreen(const SettingInfo& setting) {
+  if (setting.type == SettingType::ACTION) return setting.action != SettingAction::RefreshLibrary;
+  const size_t choices = setting.enumStringValues.empty() ? setting.enumLabels().size() : setting.enumStringValues.size();
+  return setting.type == SettingType::ENUM && choices > 2;
+}
+}  // namespace
+
 std::string SettingsActivity::settingValueText(const SettingInfo& setting) {
   if (setting.action == SettingAction::UiFont) {
     const char* name = sdFontSystem.activeUiFontName();
     return name[0] == '\0' ? tr(STR_DEFAULT_VALUE) : name;
   }
-  if (setting.action == SettingAction::Plugins) return SETTINGS.pluginsEnabled ? tr(STR_ENABLED) : tr(STR_DISABLED);
+  if (setting.action == SettingAction::Plugins) return SETTINGS.pluginsEnabled ? tr(STR_STATE_ON) : tr(STR_STATE_OFF);
   if (setting.type == SettingType::ENUM && setting.valuePtr != nullptr) {
     // Guard like the valueGetter branch below: a corrupt/migrated settings
     // byte must not index past the enum table.
@@ -656,6 +665,10 @@ void SettingsActivity::buildScreen(UiScreen& screen) {
       GUI.setCheckboxRow(rowItems_[i], checked);
     } else {
       rowValues_[i] = settingValueText(setting);
+#if XO_ENGINE
+      // "›": this row opens a screen or a list of choices.
+      if (opensScreen(setting)) rowValues_[i] += rowValues_[i].empty() ? "\u203A" : " \u203A";
+#endif
       rowItems_[i].value = rowValues_[i].empty() ? nullptr : rowValues_[i].c_str();
     }
   }
@@ -678,7 +691,8 @@ void SettingsActivity::drawFooter() {
   const int selected = nav.selected;
   const bool picker =
       selected >= 0 && selected < static_cast<int>(settings.size()) &&
-      (settings[selected].type == SettingType::ACTION || settings[selected].nameId == StrId::STR_TIME_TO_SLEEP);
+      (settings[selected].type == SettingType::ACTION || opensScreen(settings[selected]) ||
+       settings[selected].nameId == StrId::STR_TIME_TO_SLEEP);
   const auto labels =
       mappedInput.mapLabels(tr(STR_BACK), picker ? tr(STR_SELECT) : tr(STR_TOGGLE), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);

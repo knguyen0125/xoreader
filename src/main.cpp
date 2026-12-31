@@ -126,15 +126,21 @@ EpdFontFamily notosans18FontFamily(18, &notosans18RegularFont, &notosans18BoldFo
 #endif  // OMIT_FONTS
 #endif  // !XO_ENGINE
 
+#if XO_ENGINE  // the menus: Noto Sans (xoreader/scripts/build-ui-font.sh)
+EpdFont smallFont(&notosans_ui_8_regular);
+EpdFont ui10RegularFont(&notosans_ui_10_regular);
+EpdFont ui10BoldFont(&notosans_ui_10_bold);
+EpdFont ui12RegularFont(&notosans_ui_12_regular);
+EpdFont ui12BoldFont(&notosans_ui_12_bold);
+#else
 EpdFont smallFont(&ubuntu_8_regular);
-EpdFontFamily smallFontFamily(8, &smallFont);
-
 EpdFont ui10RegularFont(&ubuntu_10_regular);
 EpdFont ui10BoldFont(&ubuntu_10_bold);
-EpdFontFamily ui10FontFamily(10, &ui10RegularFont, &ui10BoldFont);
-
 EpdFont ui12RegularFont(&ubuntu_12_regular);
 EpdFont ui12BoldFont(&ubuntu_12_bold);
+#endif
+EpdFontFamily smallFontFamily(8, &smallFont);
+EpdFontFamily ui10FontFamily(10, &ui10RegularFont, &ui10BoldFont);
 EpdFontFamily ui12FontFamily(12, &ui12RegularFont, &ui12BoldFont);
 
 // Definitions for SilentRestart.h. RTC_NOINIT survives ESP.restart() but not power loss.

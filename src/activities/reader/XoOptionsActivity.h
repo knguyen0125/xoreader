@@ -35,6 +35,7 @@ class XoOptionsActivity final : public UiListActivity {
   std::vector<Row> rows_;
   std::vector<freeink::ui::ListItem> items_;
   std::string hold_;
+  std::string turn_, rate_;  // the values of two rows
   OptionPopup popup_;
   const size_t chapter_;
   const uint32_t page_;

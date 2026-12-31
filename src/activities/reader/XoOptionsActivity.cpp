@@ -18,6 +18,7 @@ namespace fui = freeink::ui;
 namespace {
 constexpr StrId kOrientations[] = {StrId::STR_PORTRAIT, StrId::STR_LANDSCAPE_CW, StrId::STR_INVERTED,
                                    StrId::STR_LANDSCAPE_CCW};
+constexpr const char* kOpens = "\u203A";  // "›": the row opens a screen or a list
 constexpr const char* kRates[] = {nullptr, "1", "3", "6", "12"};  // pages in a minute; the first one: off
 }  // namespace
 
@@ -152,7 +153,7 @@ void XoOptionsActivity::buildScreen(UiScreen& screen) {
       bookDone = true;
     }
     switch (row) {
-      case Row::Text: item.label = tr(STR_TEXT_SETTINGS); break;
+      case Row::Text: item.label = tr(STR_TEXT_SETTINGS), item.value = kOpens; break;
       case Row::Select:
         item.label = tr(STR_SELECT_TEXT);
         if (SETTINGS.holdActions != 0) {
@@ -168,11 +169,13 @@ void XoOptionsActivity::buildScreen(UiScreen& screen) {
         break;
       case Row::Orientation:
         item.label = tr(STR_ORIENTATION_SHORT);
-        item.value = I18N.get(kOrientations[orientation_ % std::size(kOrientations)]);
+        turn_ = std::string(I18N.get(kOrientations[orientation_ % std::size(kOrientations)])) + " " + kOpens;
+        item.value = turn_.c_str();
         break;
       case Row::AutoTurn:
         item.label = tr(STR_AUTO_TURN_SHORT);
-        item.value = autoTurn_ == 0 ? tr(STR_STATE_OFF) : kRates[autoTurn_];
+        rate_ = std::string(autoTurn_ == 0 ? tr(STR_STATE_OFF) : kRates[autoTurn_]) + " " + kOpens;
+        item.value = rate_.c_str();
         break;
       case Row::Bluetooth:
         item.label = tr(STR_BT_PAGE_TURNER);
@@ -181,7 +184,7 @@ void XoOptionsActivity::buildScreen(UiScreen& screen) {
       case Row::GoTo: item.label = tr(STR_GO_TO_PERCENT); break;
       case Row::Sync: item.label = tr(STR_SYNC_PROGRESS); break;
       case Row::Prepare: item.label = tr(STR_PREPARE_CHAPTERS); break;
-      case Row::Settings: item.label = tr(STR_READER_SETTINGS); break;
+      case Row::Settings: item.label = tr(STR_READER_SETTINGS), item.value = kOpens; break;
     }
   }
   fui::ListProps props;

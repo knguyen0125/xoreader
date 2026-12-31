@@ -36,7 +36,13 @@ struct ReadingTotals {
   uint16_t last[kLast] = {};  // minutes, the newest one at the end
   uint32_t oldFinished = 0;   // books that were finished before XOReader, and are not on its shelf
 
-  size_t shown() const { return sessions < kLast ? sessions : kLast; }  // so many of `last` are real
+  // So many of `last` are real. The sessions of CrossInk count too, but it has no list of
+  // their minutes: zeros at the start. A session here has at least one minute.
+  size_t shown() const {
+    size_t first = 0;
+    while (first < kLast && last[first] == 0) ++first;
+    return kLast - first;
+  }
   uint32_t averageMinutes() const { return sessions == 0 ? 0 : (seconds / sessions + 30) / 60; }
 };
 

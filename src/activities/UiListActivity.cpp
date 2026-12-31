@@ -213,7 +213,37 @@ void UiListActivity::syncListViewport(UiScreen& screen, fui::ListProps& props, c
   props.toggleCheckbox = true;
   props.toggleWidth = 28;
   props.toggleHeight = 28;
+#if XO_ENGINE
+  // The design of 2026-12-31: names in the body font, values and headings bold, only
+  // complete rows. Rows with long values (addresses, versions) keep the small font.
+  props.partialTrailingRow = mappedInput.hasTouch();
+  const auto& theme = screen.theme();
+  if (props.labelText.font == theme.smallText.font && props.labelText.maxLines <= 2) {
+    const uint8_t lines = props.labelText.maxLines;
+    props.labelText = theme.bodyText;
+    props.labelText.maxLines = lines;
+  }
+  if (props.valueText.font == theme.smallText.font) {
+    props.valueText = theme.bodyText;
+    props.valueText.bold = true;
+    bool fits = true;
+    const int room = screen.frame().safeRect().width - 2 * (theme.listInset + theme.listSidePadding) - props.valueInset - props.textGap;
+    for (uint16_t i = 0; props.items && props.itemsWindowCount == 0 && i < props.count; ++i) {
+      if (!props.items[i].value) continue;
+      const int value = screen.target().measureText(props.valueText.font, props.items[i].value, props.valueText).width;
+      const int name = props.items[i].label ? screen.target().measureText(props.labelText.font, props.items[i].label, props.labelText).width : 0;
+      if (value + std::min(name, room / 2) > room) fits = false;
+    }
+    if (!fits) {
+      props.valueText = theme.smallText;
+      props.valueText.bold = true;
+    }
+  }
+  props.headerText = theme.smallText;
+  props.headerText.bold = true;
+#else
   props.partialTrailingRow = true;
+#endif
   auto& n = activeNav();
   const int prevTop = n.top;
   const bool trusted = n.trusts(listCount());

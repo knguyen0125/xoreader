@@ -97,6 +97,12 @@ void HomeActivity::open(const int selected) {
   }
 }
 
+// With "Plugins" there is a row more, and the reading time below must stay free.
+int HomeActivity::rowHeight() const {
+  const int room = (figuresTop() - kRowsTop) / std::max<int>(1, static_cast<int>(rows_.size()));
+  return std::min(UITheme::getInstance().getMetrics().menuRowHeight, room);
+}
+
 int HomeActivity::figuresTop() const {
   return renderer.getScreenHeight() - UITheme::getInstance().getMetrics().buttonHintsHeight - kFiguresHeight - 20;
 }
@@ -125,7 +131,7 @@ void HomeActivity::loop() {
   if (!mappedInput.wasScreenTapped(x, y)) return;
   int tapped = -1;
   if (hasBook_ && y >= kCardTop && y < kCardTop + kCardHeight) tapped = 0;
-  const int height = UITheme::getInstance().getMetrics().menuRowHeight, row = (y - kRowsTop) / height;
+  const int height = rowHeight(), row = (y - kRowsTop) / height;
   if (y >= kRowsTop && row < static_cast<int>(rows_.size())) tapped = row + (hasBook_ ? 1 : 0);
   if (tapped < 0) return;
   haptic_feedback::touchAction();
@@ -241,12 +247,12 @@ void HomeActivity::render(RenderLock&&) {
   drawBook(kCardTop);
 
   int y = kRowsTop;
-  for (size_t i = 0; i < rows_.size(); ++i, y += metrics.menuRowHeight) {
+  for (size_t i = 0; i < rows_.size(); ++i, y += rowHeight()) {
     if (rowOf(selected_) == static_cast<int>(i)) {
-      renderer.fillRoundedRect(kSide, y, renderer.getScreenWidth() - 2 * kSide, metrics.menuRowHeight - 4, 6, Color::LightGray);
+      renderer.fillRoundedRect(kSide, y, renderer.getScreenWidth() - 2 * kSide, rowHeight() - 4, 6, Color::LightGray);
     }
-    drawRowIcon(renderer, rows_[i].item, kSide + kPad, y + (metrics.menuRowHeight - 4 - kIcon) / 2);
-    renderer.drawText(UI_12_FONT_ID, kSide + kPad + kIcon + 16, y + (metrics.menuRowHeight - 4 - renderer.getLineHeight(UI_12_FONT_ID)) / 2,
+    drawRowIcon(renderer, rows_[i].item, kSide + kPad, y + (rowHeight() - 4 - kIcon) / 2);
+    renderer.drawText(UI_12_FONT_ID, kSide + kPad + kIcon + 16, y + (rowHeight() - 4 - renderer.getLineHeight(UI_12_FONT_ID)) / 2,
                       I18N.get(rows_[i].label));
   }
   if (SETTINGS.homeStats != 0 && y <= figuresTop()) drawFigures(figuresTop());

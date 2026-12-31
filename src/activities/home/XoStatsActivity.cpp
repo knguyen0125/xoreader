@@ -59,9 +59,8 @@ void XoStatsActivity::render(RenderLock&&) {
   const auto row = [&](const StrId name, const std::string& value) {
     const int textY = y + (metrics.listRowHeight - renderer.getLineHeight(UI_12_FONT_ID)) / 2;
     renderer.drawText(UI_12_FONT_ID, side, textY, I18N.get(name));
-    renderer.drawText(UI_10_FONT_ID, width - side - renderer.getTextWidth(UI_10_FONT_ID, value.c_str(), EpdFontFamily::BOLD),
-                      textY + renderer.getFontAscenderSize(UI_12_FONT_ID) - renderer.getFontAscenderSize(UI_10_FONT_ID),
-                      value.c_str(), true, EpdFontFamily::BOLD);
+    renderer.drawText(UI_12_FONT_ID, width - side - renderer.getTextWidth(UI_12_FONT_ID, value.c_str(), EpdFontFamily::BOLD),
+                      textY, value.c_str(), true, EpdFontFamily::BOLD);
     y += metrics.listRowHeight;
   };
   if (!book_.empty()) {

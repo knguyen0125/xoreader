@@ -118,6 +118,7 @@ int main() {
   if (Stats::wantsOldTotals() || Stats::wantsOldBook(1) || !Stats::wantsOldBook(2)) fault("a second search");
   auto t = Stats::totals();
   if (t.seconds != 7700 || t.sessions != 42 || t.oldFinished != 3 || t.last[ReadingTotals::kLast - 1] != 10) fault("the sums after the change");
+  if (t.shown() != 1) fault("the chart shows sessions of CrossInk, which have no minutes");
   if (Stats::book(1).seconds != 3600 || Stats::book(1).gained != 2500) fault("the book after the change");
   Stats::add(1, 60, 100);
   if (Stats::book(1).seconds != 3660 || Stats::wantsOldBook(1)) fault("the next time after the change");

@@ -346,7 +346,7 @@ void BaseTheme::applyHeaderStatus(const GfxRenderer& renderer, freeink::ui::Head
   }
   status.battery.glyphWidth = 16;
   status.battery.glyphHeight = 12;
-  status.battery.gap = batteryPercentSpacing;
+  status.battery.gap = batteryPercentSpacing + 3;
   status.batteryLeft = false;
   status.edgeInset = static_cast<int16_t>(headerStatusInset());
 

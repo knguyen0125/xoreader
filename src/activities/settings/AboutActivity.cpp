@@ -11,10 +11,14 @@
 #include <esp_mac.h>
 
 #include <cstdio>
+#include <cstring>
 
 #include "MappedInputManager.h"
 #include "activities/RenderLock.h"
 #include "components/UITheme.h"
+#if XO_ENGINE
+#include "network/XoRelease.h"
+#endif
 
 namespace fui = freeink::ui;
 
@@ -52,10 +56,10 @@ const char* const menuNames[AboutActivity::ITEM_COUNT] = {
     "Firmware",
     "Chip",
     "Flash",
-    "SD Size",
-    "SD Used",
-    "SD Free",
-    "Display Controller",
+    "SD size",
+    "SD used",
+    "SD free",
+    "Display controller",
 #if FREEINK_DEVICE_PICCO
     "Display Panel",
 #endif
@@ -63,8 +67,8 @@ const char* const menuNames[AboutActivity::ITEM_COUNT] = {
     "Touch",
     "Frontlight",
     "RTC",
-    "Tilt Sensor (IMU)",
-    "MAC Address",
+    "Tilt sensor (IMU)",
+    "MAC address",
 #if FREEINK_DEVICE_EEGO_A4
     "UID",
 #endif
@@ -157,7 +161,13 @@ void AboutActivity::onEnter() {
     rowValues_[ITEM_UID] = "Error.";
   }
 #endif
+#if XO_ENGINE
+  // XOReader's version, and the commit of a test build.
+  const char* commit = strrchr(CROSSPOINT_VERSION, '-');
+  rowValues_[ITEM_FIRMWARE] = std::string("XOReader ") + xoRelease::kVersion + (commit ? std::string(" (") + (commit + 1) + ")" : "");
+#else
   rowValues_[ITEM_FIRMWARE] = CROSSPOINT_VERSION;
+#endif
   snprintf(buf, sizeof(buf), "%s rev %u", ESP.getChipModel(), static_cast<unsigned>(ESP.getChipRevision()));
   rowValues_[ITEM_CHIP] = buf;
   snprintf(buf, sizeof(buf), "%u MB", static_cast<unsigned>(ESP.getFlashChipSize() / (1024u * 1024u)));
