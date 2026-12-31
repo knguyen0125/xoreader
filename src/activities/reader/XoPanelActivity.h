@@ -8,39 +8,44 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "XoReaderBook.h"
+#include "XoSelect.h"
 #include "activities/Activity.h"
 #include "util/Dictionary.h"
 
-// The panel is at the bottom, or at the top when the link or the word is in
-// the bottom half of the page: the link or word stays visible, with its mark.
+// Select on the page: words, notes, or a clipping. A strip shows which one, and a
+// hold of Confirm goes to the next one (XoSelect.h). Previous and Next move, Up
+// and Down go by lines, Confirm opens.
 //
-// Notes: the page's links are marked; one link opens at once. Previous and
-// Next select a link, Confirm opens it. In the panel, Previous and Next turn
-// its pages, Confirm goes to the note in the book, Back closes it. A link
-// that is no note goes to its place at once.
-// Words: Left and Right select a word, Up and Down a line, Confirm looks the
-// word up.
-// Clip: the same way to select the first and the last word, also on another
-// page of the chapter. The words between them are marked.
+// Words: the word is looked up in the dictionary.
+// Notes: the note shows in a panel, at the bottom, or at the top when its link is
+// in the bottom half: the link stays visible, with its mark. In the panel,
+// Previous and Next go through its pages and then to the next note, Confirm goes
+// on and then closes, Back goes to the selection. A link that is no note goes to
+// its place.
+// Clip: the first word, then the last one, also on another page of the chapter.
+// The words between them are marked.
 // Result: cancelled, a FootnoteResult with the place to go to, or a
 // ClippingResult.
 class XoPanelActivity final : public Activity {
  public:
-  enum class Mode : uint8_t { Notes, Words, Clip };
+  using Kind = xoSelect::Kind;
 
-  XoPanelActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, Mode mode, size_t chapter, uint32_t page,
-                  std::vector<XoReaderBook::Range> clippings = {})
+  // `kind`: what to start with. Nothing: what the book remembers.
+  XoPanelActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::optional<Kind> kind, size_t chapter,
+                  uint32_t page, std::vector<XoReaderBook::Range> clippings = {})
       : Activity("XoPanel", renderer, mappedInput),
-        mode_(mode),
+        wanted_(kind),
         chapter_(chapter),
         page_(page),
         clippings_(std::move(clippings)) {}
 
   void onEnter() override;
+  void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;
   bool acceptsRemoteInput() const override { return ready_; }
@@ -49,7 +54,17 @@ class XoPanelActivity final : public Activity {
   enum class View : uint8_t { Select, Panel, Message };
   using Box = XoReaderBook::Box;
 
-  size_t count() const { return mode_ == Mode::Notes ? links_.size() : words_.words.size(); }
+  size_t count() const { return kind_ == Kind::Notes ? links_.size() : words_.words.size(); }
+  void start(Kind kind, const Box* from);
+  void switchKind();
+  void nextNote(int direction);
+  uint32_t idOf(size_t link) const { return xoSelect::noteId(links_[link].file.c_str(), links_[link].id.c_str()); }
+  // The strip with Words, Notes and Clip: at the bottom, or at the top when the
+  // selection is under it. True: it changed its side.
+  bool placeStrip();
+  int stripHeight() const;
+  int bottomOfPage() const;
+  void drawStrip();
   Box boxOf(size_t index) const;
   void moveLine(int direction);
   void move(int step);
@@ -70,11 +85,15 @@ class XoPanelActivity final : public Activity {
   void renderSelect();
   void renderPanel();
 
-  const Mode mode_;
+  const std::optional<Kind> wanted_;
+  Kind kind_ = Kind::Words;
+  xoSelect::Memory memory_;
+  bool remember_ = false;  // memory_ changed
+  bool stripAtTop_ = false;
   const size_t chapter_;
   uint32_t page_;
-  const uint32_t firstPage_ = page_;
   std::vector<XoReaderBook::Link> links_;
+  uint32_t linksPage_ = 0;  // links_ are of this page
   XoReaderBook::PageWords words_;
   size_t selected_ = 0;
 
@@ -92,9 +111,10 @@ class XoPanelActivity final : public Activity {
   enum class Keeps : uint8_t { Nothing, Moves, All };
   Keeps keeps_ = Keeps::Nothing;
   // The press after these moves: "to that word, and open it", in one go.
-  enum class Then : uint8_t { Nothing, Open, Back };
+  enum class Then : uint8_t { Nothing, Open, Back, Switch };
   Then then_ = Then::Nothing;
   bool openLink_ = false;      // render: lay the selected note out first
+  bool byMove_ = false;        // it came with Next: a link that is no note must not jump
   bool again_ = false;         // this note was drawn again for its letters
   bool openText_ = false;      // render: lay out definition_ first
   bool jump_ = false;          // loop: leave, to the selected link's place
@@ -102,12 +122,14 @@ class XoPanelActivity final : public Activity {
   // Clip: the word where the selection started, and its page.
   bool started_ = false;
   XoReaderBook::Range start_{};
+  size_t startWord_ = 0;
   uint32_t startPage_ = 0;
   std::vector<XoReaderBook::Range> clippings_;  // the marks of the clippings that exist
   uint32_t panelPage_ = 0;
   uint32_t panelPages_ = 0;
   StrId message_ = StrId::STR_DICT_NOT_FOUND;
   bool messageShown_ = false;
+  View resume_ = View::Select;  // the view after the message
   unsigned long messageTime_ = 0;
 
   std::string definition_;     // clean XHTML

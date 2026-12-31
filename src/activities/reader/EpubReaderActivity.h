@@ -291,7 +291,7 @@ class EpubReaderActivity final : public ReaderActivity {
   std::vector<int> xoAgainChapters;          // and the chapters that were laid out again for them
   std::atomic<bool> xoPageOpen{false};  // the book is open, and its page is drawn
   // A panel that the reader asked for meanwhile: it opens after the page.
-  enum class XoPanel : uint8_t { None, Notes, Words, Clip };
+  enum class XoPanel : uint8_t { None, Select, Notes, Words, Clip };  // Select: what the book remembers
   XoPanel xoPanelWaits = XoPanel::None;
   bool panelWaitsXo(XoPanel panel);
   bool openWaitingPanelXo();
@@ -306,7 +306,8 @@ class EpubReaderActivity final : public ReaderActivity {
     int32_t page;
   };
   void updateTocXo(XoReaderBook& book);
-  void startClipSelectionXo();
+  void openSelectXo(XoPanel panel);
+  void drawFoldXo() const;
   std::vector<std::pair<uint32_t, uint32_t>> clippingsXo() const;  // of this chapter, as places in its text
   std::vector<XoTocEntry> xoToc;
   uint32_t xoTocSerial = 0;

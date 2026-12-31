@@ -48,7 +48,7 @@ groups_of() {
     test/xo_flash_blobs/* | lib/EpdFont/FlashBlobCache.* | test/xo_fontlist/* | lib/EpdFont/XoFontList.h) echo card ;;
     xoreader/fonts/* | xoreader/scripts/build-builtin-font.sh | lib/EpdFont/*) echo fonts ;;
     xoreader/engine/font/*) echo engine fonts ;;
-    lib/XoLibrary/* | lib/LibraryIndex/* | test/xo_library/* | test/library_builder/* | test/xo_release/* | src/network/XoRelease.h) echo library ;;
+    lib/XoLibrary/* | lib/LibraryIndex/* | test/xo_library/* | test/library_builder/* | test/xo_release/* | src/network/XoRelease.h | test/xo_select/* | src/activities/reader/XoSelect.h) echo library ;;
     lib/Utf8/* | lib/expat/*) echo library fonts ;;
     scripts/sdfat_patches/* | scripts/patch_sdfat.py | test/xo_sdfat/* | src/activities/reader/XoOnePiece.h) echo card ;;
     lib/OtShaper/* | freeink-sdk | freeink-sdk/*) echo engine ;;
@@ -259,6 +259,10 @@ fi
 if on library && [ -x "$ROOT/../test/xo_release/run.sh" ]; then
   echo "== updates"
   "$ROOT/../test/xo_release/run.sh" || fail=1
+fi
+if on library && [ -x "$ROOT/../test/xo_select/run.sh" ]; then
+  echo "== select on a page"
+  "$ROOT/../test/xo_select/run.sh" || fail=1
 fi
 if on library && [ -x "$ROOT/../test/xo_library/run.sh" ] && ls -d "$ROOT"/../.pio/libdeps/*/ArduinoJson/src >/dev/null 2>&1; then
   echo "== library: authors, series, corrections"

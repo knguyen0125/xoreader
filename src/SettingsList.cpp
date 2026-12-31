@@ -217,7 +217,16 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
                          {StrId::STR_LONG_PRESS_BEHAVIOR_OFF, StrId::STR_LONG_PRESS_BEHAVIOR_SKIP,
                           StrId::STR_LONG_PRESS_BEHAVIOR_ORIENTATION},
                          "longPressButtonBehavior", StrId::STR_CAT_CONTROLS));
+#if XO_ENGINE
+  emit(SettingInfo::Toggle(StrId::STR_HOLD_ACTIONS, &CrossPointSettings::holdActions, "holdActions",
+                           StrId::STR_CAT_CONTROLS));
+  emit(SettingInfo::Enum(StrId::STR_HOLD_TIME, &CrossPointSettings::holdTime,
+                         {StrId::STR_SECONDS_0_4, StrId::STR_SECONDS_0_5, StrId::STR_SECONDS_0_7, StrId::STR_SECONDS_1_0,
+                          StrId::STR_SECONDS_1_5},
+                         "holdTime", StrId::STR_CAT_CONTROLS));
+#else
   emit(buildLongPressMenuSetting());
+#endif
   if (CrossPointSettings::hasPowerDoubleClick()) emit(buildDoublePowerButtonSetting());
   emit(buildShortPowerButtonSetting());
   // Always persisted; isHiddenOnDevice() hides it when the IMU probe fails.

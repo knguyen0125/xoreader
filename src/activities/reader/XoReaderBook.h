@@ -85,6 +85,8 @@ class XoReaderBook {
   // Closes the book and deletes the engine's cache folder for `epubPath`
   // (page layouts, unzipped chapters, CSS and images).
   static void deleteCache(const std::string& epubPath);
+  // The cache folder of a book.
+  static std::string folderOf(const std::string& epubPath);
   // At the start of the device, before a font file is open: ends the work of
   // joinFonts() (XoOnePiece.h).
   static void fontsAtStart();
@@ -208,7 +210,11 @@ class XoReaderBook {
 
   // Draws page `page` of chapter `index` with the mark, and panel page
   // `panelPage` over it.
-  bool drawPanel(GfxRenderer& renderer, size_t index, uint32_t page, uint32_t panelPage);
+  // `count`: what stands at the edge of the panel after its page number ("3 of 5").
+  bool drawPanel(GfxRenderer& renderer, size_t index, uint32_t page, uint32_t panelPage, const char* count = "");
+  // drawPage: something lies over the page outside these rows, so no line is cut there
+  // (0, 0: nothing). It counts until the next call.
+  void showLinesBetween(int16_t top, int16_t bottom) { linesFrom_ = top, linesTo_ = bottom; }
   static void drawMark(GfxRenderer& renderer, const Box& box);
   // The page for Want::textAt in a chapter that has its layout, or -1.
   int32_t pageForText(size_t index, const Want& want);
@@ -280,6 +286,7 @@ class XoReaderBook {
   uint32_t drawnTextFrom_ = 0;
   uint32_t drawnTextEnd_ = 0;
   bool drawnImages_ = false;
+  int16_t linesFrom_ = 0, linesTo_ = 0;
   bool drawnToLeft_ = false;
   bool fontFailed_ = false;
   bool opening_ = false, noRoom_ = false;

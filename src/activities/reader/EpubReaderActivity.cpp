@@ -607,21 +607,14 @@ bool EpubReaderActivity::openWaitingPanelXo() {
   }
   if (!xoPageOpen) return false;
   const XoPanel panel = std::exchange(xoPanelWaits, XoPanel::None);
-  if (panel == XoPanel::Notes) openFootnoteSelect(false);
-  if (panel == XoPanel::Words) openDictionaryWordSelect();
-  if (panel == XoPanel::Clip) startClipSelectionXo();
+  if (panel != XoPanel::None) openSelectXo(panel);
   return panel != XoPanel::None;
 }
 #endif
 
 void EpubReaderActivity::openDictionaryWordSelect() {
 #if XO_ENGINE
-  if (!section || panelWaitsXo(XoPanel::Words)) return;
-  auto panel = makeUniqueNoThrow<XoPanelActivity>(renderer, mappedInput, XoPanelActivity::Mode::Words,
-                                                  static_cast<size_t>(currentSpineIndex),
-                                                  static_cast<uint32_t>(section->currentPage));
-  if (!panel) return;
-  startActivityForResult(std::move(panel), [this](const ActivityResult&) { requestUpdate(); });
+  openSelectXo(XoPanel::Words);
   return;
 #endif
   if (SETTINGS.dictionaryName[0] == '\0') {
@@ -637,7 +630,7 @@ void EpubReaderActivity::openDictionaryWordSelect() {
 void EpubReaderActivity::startClipSelection(const int initialX, const int initialY,
                                             const ClipSelectionActivity::Mode mode) {
 #if XO_ENGINE
-  startClipSelectionXo();
+  openSelectXo(XoPanel::Clip);
   return;
 #endif
   const auto restoreSelection = pendingLookupSelection;
@@ -802,15 +795,25 @@ std::vector<std::pair<uint32_t, uint32_t>> EpubReaderActivity::clippingsXo() con
   return ranges;
 }
 
-void EpubReaderActivity::startClipSelectionXo() {
+// Words, notes or a clipping: the reader changes between them there.
+void EpubReaderActivity::openSelectXo(const XoPanel what) {
   if (!section || !epub || section->currentPage < 0 || section->currentPage >= section->pageCount) return;
-  if (panelWaitsXo(XoPanel::Clip)) return;
-  auto panel = makeUniqueNoThrow<XoPanelActivity>(
-      renderer, mappedInput, XoPanelActivity::Mode::Clip, static_cast<size_t>(currentSpineIndex),
-      static_cast<uint32_t>(section->currentPage), clippingsXo());
+  if (panelWaitsXo(what)) return;
+  using Kind = XoPanelActivity::Kind;
+  const std::optional<Kind> kind = what == XoPanel::Notes   ? std::optional(Kind::Notes)
+                                   : what == XoPanel::Words ? std::optional(Kind::Words)
+                                   : what == XoPanel::Clip  ? std::optional(Kind::Clip)
+                                                            : std::nullopt;
+  auto panel = makeUniqueNoThrow<XoPanelActivity>(renderer, mappedInput, kind, static_cast<size_t>(currentSpineIndex),
+                                                  static_cast<uint32_t>(section->currentPage), clippingsXo());
   if (!panel) return;
   startActivityForResult(std::move(panel), [this](const ActivityResult& result) {
     if (result.isCancelled || !section) {
+      requestUpdate();
+      return;
+    }
+    if (const auto* note = std::get_if<FootnoteResult>(&result.data)) {
+      navigateToHref(note->href, true);
       requestUpdate();
       return;
     }
@@ -848,15 +851,7 @@ bool EpubReaderActivity::pageHasFootnotes() const {
 
 void EpubReaderActivity::openFootnoteSelect(const bool reopenMenuOnCancel) {
 #if XO_ENGINE
-  if (!section || !pageHasFootnotes() || panelWaitsXo(XoPanel::Notes)) return;
-  auto panel = makeUniqueNoThrow<XoPanelActivity>(renderer, mappedInput, XoPanelActivity::Mode::Notes,
-                                                  static_cast<size_t>(currentSpineIndex),
-                                                  static_cast<uint32_t>(section->currentPage));
-  if (!panel) return;
-  startActivityForResult(std::move(panel), [this](const ActivityResult& result) {
-    if (!result.isCancelled) navigateToHref(std::get<FootnoteResult>(result.data).href, true);
-    requestUpdate();
-  });
+  if (pageHasFootnotes()) openSelectXo(XoPanel::Notes);
   return;
 #endif
   if (!section || currentPageFootnotes.empty()) return;
@@ -1003,7 +998,9 @@ void EpubReaderActivity::loop() {
 
   if (showBookmarkMessage && (millis() - bookmarkMessageTime) >= ReaderUtils::BOOKMARK_MESSAGE_DURATION_MS) {
     showBookmarkMessage = false;
+#if !XO_ENGINE  // nothing to take away
     requestUpdate();
+#endif
   }
 
   if (showDictionaryMessage && (millis() - dictionaryMessageTime) >= ReaderUtils::BOOKMARK_MESSAGE_DURATION_MS) {
@@ -1113,6 +1110,10 @@ void EpubReaderActivity::loop() {
                                   mappedInput.wasLongPressed(MappedInputManager::Button::Confirm, confirmHoldMs);
   const bool confirmReleased = mappedInput.wasReleased(MappedInputManager::Button::Confirm);
   if (confirmLongPressed) {
+#if XO_ENGINE
+    openSelectXo(XoPanel::Select);
+    return;
+#endif
     switch (SETTINGS.longPressMenuFunction) {
       case CrossPointSettings::LP_MENU_BOOKMARK:
         addBookmark();
@@ -1654,6 +1655,9 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
 unsigned long EpubReaderActivity::confirmLongPressThreshold() const {
   // The setting is hidden on these boards, so a stale stored value must not act.
   if (BoardConfig::hasTouch()) return 0;
+#if XO_ENGINE
+  return SETTINGS.holdActions != 0 ? SETTINGS.holdMs() : 0;
+#endif
   switch (SETTINGS.longPressMenuFunction) {
     case CrossPointSettings::LP_MENU_BOOKMARK:
     case CrossPointSettings::LP_MENU_DICTIONARY:
@@ -2334,9 +2338,11 @@ void EpubReaderActivity::renderBook() {
     ScreenshotUtil::takeScreenshot(renderer);
   }
 
+#if !XO_ENGINE  // XOReader: the folded corner says it
   if (showBookmarkMessage) {
     GUI.drawPopup(renderer, bookmarkRemoved ? tr(STR_BOOKMARK_REMOVED) : tr(STR_BOOKMARK_ADDED));
   }
+#endif
 
   if (showDictionaryMessage) {
     GUI.drawPopup(renderer, tr(STR_DICT_NO_DICT_SET));
@@ -2917,9 +2923,29 @@ void EpubReaderActivity::renderStatusBar() const {
     title = epub ? epub->getTitle() : "";
   }
 
-  GUI.drawStatusBar(renderer, bookProgress, currentPage, pageCount, title, 0, textYOffset, true, currentPageBookmarked,
+#if XO_ENGINE
+  drawFoldXo();
+  const bool bookmarkSign = false;
+#else
+  const bool bookmarkSign = currentPageBookmarked;
+#endif
+  GUI.drawStatusBar(renderer, bookProgress, currentPage, pageCount, title, 0, textYOffset, true, bookmarkSign,
                     section ? section->isBuilding() : false);
 }
+
+#if XO_ENGINE
+// A page with a bookmark has a folded corner. It ends before the corner of the
+// text, so it never covers a letter, with any margin.
+void EpubReaderActivity::drawFoldXo() const {
+  if (!currentPageBookmarked) return;
+  int top, right, bottom, left;
+  renderer.getOrientedViewableTRBL(&top, &right, &bottom, &left);
+  const int size = std::min(top + right + 2 * SETTINGS.screenMargin, 40) - 2, width = renderer.getScreenWidth();
+  // The gray planes of a page in gray levels have zero bits where the first frame stays as it is.
+  const bool ink = renderer.getRenderMode() == GfxRenderer::BW || renderer.grayPlanesAreAbsolute();
+  for (int y = 0; y < size; ++y) renderer.fillRect(width - size + y, y, size - y, 1, ink);
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // Toolbar reader menu

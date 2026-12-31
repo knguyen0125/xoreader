@@ -27,6 +27,7 @@ XOReader's engine writes its own files. It does not use CrossPoint's `section.bi
 | `panel.fibp` | The pages of the last note or definition, in the format of `<chapter>.p` | Until the next one |
 | `ready.bin` | Which chapters are completely prepared | One generation |
 | `gens.bin` | Generations that have pages here | - |
+| `select.bin` | What "Select" on a page starts with: magic `XOS1`, `u8` 0 words or 1 notes, two zero bytes, check sum, `u32` the last note that was read (FNV-1a of its file, `#` and its id). `src/activities/reader/XoSelect.h`. No other program makes it again, but a lost file only means: start with words | - |
 | `kinds.bin` | The kinds of letters in the book, and the sequence of their backup fonts | - |
 | `x0` to `x7` / `<hash>.bin` | A file of the EPUB, unzipped | The book file |
 | `x0` to `x7` / `<hash>.idx` | Where the notes of a file start | The book file |

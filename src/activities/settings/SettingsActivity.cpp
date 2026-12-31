@@ -88,7 +88,8 @@ bool belongsToControlsGroup(const SettingInfo& setting, ControlsGroup group) {
   const auto field = setting.valuePtr;
   const bool power =
       setting.key && (std::strcmp(setting.key, "shortPwrBtn") == 0 || std::strcmp(setting.key, "doublePwrBtn") == 0);
-  const bool menu = setting.key && std::strcmp(setting.key, "longPressMenuFunction") == 0;
+  const bool menu = setting.key && (std::strcmp(setting.key, "longPressMenuFunction") == 0 ||
+                                    field == &CrossPointSettings::holdActions || field == &CrossPointSettings::holdTime);
   const bool shared = field == &CrossPointSettings::longPressButtonBehavior;
   switch (group) {
     case ControlsGroup::Power:
@@ -187,7 +188,7 @@ void SettingsActivity::rebuildSettings() {
   }
 
   if (section == SettingsSection::Controls && controlsGroup == ControlsGroup::Front) {
-    for (const char* key : {"longPressButtonBehavior", "longPressMenuFunction"}) {
+    for (const char* key : {"longPressButtonBehavior", "longPressMenuFunction", "holdActions", "holdTime"}) {
       const auto row = std::find_if(settings.begin(), settings.end(), [key](const SettingInfo& setting) {
         return setting.key && std::strcmp(setting.key, key) == 0;
       });

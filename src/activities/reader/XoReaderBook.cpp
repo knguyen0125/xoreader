@@ -1053,6 +1053,7 @@ bool XoReaderBook::drawPage(GfxRenderer& renderer, size_t index, uint32_t page, 
   if (!opened) return false;
   renderer.clearScreen();
   FrameTarget target = frame(renderer, base ? FrameFormat::X4Bw : FrameFormat::X4Sharp);
+  if (linesTo_ > linesFrom_) reader_->hideLinesOutside(linesFrom_, linesTo_);
   const auto status = reader_->drawOpenPage(target);
   readLinks();
   drawnTextAt_ = reader_->openPageData().firstChar;
@@ -1351,7 +1352,10 @@ bool XoReaderBook::drawSample(GfxRenderer& renderer, const int16_t top) {
   return status == freeink::book::BookStatus::Ok;
 }
 
-bool XoReaderBook::drawPanel(GfxRenderer& renderer, size_t index, uint32_t page, uint32_t panelPage) {
+std::string XoReaderBook::folderOf(const std::string& epubPath) { return bookFolder(epubPath); }
+
+bool XoReaderBook::drawPanel(GfxRenderer& renderer, size_t index, uint32_t page, uint32_t panelPage,
+                             const char* count) {
   if (renderer.getFrameBuffer() == nullptr) return false;
   const uint32_t t0 = millis();
   // First the panel page alone: new images decode in the lent frame buffer,
@@ -1381,10 +1385,14 @@ bool XoReaderBook::drawPanel(GfxRenderer& renderer, size_t index, uint32_t page,
 
   renderer.fillRect(0, place_.atTop ? 0 : edge, width, place_.atTop ? edge : height - edge, false);
   renderer.fillRect(0, edge, width, 2, true);
-  if (reader_->panelPages() > 1) {
-    char text[24];
-    snprintf(text, sizeof(text), " %u/%u ", static_cast<unsigned>(panelPage + 1),
-             static_cast<unsigned>(reader_->panelPages()));
+  const bool more = reader_->panelPages() > 1;
+  if (more || count[0] != 0) {
+    char pages[40] = "", text[96];
+    if (more) {
+      snprintf(pages, sizeof(pages), tr(STR_PANEL_PAGE), static_cast<unsigned>(panelPage + 1),
+               static_cast<unsigned>(reader_->panelPages()));
+    }
+    snprintf(text, sizeof(text), " %s%s%s ", pages, more && count[0] != 0 ? ",  " : "", count);
     const int w = renderer.getTextWidth(SMALL_FONT_ID, text);
     const int h = renderer.getLineHeight(SMALL_FONT_ID);
     const int x = width - w - panelBox().marginX;

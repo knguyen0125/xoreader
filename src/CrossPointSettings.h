@@ -315,6 +315,14 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // (xo::PreparePlan). The one before the current is always prepared too.
   enum PREPARE_AHEAD { PREPARE_1 = 0, PREPARE_2 = 1, PREPARE_4 = 2, PREPARE_BOOK = 3 };
   uint8_t prepareAhead = PREPARE_2;
+  // XOReader: a hold of a button has an action of its own (Select on a page), after this time.
+  uint8_t holdActions = 1;
+  enum HOLD_TIME { HOLD_400 = 0, HOLD_500 = 1, HOLD_700 = 2, HOLD_1000 = 3, HOLD_1500 = 4, HOLD_TIME_COUNT };
+  uint8_t holdTime = HOLD_500;
+  unsigned long holdMs() const {
+    constexpr uint16_t MS[] = {400, 500, 700, 1000, 1500};
+    return MS[holdTime < HOLD_TIME_COUNT ? holdTime : HOLD_500];
+  }
   // Space between the letters: 95..105 is -5..+5 % of the text size.
   static constexpr uint8_t TRACKING_NONE = 100;
   static constexpr uint8_t TRACKING_LIMIT = 5;
