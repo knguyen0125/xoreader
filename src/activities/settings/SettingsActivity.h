@@ -35,10 +35,8 @@ enum class SettingAction {
   KeyboardLayouts,
   UiFont,
   HomeButton,
-  ControlsPower,
-  ControlsFront,
-  ControlsSide,
-  ControlsTouch,
+  Display,
+  Controls,
   About,
 };
 
@@ -50,6 +48,7 @@ struct SettingInfo {
   std::span<const StrId> staticEnumValues;
   std::vector<std::string> enumStringValues;  // runtime alternative to StrId enumValues (for SD card fonts etc.)
   SettingAction action = SettingAction::None;
+  StrId heading = StrId::STR_NONE_OPT;  // over this row, STR_NONE_OPT: none
 
   struct ValueRange {
     uint8_t min;
@@ -189,13 +188,10 @@ struct SettingInfo {
   }
 };
 
-enum class ControlsGroup : uint8_t { Root, Power, Front, Side, Touch };
-
 // The rows of one SettingsSection; activating a row toggles/cycles it, opens
 // its option popup, or launches its sub-screen.
 class SettingsActivity final : public UiListActivity {
   const SettingsSection section;
-  const ControlsGroup controlsGroup;
   std::vector<SettingInfo> settings;
 
   bool preserveQuickResumeTimeoutOn = false;
@@ -225,8 +221,7 @@ class SettingsActivity final : public UiListActivity {
   void drawFooter() override;
 
  public:
-  SettingsActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, SettingsSection section,
-                   ControlsGroup controlsGroup = ControlsGroup::Root);
+  SettingsActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, SettingsSection section);
   void onEnter() override;
   void render(RenderLock&& lock) override;
 };

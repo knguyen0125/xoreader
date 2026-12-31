@@ -60,6 +60,11 @@ bool showOnDevice(const SettingInfo& setting) {
   if (setting.valuePtr == &CrossPointSettings::fadingFix && !CrossPointSettings::fadingFixSupported()) return false;
   // Merged into the Text Settings screen.
   if (setting.category == StrId::STR_CAT_READER && setting.inTextSettings) return false;
+  // "Reverse the sequence" in the Library.
+  if (setting.valuePtr == &CrossPointSettings::libraryAuthorDesc || setting.valuePtr == &CrossPointSettings::librarySeriesDesc ||
+      setting.valuePtr == &CrossPointSettings::libraryTitleDesc) {
+    return false;
+  }
   return true;
 }
 // End = not a row here: other categories (KOReader Sync, Status Bar, ...)
@@ -72,48 +77,107 @@ SettingsSection sectionFor(const SettingInfo& setting) {
       setting.valuePtr == &CrossPointSettings::librarySeriesDesc || setting.valuePtr == &CrossPointSettings::libraryTitleDesc ||
       setting.valuePtr == &CrossPointSettings::libraryLetters ||
       setting.valuePtr == &CrossPointSettings::removeReadBooksFromRecents ||
-      setting.valuePtr == &CrossPointSettings::moveFinishedToReadFolder) {
+      setting.valuePtr == &CrossPointSettings::moveFinishedToReadFolder ||
+      setting.valuePtr == &CrossPointSettings::showHiddenFiles || setting.valuePtr == &CrossPointSettings::showFileExtensions) {
     return SettingsSection::Library;
   }
   if (setting.valuePtr == &CrossPointSettings::sleepTimeoutMinutes) return SettingsSection::Display;
   if (setting.category == StrId::STR_CAT_DISPLAY) return SettingsSection::Display;
   if (setting.category == StrId::STR_CAT_READER) return SettingsSection::Reader;
   if (setting.category == StrId::STR_CAT_CONTROLS) return SettingsSection::Controls;
-  if (setting.category == StrId::STR_CAT_SYSTEM) return SettingsSection::General;
+  if (setting.category == StrId::STR_CAT_SYSTEM) return SettingsSection::System;
   return SettingsSection::End;
 }
 
-// The shared long-press setting deliberately appears in both button groups.
-bool belongsToControlsGroup(const SettingInfo& setting, ControlsGroup group) {
-  const auto field = setting.valuePtr;
-  const bool power =
-      setting.key && (std::strcmp(setting.key, "shortPwrBtn") == 0 || std::strcmp(setting.key, "doublePwrBtn") == 0);
-  const bool menu = setting.key && (std::strcmp(setting.key, "longPressMenuFunction") == 0 ||
-                                    field == &CrossPointSettings::holdActions || field == &CrossPointSettings::holdTime);
-  const bool shared = field == &CrossPointSettings::longPressButtonBehavior;
-  switch (group) {
-    case ControlsGroup::Power:
-      return power;
-    case ControlsGroup::Front:
-      return shared || menu || field == &CrossPointSettings::frontButtonFollowOrientation ||
-             field == &CrossPointSettings::backShortToFileBrowser;
-    case ControlsGroup::Side:
-      return shared || field == &CrossPointSettings::sideButtonLayout ||
-             field == &CrossPointSettings::sideButtonFollowOrientation;
-    case ControlsGroup::Touch:
-      return field == &CrossPointSettings::touchReaderControls || field == &CrossPointSettings::pageTurnGesture ||
-             field == &CrossPointSettings::previousPageGesture || field == &CrossPointSettings::showReaderMenu;
-    case ControlsGroup::Root:
-      return !belongsToControlsGroup(setting, ControlsGroup::Power) &&
-             !belongsToControlsGroup(setting, ControlsGroup::Front) &&
-             !belongsToControlsGroup(setting, ControlsGroup::Side) &&
-             !belongsToControlsGroup(setting, ControlsGroup::Touch);
-  }
-  return false;
-}
+// The rows of each section, in the sequence of their use. A row is a setting of the
+// shared list (its name) or a screen (its action). What this board does not have is
+// left out, and a setting that has no place here comes at the end of its section.
+struct Row {
+  SettingsSection section;
+  StrId heading;  // STR_NONE_OPT: the same group as the row above
+  StrId name;
+  SettingAction action = SettingAction::None;
+};
+constexpr StrId kSame = StrId::STR_NONE_OPT;
+constexpr Row kRows[] = {
+    {SettingsSection::Reader, kSame, StrId::STR_TEXT_SETTINGS, SettingAction::TextSettings},
+    {SettingsSection::Reader, kSame, StrId::STR_ORIENTATION},
+    {SettingsSection::Reader, kSame, StrId::STR_DICTIONARY},
+    {SettingsSection::Reader, kSame, StrId::STR_SAVE_VOCABULARY_LOOKUPS},
+    {SettingsSection::Reader, kSame, StrId::STR_IMAGES},
+    {SettingsSection::Reader, kSame, StrId::STR_CUSTOMISE_STATUS_BAR, SettingAction::CustomiseStatusBar},
+    {SettingsSection::Reader, StrId::STR_SECTION_CACHE, StrId::STR_PREPARE_AHEAD},
+    {SettingsSection::Reader, kSame, StrId::STR_PREPARE_BOOKS, SettingAction::PrepareBooks},
+    {SettingsSection::Reader, kSame, StrId::STR_CLEAR_READING_CACHE, SettingAction::ClearCache},
 
-// Device-only action rows added per section, beyond the shared list.
-constexpr size_t EXTRA_ROWS_PER_SECTION = 6;
+    {SettingsSection::Library, StrId::STR_SECTION_SORTING, StrId::STR_LIBRARY_AUTHOR_SORT},
+    {SettingsSection::Library, kSame, StrId::STR_LIBRARY_SERIES_SORT},
+    {SettingsSection::Library, kSame, StrId::STR_LIBRARY_TITLE_SORT},
+    {SettingsSection::Library, kSame, StrId::STR_LIBRARY_LETTERS},
+    {SettingsSection::Library, kSame, StrId::STR_LIBRARY_USE_METADATA},
+    {SettingsSection::Library, StrId::STR_SECTION_RECENT, StrId::STR_LIBRARY_RECENT_OPENED_ONLY},
+    {SettingsSection::Library, kSame, StrId::STR_REMOVE_READ_FROM_RECENTS},
+    {SettingsSection::Library, StrId::STR_SECTION_FILES, StrId::STR_MOVE_FINISHED_TO_READ},
+    {SettingsSection::Library, kSame, StrId::STR_SHOW_HIDDEN_FILES},
+    {SettingsSection::Library, kSame, StrId::STR_SHOW_FILE_EXTENSIONS},
+    {SettingsSection::Library, kSame, StrId::STR_LIBRARY_REBUILD, SettingAction::RefreshLibrary},
+
+    {SettingsSection::Network, kSame, StrId::STR_WIFI_NETWORKS, SettingAction::Network},
+    {SettingsSection::Network, kSame, StrId::STR_KOREADER_SYNC, SettingAction::KOReaderSync},
+    {SettingsSection::Network, kSame, StrId::STR_OPDS_SERVERS, SettingAction::OPDSBrowser},
+    {SettingsSection::Network, kSame, StrId::STR_BT_PAGE_TURNER, SettingAction::Bluetooth},
+    {SettingsSection::Network, kSame, StrId::STR_PLUGINS, SettingAction::Plugins},
+
+    {SettingsSection::System, kSame, StrId::STR_CAT_DISPLAY, SettingAction::Display},
+    {SettingsSection::System, kSame, StrId::STR_CAT_CONTROLS, SettingAction::Controls},
+    {SettingsSection::System, kSame, StrId::STR_LANGUAGE, SettingAction::Language},
+    {SettingsSection::System, kSame, StrId::STR_KEYBOARD_LAYOUTS, SettingAction::KeyboardLayouts},
+    {SettingsSection::System, kSame, StrId::STR_CLOCK, SettingAction::ClockSettings},
+    {SettingsSection::System, StrId::STR_SECTION_FIRMWARE, StrId::STR_CHECK_UPDATES, SettingAction::CheckForUpdates},
+    {SettingsSection::System, kSame, StrId::STR_SD_FIRMWARE_UPDATE, SettingAction::SdFirmwareUpdate},
+    {SettingsSection::System, kSame, StrId::STR_ABOUT, SettingAction::About},
+
+    {SettingsSection::Display, kSame, StrId::STR_NIGHT_MODE},
+    {SettingsSection::Display, kSame, StrId::STR_STATS_ON_HOME},
+    {SettingsSection::Display, kSame, StrId::STR_HIDE_BATTERY},
+    {SettingsSection::Display, kSame, StrId::STR_REFRESH_FREQ},
+    {SettingsSection::Display, kSame, StrId::STR_SUNLIGHT_FADING_FIX},
+    {SettingsSection::Display, kSame, StrId::STR_RESTORE_LIGHT_ON_WAKE},
+    {SettingsSection::Display, StrId::STR_SECTION_SLEEP, StrId::STR_TIME_TO_SLEEP},
+    {SettingsSection::Display, kSame, StrId::STR_SLEEP_SCREEN},
+    {SettingsSection::Display, kSame, StrId::STR_SLEEP_COVER_MODE},
+    {SettingsSection::Display, kSame, StrId::STR_SLEEP_COVER_FILTER},
+    {SettingsSection::Display, kSame, StrId::STR_QUICK_RESUME_TIMEOUT},
+
+    {SettingsSection::Controls, StrId::STR_SECTION_TOUCH, StrId::STR_TOUCH_READER_CONTROLS},
+    {SettingsSection::Controls, kSame, StrId::STR_NEXT_PAGE_GESTURE},
+    {SettingsSection::Controls, kSame, StrId::STR_PREV_PAGE_GESTURE},
+    {SettingsSection::Controls, kSame, StrId::STR_SHOW_READER_MENU},
+    {SettingsSection::Controls, kSame, StrId::STR_HOME_BUTTON, SettingAction::HomeButton},
+    {SettingsSection::Controls, StrId::STR_SECTION_PAGE_BUTTONS, StrId::STR_SIDE_BTN_LAYOUT},
+    {SettingsSection::Controls, kSame, StrId::STR_LONG_PRESS_BEHAVIOR},
+    {SettingsSection::Controls, kSame, StrId::STR_TILT_PAGE_TURN},
+    {SettingsSection::Controls, StrId::STR_POWER_BUTTON, StrId::STR_SHORT_PWR_BTN},
+    {SettingsSection::Controls, kSame, StrId::STR_POWER_DOUBLE_CLICK},
+    {SettingsSection::Controls, StrId::STR_FRONT_BUTTONS, StrId::STR_BACK_SHORT_TO_FILE_BROWSER},
+    {SettingsSection::Controls, kSame, StrId::STR_REMAP_FRONT_BUTTONS, SettingAction::RemapFrontButtons},
+    {SettingsSection::Controls, StrId::STR_SECTION_ALL_BUTTONS, StrId::STR_HOLD_ACTIONS},
+    {SettingsSection::Controls, kSame, StrId::STR_HOLD_TIME},
+    {SettingsSection::Controls, kSame, StrId::STR_FRONT_BTN_FOLLOW_ORIENTATION},
+    {SettingsSection::Controls, kSame, StrId::STR_SIDE_BTN_FOLLOW_ORIENTATION},
+};
+
+bool boardHas(const SettingAction action) {
+  switch (action) {
+    case SettingAction::Bluetooth: return bleturner::status().compiledIn;
+    case SettingAction::ClockSettings: return halClock.isAvailable();  // the clock chip answered at the start
+    case SettingAction::CheckForUpdates:
+    case SettingAction::SdFirmwareUpdate: return !BoardConfig::isPicco();  // it has one app slot
+    case SettingAction::HomeButton: return BoardConfig::hasHomeKey();
+    case SettingAction::RemapFrontButtons: return !BoardConfig::hasTouch();
+    default: return true;
+  }
+}
 }  // namespace
 
 void SettingsActivity::rebuildSettings() {
@@ -128,109 +192,34 @@ void SettingsActivity::rebuildSettings() {
 
   auto all = getSettingsList(&sdFontSystem.registry(), &dictionaries);
 
-  const auto include = [this](const SettingInfo& setting) {
-    return sectionFor(setting) == section && showOnDevice(setting) &&
-           (section != SettingsSection::Controls || belongsToControlsGroup(setting, controlsGroup));
-  };
-  const size_t count = std::count_if(all.begin(), all.end(), include);
   settings.clear();
-  settings.reserve(count + EXTRA_ROWS_PER_SECTION);
-
-  const auto addAction = [this](SettingsSection target, StrId name, SettingAction action) {
-    if (target == section) settings.push_back(SettingInfo::Action(name, action));
-  };
-
-  // Language leads so a user stuck in an unfamiliar language finds it first.
-  addAction(SettingsSection::General, StrId::STR_LANGUAGE, SettingAction::Language);
-  addAction(SettingsSection::General, StrId::STR_KEYBOARD_LAYOUTS, SettingAction::KeyboardLayouts);
-  addAction(SettingsSection::Reader, StrId::STR_TEXT_SETTINGS, SettingAction::TextSettings);
-#if !XO_ENGINE || XO_CPFONT
-  addAction(SettingsSection::Reader, StrId::STR_MANAGE_FONTS, SettingAction::DownloadFonts);
-#endif
-  if (section == SettingsSection::Controls) {
-    if (controlsGroup == ControlsGroup::Root) {
-      if (BoardConfig::hasHomeKey()) {
-        addAction(section, StrId::STR_HOME_BUTTON, SettingAction::HomeButton);
-      }
-      const auto addGroup = [&](ControlsGroup group, StrId title, SettingAction action) {
-        if (std::any_of(all.begin(), all.end(),
-                        [&](const SettingInfo& setting) {
-                          return sectionFor(setting) == section && showOnDevice(setting) &&
-                                 belongsToControlsGroup(setting, group);
-                        }) ||
-            (group == ControlsGroup::Front && !BoardConfig::hasTouch())) {
-          addAction(section, title, action);
-        }
-      };
-      addGroup(ControlsGroup::Power, StrId::STR_POWER_BUTTON, SettingAction::ControlsPower);
-      if (!BoardConfig::hasTouch()) {
-        addGroup(ControlsGroup::Front, StrId::STR_FRONT_BUTTONS, SettingAction::ControlsFront);
-      }
-      addGroup(ControlsGroup::Side, StrId::STR_SIDE_BUTTONS, SettingAction::ControlsSide);
-      addGroup(ControlsGroup::Touch, StrId::STR_TAPS_AND_GESTURES, SettingAction::ControlsTouch);
-    } else if (controlsGroup == ControlsGroup::Front && !BoardConfig::hasTouch()) {
-      addAction(section, StrId::STR_REMAP_FRONT_BUTTONS, SettingAction::RemapFrontButtons);
+  settings.reserve(all.size() < 24 ? all.size() : 24);
+  std::vector<bool> placed(all.size(), false);
+  StrId heading = kSame;  // stays for the next row when the first one of a group is not there
+  for (const Row& row : kRows) {
+    const auto found = std::find_if(all.begin(), all.end(), [&](const SettingInfo& s) { return s.nameId == row.name; });
+    if (row.action == SettingAction::None && found != all.end()) placed[static_cast<size_t>(found - all.begin())] = true;
+    if (row.section != section) continue;
+    if (row.heading != kSame) heading = row.heading;
+    if (row.action != SettingAction::None) {
+      if (!boardHas(row.action)) continue;
+      settings.push_back(SettingInfo::Action(row.name, row.action));
+    } else {
+      if (found == all.end() || !showOnDevice(*found)) continue;
+      settings.push_back(std::move(*found));
+      if (row.name == StrId::STR_LONG_PRESS_BEHAVIOR) settings.back().nameId = StrId::STR_PAGE_TURN_LONG_PRESS;
     }
+    settings.back().heading = std::exchange(heading, kSame);
   }
-
-  for (auto& setting : all) {
-    if (!include(setting)) continue;
-    if (section == SettingsSection::Controls && setting.valuePtr == &CrossPointSettings::longPressButtonBehavior) {
-      setting.nameId = StrId::STR_PAGE_TURN_LONG_PRESS;
-    }
-    const bool beforeUiFont = setting.nameId == StrId::STR_REFRESH_FREQ;
-    settings.push_back(std::move(setting));
-#if !XO_ENGINE || XO_CPFONT  // a menu font can only be a .cpfont family
-    if (beforeUiFont) addAction(SettingsSection::Display, StrId::STR_UI_FONT, SettingAction::UiFont);
-#else
-    (void)beforeUiFont;
-#endif
+  for (size_t i = 0; i < all.size(); ++i) {  // what only other boards have
+    if (!placed[i] && sectionFor(all[i]) == section && showOnDevice(all[i])) settings.push_back(std::move(all[i]));
   }
-
-  if (section == SettingsSection::Controls && controlsGroup == ControlsGroup::Front) {
-    for (const char* key : {"longPressButtonBehavior", "longPressMenuFunction", "holdActions", "holdTime"}) {
-      const auto row = std::find_if(settings.begin(), settings.end(), [key](const SettingInfo& setting) {
-        return setting.key && std::strcmp(setting.key, key) == 0;
-      });
-      if (row != settings.end()) std::rotate(row, row + 1, settings.end());
-    }
-  }
-
-  // Clock configuration only exists where the RTC probe found hardware.
-  if (halClock.isAvailable()) {
-    addAction(SettingsSection::General, StrId::STR_CLOCK, SettingAction::ClockSettings);
-  }
-  addAction(SettingsSection::Reader, StrId::STR_CUSTOMISE_STATUS_BAR, SettingAction::CustomiseStatusBar);
-#if XO_ENGINE
-  addAction(SettingsSection::Reader, StrId::STR_PREPARE_BOOKS, SettingAction::PrepareBooks);
-#endif
-  addAction(SettingsSection::Reader, StrId::STR_CLEAR_READING_CACHE, SettingAction::ClearCache);
-
-  addAction(SettingsSection::Library, StrId::STR_LIBRARY_REBUILD, SettingAction::RefreshLibrary);
-
-  addAction(SettingsSection::Network, StrId::STR_WIFI_NETWORKS, SettingAction::Network);
-  if (bleturner::status().compiledIn) {
-    addAction(SettingsSection::Network, StrId::STR_BT_PAGE_TURNER, SettingAction::Bluetooth);
-  }
-  addAction(SettingsSection::Network, StrId::STR_KOREADER_SYNC, SettingAction::KOReaderSync);
-  addAction(SettingsSection::Network, StrId::STR_OPDS_SERVERS, SettingAction::OPDSBrowser);
-  addAction(SettingsSection::Network, StrId::STR_PLUGINS, SettingAction::Plugins);
-
-  // OTA fetches this board's own release asset (see OtaUpdater); boards whose
-  // asset isn't published yet just report no update available. The Picco's
-  // stock layout has one app slot (partitions_picco.csv), so it cannot update
-  // itself either way.
-  if (!BoardConfig::isPicco()) {
-    addAction(SettingsSection::General, StrId::STR_CHECK_UPDATES, SettingAction::CheckForUpdates);
-    addAction(SettingsSection::General, StrId::STR_SD_FIRMWARE_UPDATE, SettingAction::SdFirmwareUpdate);
-  }
-  addAction(SettingsSection::General, StrId::STR_ABOUT, SettingAction::About);
   rebuildRowItems();
 }
 
 SettingsActivity::SettingsActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
-                                   const SettingsSection section, const ControlsGroup controlsGroup)
-    : UiListActivity("Settings", renderer, mappedInput), section(section), controlsGroup(controlsGroup) {}
+                                   const SettingsSection section)
+    : UiListActivity("Settings", renderer, mappedInput), section(section) {}
 
 void SettingsActivity::onEnter() {
   UiListActivity::onEnter();
@@ -254,24 +243,13 @@ void SettingsActivity::rebuildRowItems() {
   for (size_t i = 0; i < settings.size(); i++) {
     fui::ListItem item;
     item.label = I18N.get(settings[i].nameId);
+    if (settings[i].heading != kSame) item.sectionHeading = I18N.get(settings[i].heading);
     item.actionValue = static_cast<int16_t>(i);
     rowItems_.push_back(item);
   }
 }
 
 const char* SettingsActivity::headerTitle() const {
-  switch (controlsGroup) {
-    case ControlsGroup::Power:
-      return tr(STR_POWER_BUTTON);
-    case ControlsGroup::Front:
-      return tr(STR_FRONT_BUTTONS);
-    case ControlsGroup::Side:
-      return tr(STR_SIDE_BUTTONS);
-    case ControlsGroup::Touch:
-      return tr(STR_TAPS_AND_GESTURES);
-    case ControlsGroup::Root:
-      break;
-  }
   return I18N.get(SETTINGS_SECTION_TITLES[static_cast<size_t>(section)]);
 }
 
@@ -360,34 +338,12 @@ void SettingsActivity::toggleSelectedSetting() {
     auto resultHandler = [this](const ActivityResult&) { SETTINGS.saveToFile(); };
 
     switch (setting.action) {
-      case SettingAction::ControlsPower:
-      case SettingAction::ControlsFront:
-      case SettingAction::ControlsSide:
-      case SettingAction::ControlsTouch: {
-        ControlsGroup group = ControlsGroup::Root;
-        switch (setting.action) {
-          case SettingAction::ControlsPower:
-            group = ControlsGroup::Power;
-            break;
-          case SettingAction::ControlsFront:
-            group = ControlsGroup::Front;
-            break;
-          case SettingAction::ControlsSide:
-            group = ControlsGroup::Side;
-            break;
-          case SettingAction::ControlsTouch:
-            group = ControlsGroup::Touch;
-            break;
-          default:
-            break;  // Only the four group actions reach this branch.
-        }
-        // The activity stack owns the child until Back returns to this menu.
-        auto activity = makeUniqueNoThrow<SettingsActivity>(renderer, mappedInput, SettingsSection::Controls, group);
-        if (!activity) {
-          LOG_ERR("SET", "OOM: Controls settings (%u bytes)", static_cast<unsigned>(sizeof(SettingsActivity)));
-          return;
-        }
-        startActivityForResult(std::move(activity), [this](const ActivityResult&) { requestUpdate(); });
+      case SettingAction::Display:
+      case SettingAction::Controls: {
+        auto activity = makeUniqueNoThrow<SettingsActivity>(
+            renderer, mappedInput,
+            setting.action == SettingAction::Display ? SettingsSection::Display : SettingsSection::Controls);
+        if (activity) startActivityForResult(std::move(activity), [this](const ActivityResult&) { requestUpdate(); });
         return;
       }
       case SettingAction::HomeButton: {

@@ -17,8 +17,10 @@ namespace {
 constexpr int16_t ICON_SIZE = 32;
 // Row icons, indexed by SettingsSection.
 constexpr const freeink::Icon* SECTION_ICONS[SETTINGS_SECTION_COUNT] = {
-    &icon_settings_32, &icon_smartphone_32, &icon_book_open_32, &icon_pointer_32, &icon_library_32, &icon_wifi_32,
+    &icon_book_open_32, &icon_library_32, &icon_wifi_32, &icon_settings_32,
 };
+constexpr StrId SECTION_DETAILS[SETTINGS_SECTION_COUNT] = {StrId::STR_SUB_READER, StrId::STR_SUB_LIBRARY,
+                                                           StrId::STR_SUB_NETWORK, StrId::STR_SUB_SYSTEM};
 }  // namespace
 
 SettingsListActivity::SettingsListActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
@@ -50,6 +52,7 @@ void SettingsListActivity::rebuildRows() {
   for (size_t i = 0; i < SETTINGS_SECTION_COUNT; ++i) {
     auto& item = rowItems_[i];
     item.label = I18N.get(SETTINGS_SECTION_TITLES[i]);
+    item.subtitle = I18N.get(SECTION_DETAILS[i]);
     item.icon = fui::bitmapFromIcon(*SECTION_ICONS[i]);
     item.actionValue = static_cast<int16_t>(i);
   }
