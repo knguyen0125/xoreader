@@ -75,7 +75,6 @@ class EpubReaderActivity final : public ReaderActivity {
   // The reader menu, drawn over the page (XoReaderMenu). Written by the loop
   // task, read by the render task, which draws it over the next page.
   std::atomic<bool> menuOpen{false};
-  int menuToc = -1;  // the chapter that the menu goes to, until its page is there
   std::vector<uint16_t> menuChapters;  // where the chapters start, permille of the book
   bool menuChaptersRead = false;
   // A background build step lent the framebuffer: it came back white while the panel still shows the
@@ -172,7 +171,6 @@ class EpubReaderActivity final : public ReaderActivity {
   void paintReaderMenu();  // with the RenderLock
   void openContents();
   void openOptions();
-  void goToTocEntry(int index);
   bool canSync() const;
   std::string currentChapterTitle() const;
   // Persist the reader text settings, (re)load the selected SD font, and

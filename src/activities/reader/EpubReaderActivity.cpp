@@ -390,7 +390,6 @@ int EpubReaderActivity::bookPercentFor(const ChapterPosition& position) const {
 void EpubReaderActivity::openReaderMenu() {
   pendingManualTurn = 0;
   mappedInput.resetHomeButtonInput();
-  menuToc = -1;
   menuOpen = true;
 #if XO_ENGINE
   if (section && xoPageOpen) {
@@ -2719,7 +2718,7 @@ void EpubReaderActivity::paintReaderMenu() {
   if (!epub || !section) return;
   settleOverlayRefresh();
   xoReaderMenu::Model model;
-  const int items = epub->getTocItemsCount(), toc = titleTocIndex();
+  const int items = epub->getTocItemsCount();
   if (!menuChaptersRead) {
     menuChaptersRead = true;
     // Each entry is a read of the card. More marks than these would be one black line.
@@ -2734,16 +2733,22 @@ void EpubReaderActivity::paintReaderMenu() {
     }
   }
   model.chapter = currentChapterTitle();
-  if (toc > 0) model.previous = epub->getTocItem(toc - 1).title;
-  if (toc + 1 < items) model.next = epub->getTocItem(toc + 1).title;
   const ChapterPosition position = chapterPosition();
   char place[64];
   // As the status bar counts: this page is read.
   const float read = position.totalPages > 0 ? static_cast<float>(position.displayPage()) / position.totalPages : 0.0f;
   const float book = std::clamp(epub->calculateProgress(currentSpineIndex, std::min(read, 1.0f)), 0.0f, 1.0f);
-  snprintf(place, sizeof(place), tr(STR_MENU_PLACE), position.displayPage(), position.totalPages,
-           static_cast<int>(book * 100.0f + 0.5f));
+  const int percent = static_cast<int>(book * 100.0f + 0.5f);
+  snprintf(place, sizeof(place), tr(STR_MENU_PAGE), position.displayPage(), position.totalPages);
   model.place = place;
+  snprintf(place, sizeof(place), tr(STR_MENU_BOOK), percent);
+  model.book = place;
+#if XO_ENGINE
+  if (const int minutes = xoReading::of(epub->getPath(), percent).minutesLeft; minutes > 0) {
+    snprintf(place, sizeof(place), tr(STR_TIME_LEFT), xoReading::text(static_cast<uint32_t>(minutes)).c_str());
+    model.left = place;
+  }
+#endif
   model.permille = static_cast<int>(book * 1000.0f + 0.5f);
   model.chapters = &menuChapters;
   model.bookmarked = currentPageBookmarked;
@@ -2762,29 +2767,11 @@ void EpubReaderActivity::paintReaderMenu() {
   pushOverlayRefresh();
 }
 
-// To a chapter of the table of contents. The menu stays open.
-void EpubReaderActivity::goToTocEntry(const int index) {
-  if (index < 0 || index >= epub->getTocItemsCount()) return;
-  const auto item = epub->getTocItem(index);
-  if (item.spineIndex < 0) return;
-  menuToc = index;
-  RenderLock lock;
-  settleOverlayRefresh();
-  clearDeferredReposition();
-  currentSpineIndex = item.spineIndex;
-  pendingAnchor = item.anchor;
-  nextPageNumber = 0;
-  section.reset();
-  requestUpdate();
-}
-
 void EpubReaderActivity::handleReaderMenu() {
   using Button = MappedInputManager::Button;
-  const bool up = mappedInput.wasPressed(Button::Up), down = mappedInput.wasPressed(Button::Down);
-  if (up || down) {
-    // Until the page of the last press is there, the next one goes on from it.
-    const int from = !section && menuToc >= 0 ? menuToc : currentTocIndex();
-    goToTocEntry(from + (down ? 1 : -1));
+  // The side buttons do not jump to another chapter: nobody expects it (Human, 2026-12-31).
+  if (section && (mappedInput.wasReleased(Button::Up) || mappedInput.wasReleased(Button::Down))) {
+    openContents();
     return;
   }
   if (mappedInput.wasReleased(Button::Back) || mappedInput.wasPowerSingleClick()) {

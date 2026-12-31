@@ -313,6 +313,14 @@ void XoContentsActivity::buildScreen(UiScreen& screen) {
     props.itemsWindowCount = static_cast<uint16_t>(windowCount_);
   }
   syncTabListViewport(screen, props);
+  if (tab_ == kChapters && centerChapter_) {
+    // The first time, the open chapter stands in the middle: the reader sees what is before
+    // it and what follows.
+    centerChapter_ = false;
+    auto& nav = activeNav();
+    nav.top = std::clamp(props.selectedIndex - nav.visibleRows / 2, 0, std::max(0, listCount() - nav.visibleRows));
+    props.topIndex = static_cast<uint16_t>(nav.top);
+  }
   readRows(activeNav().top);
   props.items = items_;
   props.itemsWindowFirst = static_cast<uint16_t>(windowFirst_);

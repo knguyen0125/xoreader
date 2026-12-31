@@ -2,7 +2,7 @@
 
 // XOReader: the reader menu, drawn over the lower part of the page. It shows
 // where the reader is, and what each front button does: Close, Contents,
-// Bookmark, Options. The side buttons go to another chapter.
+// Bookmark, Options. The side buttons open Contents too.
 
 #include <cstdint>
 #include <string>
@@ -25,8 +25,8 @@ enum class Action : uint8_t {
 
 struct Model {
   std::string chapter;          // the title of this chapter
-  std::string place;            // "Page 3 of 47, 12%"
-  std::string previous, next;   // titles, "" at the ends of the book
+  std::string place;            // "Page 3 of 47": in this chapter
+  std::string book, left;       // "12% of the book", "2 h 40 min left" or ""
   int permille = 0;             // of the book
   const std::vector<uint16_t>* chapters = nullptr;  // where they start, permille of the book
   bool bookmarked = false;

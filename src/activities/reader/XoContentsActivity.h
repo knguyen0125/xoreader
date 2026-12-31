@@ -62,6 +62,7 @@ class XoContentsActivity final : public UiTabListActivity {
   // Only the rows of the screen are in memory: a book can have a thousand chapters.
   static constexpr int kWindow = 18;
   int windowFirst_ = -1, windowCount_ = 0;
+  bool centerChapter_ = true;  // until the first list of chapters is drawn
   std::string labels_[kWindow], subtitles_[kWindow];
   freeink::ui::ListItem items_[kWindow]{};
 };

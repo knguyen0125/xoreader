@@ -65,7 +65,7 @@ void drawIcon(GfxRenderer& renderer, const int which, const int x, const int y, 
 }  // namespace
 
 int top(const GfxRenderer& renderer) {
-  const int text = renderer.getLineHeight(UI_10_FONT_ID) + 8 + kBarHeight + 8 + renderer.getLineHeight(SMALL_FONT_ID);
+  const int text = renderer.getLineHeight(UI_12_FONT_ID) + 8 + kBarHeight + 8 + renderer.getLineHeight(UI_10_FONT_ID);
   return renderer.getScreenHeight() - buttonsHeight(renderer) - kLine - kGap - text - kGap;
 }
 
@@ -74,12 +74,14 @@ void draw(GfxRenderer& renderer, const MappedInputManager& input, const Model& m
   renderer.fillRect(0, start, width, height - start, false);
   renderer.fillRect(0, start, width, kLine, true);
 
+  // Above the line the chapter, below it the book (Human, 2026-12-31: "27%" of what?).
   int y = start + kLine + kGap;
   const int placeWidth = renderer.getTextWidth(UI_10_FONT_ID, model.place.c_str());
-  renderer.drawText(UI_10_FONT_ID, width - kSide - placeWidth, y, model.place.c_str());
-  const auto chapter = fit(renderer, UI_10_FONT_ID, model.chapter, width - 2 * kSide - placeWidth - 16, EpdFontFamily::BOLD);
-  renderer.drawText(UI_10_FONT_ID, kSide, y, chapter.c_str(), true, EpdFontFamily::BOLD);
-  y += renderer.getLineHeight(UI_10_FONT_ID) + 8;
+  renderer.drawText(UI_10_FONT_ID, width - kSide - placeWidth,
+                    y + renderer.getFontAscenderSize(UI_12_FONT_ID) - renderer.getFontAscenderSize(UI_10_FONT_ID), model.place.c_str());
+  const auto chapter = fit(renderer, UI_12_FONT_ID, model.chapter, width - 2 * kSide - placeWidth - 16, EpdFontFamily::BOLD);
+  renderer.drawText(UI_12_FONT_ID, kSide, y, chapter.c_str(), true, EpdFontFamily::BOLD);
+  y += renderer.getLineHeight(UI_12_FONT_ID) + 8;
 
   // The book from its start to its end, with a mark for each chapter.
   const int middle = y + kBarHeight / 2, length = width - 2 * kSide;
@@ -93,10 +95,8 @@ void draw(GfxRenderer& renderer, const MappedInputManager& input, const Model& m
   renderer.fillRoundedRect(dotX, middle - kDot / 2, kDot, kDot, kDot / 2, Color::Black);
   y += kBarHeight + 8;
 
-  const int half = (width - 2 * kSide - 16) / 2;
-  const auto previous = fit(renderer, SMALL_FONT_ID, model.previous, half), next = fit(renderer, SMALL_FONT_ID, model.next, half);
-  renderer.drawText(SMALL_FONT_ID, kSide, y, previous.c_str());
-  renderer.drawText(SMALL_FONT_ID, width - kSide - renderer.getTextWidth(SMALL_FONT_ID, next.c_str()), y, next.c_str());
+  renderer.drawText(UI_10_FONT_ID, kSide, y, model.book.c_str());
+  renderer.drawText(UI_10_FONT_ID, width - kSide - renderer.getTextWidth(UI_10_FONT_ID, model.left.c_str()), y, model.left.c_str());
 
   const char* names[] = {tr(STR_CLOSE_NOTE), model.bookmarked ? tr(STR_REMOVE) : tr(STR_BOOKMARK_OPTION), tr(STR_CONTENTS), tr(STR_OPTIONS)};
   if (!portrait(renderer)) {
