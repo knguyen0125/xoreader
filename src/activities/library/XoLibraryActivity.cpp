@@ -31,12 +31,12 @@
 #include "components/icons/search32.h"
 #include "fontIds.h"
 #include "util/BookCacheUtils.h"
+#include "util/BookProgress.h"
 
 namespace fui = freeink::ui;
 
 namespace {
 constexpr int kSidePadding = 12;
-constexpr unsigned long kHoldMs = 1000;
 // "Automatic": letters show when the names need more than about one screen.
 constexpr int kOneScreen = 12;
 
@@ -48,9 +48,9 @@ int cornerClearance() {
 std::string authorsOf(const xolib::BookDetails& d) { return xolib::shownAuthors(xolib::textOf(d).author); }
 }  // namespace
 
-XoLibraryActivity::XoLibraryActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
-    : UiTabListActivity("Library", renderer, mappedInput, true) {
-  tabPillMaxPad = 0;  // four names and the arrow need the whole width
+XoLibraryActivity::XoLibraryActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const int tab)
+    : UiTabListActivity("Library", renderer, mappedInput, true), startTab_(tab) {
+  tabPillMaxPad = 0;  // the names and the arrow need the whole width
 }
 
 // --- files -------------------------------------------------------------------
@@ -116,7 +116,9 @@ void XoLibraryActivity::onEnter() {
   xoMarkRecentBooks(renderer);
   openFiles();
   resolvePinned();
-  startTab(kRecent);
+  tab_ = std::clamp(startTab_, 0, kTabs - 1);
+  startTab(tab_);
+  activeNav().selected = startTab_ < 0 && listCount() > 0 ? 1 : 0;
   updateHeader();
   lockConfirm_ = mappedInput.isPressed(MappedInputManager::Button::Confirm);
   requestUpdate(true);
@@ -431,19 +433,31 @@ void XoLibraryActivity::showOptions(const int row) {
   else if (const int b = bookAt(row); b >= 0 && books_.read(static_cast<uint16_t>(b), entry_)) title = entry_.shown.title;
   if (path.empty()) return;
 
-  enum Choice { Open, Prepare, Letters, Edit, Remove, Delete, Refresh };
+  int percent = -1;
+  {
+    const uint64_t hash = library::clixPathHash(path.data(), path.size());
+    xolib::ShelfMark mark;
+    xolib::Shelf::find(&hash, &mark, 1);
+    if (mark.opened()) percent = mark.percent;
+  }
+
+  enum Choice { Open, Prepare, Letters, Edit, Finished, Unfinished, Search, Turn, Remove, ClearCache, Delete, Refresh };
   std::vector<const char*> texts;
   std::vector<Choice> choices;
   const auto add = [&](const Choice c, const char* text) { choices.push_back(c), texts.push_back(text); };
-  add(Open, tr(STR_OPEN));
+  if (SETTINGS.holdActions == 0 || mappedInput.hasTouch()) add(Open, tr(STR_OPEN));  // else the button says it
   if (FsHelpers::hasEpubExtension(path)) add(Prepare, tr(STR_PREPARE_BOOK));
-  if (view() == View::Titles) add(Letters, tr(STR_LIBRARY_GO_TO_LETTER));
   if (books_.isOpen()) add(Edit, tr(STR_EDIT_DETAILS));
+  add(percent == 100 ? Unfinished : Finished, percent == 100 ? tr(STR_MARK_UNFINISHED) : tr(STR_MARK_FINISHED));
+  if (SETTINGS.holdActions == 0) add(Search, tr(STR_SEARCH));
+  if (view() == View::Titles) add(Letters, tr(STR_LIBRARY_GO_TO_LETTER));
+  add(Turn, tr(STR_LIBRARY_TURN));
   if (stored) add(Remove, tr(STR_REMOVE_FROM_RECENTS));
+  if (percent >= 0) add(ClearCache, tr(STR_DELETE_CACHE));
   add(Delete, tr(STR_DELETE));
   add(Refresh, tr(STR_LIBRARY_REBUILD));
   app.clearTapFlash();
-  popup_.show(tr(STR_LIBRARY), title.c_str(), texts.data(), static_cast<int>(texts.size()), 0, [this, path, title, choices](const int i) {
+  popup_.show("", title.c_str(), texts.data(), static_cast<int>(texts.size()), 0, [this, path, title, choices](const int i) {
     swallowHeldReleases();
     if (i < 0 || i >= static_cast<int>(choices.size())) return;
     switch (choices[static_cast<size_t>(i)]) {
@@ -458,6 +472,22 @@ void XoLibraryActivity::showOptions(const int row) {
         break;
       }
       case Edit: editDetails(path); break;
+      case Finished: xoKeepPlace(path, 100, true); requestUpdate(); break;
+      case Unfinished: {
+        xoForgetMark(path);  // else the old mark says 100 % again
+        const int now = loadBookProgress(path);
+        xoKeepPlace(path, now >= 0 ? std::min(now, 99) : 0, false);
+        requestUpdate();
+        break;
+      }
+      case Search: openSearch(); break;
+      case Turn: selectTab(tab_, true); break;
+      case ClearCache: {
+        RenderLock lock(*this);
+        xoClearCacheKeepPlace(path);
+        requestUpdate();
+        break;
+      }
       case Remove: removeRecent(path, title); break;
       case Delete: deleteBook(path, title); break;
       case Refresh: refreshLibrary(true); break;
@@ -582,6 +612,10 @@ void XoLibraryActivity::search() {
 }
 
 void XoLibraryActivity::selectTab(const int tab, const bool turnIfActive) {
+  if (tab == kFiles) {
+    activityManager.goToFileBrowser("/", /*onTabs=*/true);
+    return;
+  }
   RenderLock lock(*this);
   if (tab < 0 || tab >= kTabs) return;
   if (turnIfActive && tab == tab_) {
@@ -598,7 +632,7 @@ void XoLibraryActivity::selectTab(const int tab, const bool turnIfActive) {
   requestUpdate();
 }
 
-void XoLibraryActivity::stepTab(const int direction) { selectTab((tab_ + (direction > 0 ? 1 : kTabs - 1)) % kTabs, false); }
+void XoLibraryActivity::stepTab(const int direction) { selectTab((tab_ + (direction > 0 ? 1 : kAllTabs - 1)) % kAllTabs, false); }
 
 void XoLibraryActivity::onTabAction(const int tab) {
   app.clearTapFlash();
@@ -613,11 +647,7 @@ void XoLibraryActivity::back() {
     activeNav().reset(0);
     updateHeader();
     requestUpdate();
-  } else if (ringPos() != 0 && goUp()) {
-  } else if (ringPos() != 0) {
-    activeNav().selected = 0;
-    requestUpdate();
-  } else {
+  } else if (!goUp()) {
     onGoHome();
   }
 }
@@ -643,8 +673,8 @@ bool XoLibraryActivity::handleCustomInput() {
 
 bool XoLibraryActivity::handleButtons() {
   const int row = ringPos() - 1;
-  if (mappedInput.wasLongPressed(MappedInputManager::Button::Confirm, kHoldMs)) {
-    if (row < 0) selectTab(tab_, true);
+  if (SETTINGS.holdActions != 0 && mappedInput.wasLongPressed(MappedInputManager::Button::Confirm, SETTINGS.holdMs())) {
+    if (row < 0) openSearch();
     else if (row < listCount()) onRowLongPress(row);
     return true;
   }
@@ -654,6 +684,7 @@ bool XoLibraryActivity::handleButtons() {
   }
   if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
     if (row < 0) stepTab(1);
+    else if (SETTINGS.holdActions == 0 && view() != View::Letters && view() != View::Names) showOptions(row);  // "Open" is its first row
     else activateIndex(row);
     return true;
   }
@@ -669,10 +700,7 @@ void XoLibraryActivity::navigateButtons() {
     if (count > 0) moveRingTo(ringPos() == count ? 1 : ringPos() + 1);
   });
   buttonNavigator.onPreviousPress([this, count] {
-    if (!navigationStartedOnTabs && count > 0) moveRingTo(ringPos() <= 1 ? count : ringPos() - 1);
-  });
-  buttonNavigator.onPreviousRelease([this] {
-    if (navigationStartedOnTabs && ringPos() == 0) openSearch();
+    if (count > 0) moveRingTo(ringPos() == 0 ? count : ringPos() - 1);  // over the first book to the tabs
   });
   // Held: the next tab on the tabs, a page further in the list.
   const auto held = [this, count](const int direction) {
@@ -690,18 +718,14 @@ void XoLibraryActivity::navigateButtons() {
 
 // --- drawing ---------------------------------------------------------------------------------
 
-const char* XoLibraryActivity::tabLabel(const int tab) const {
+const char* XoLibraryActivity::tabName(const int tab) {
   switch (tab) {
     case kAuthor: return tr(STR_LIBRARY_TAB_AUTHOR);
     case kSeries: return tr(STR_LIBRARY_TAB_SERIES);
     case kName: return tr(STR_LIBRARY_TAB_NAME);
+    case kFiles: return tr(STR_LIBRARY_TAB_FILES);
     default: return tr(STR_LIBRARY_TAB_RECENT);
   }
-}
-
-fui::TabIndicator XoLibraryActivity::tabIndicator(const int tab) const {
-  if (tab != tab_) return fui::TabIndicator::None;
-  return descending(tab) ? fui::TabIndicator::Down : fui::TabIndicator::Up;
 }
 
 void XoLibraryActivity::buildRows(UiScreen& screen) {
@@ -859,15 +883,18 @@ void XoLibraryActivity::drawFooter() {
     snprintf(text, sizeof(text), books ? tr(STR_LIBRARY_POSITION) : tr(STR_LIBRARY_GROUP_POSITION), std::max(1, ringPos()), count);
     const int right = std::max(renderer.getScreenWidth() - area.x - area.width, cornerClearance());
     renderer.drawText(SMALL_FONT_ID, renderer.getScreenWidth() - right - renderer.getTextWidth(SMALL_FONT_ID, text) - kSidePadding, y, text, true);
-    if (!mappedInput.hasTouch() && (onTabs || books)) {
+    if (!mappedInput.hasTouch() && SETTINGS.holdActions != 0 && (onTabs || books)) {
       const int left = std::max(area.x, cornerClearance());
       GUI.drawHelpText(renderer, Rect{left + kSidePadding, y, renderer.getScreenWidth() / 2 - left - kSidePadding, lineHeight},
-                       onTabs ? tr(STR_LIBRARY_HOLD_SORT) : tr(STR_LIBRARY_HOLD_OPTIONS));
+                       onTabs ? tr(STR_HOLD_FOR_SEARCH) : tr(STR_HOLD_FOR_OPTIONS));
     }
   }
-  const char* backText = onTabs && query_.empty() ? tr(STR_HOME) : tr(STR_BACK);
-  const auto labels = mappedInput.mapLabels(backText, onTabs ? tr(STR_TOGGLE) : books ? tr(STR_OPEN) : tr(STR_SELECT),
-                                            onTabs ? tr(STR_SEARCH) : tr(STR_DIR_UP), tr(STR_DIR_DOWN));
+  const Place& place = places_[tab_];
+  const bool above = !query_.empty() || place.view == View::Books || (place.view == View::Names && place.letter.letter != 0) ||
+                     (place.view == View::Letters && tab_ == kName);
+  const char* backText = above ? tr(STR_BACK) : tr(STR_HOME);
+  const auto labels = mappedInput.mapLabels(backText, onTabs ? tr(STR_NEXT) : books ? tr(STR_OPEN) : tr(STR_SELECT),
+                                            tr(STR_DIR_UP), tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 }
 

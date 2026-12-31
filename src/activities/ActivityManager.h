@@ -93,8 +93,10 @@ class ActivityManager {
   void goToUsbDrive();
   // openSection jumps straight into one group (End = the section list).
   void goToSettings(SettingsSection openSection = SettingsSection::End);
-  void goToFileBrowser(std::string path = {});
-  void goToLibrary();
+  // `onTabs`: from another tab of the Library, "Files" is its last one.
+  void goToFileBrowser(std::string path = {}, bool onTabs = false);
+  // `tab`: from the tab "Files", and the tabs stay selected. -1: Recent, on the first book.
+  void goToLibrary(int tab = -1);
   void goToBrowser();
   void goToPlugins();
   void goToReader(std::string path, bool allowFastInitialRefresh = false);

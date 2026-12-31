@@ -19,6 +19,8 @@ void xoKeepPlace(const std::string& path, int percent, bool lastPage);
 void xoMarkMoved(const std::string& from, const std::string& to);
 // The file is another one, or its cache went away.
 void xoForgetMark(const std::string& path);
+// Deletes what the reader made from the book (pages, pictures). The place in the book stays.
+void xoClearCacheKeepPlace(const std::string& path);
 // Recent books that were read before there were marks: once for each book.
 void xoMarkRecentBooks(GfxRenderer& renderer);
 

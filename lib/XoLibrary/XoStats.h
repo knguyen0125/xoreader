@@ -10,6 +10,9 @@
 // Each part lies in one sector and changes in its place, as in shelf.bin. No
 // program can make the file again. When only the totals are damaged, the seconds
 // come from the books.
+//
+// A card that was used with CrossInk has its times already (XoCrossInk.h). They are
+// taken over once: the sums at the first look, a book when it shows or is read.
 
 #include <cstddef>
 #include <cstdint>
@@ -31,6 +34,7 @@ struct ReadingTotals {
   uint32_t seconds = 0;
   uint32_t sessions = 0;
   uint16_t last[kLast] = {};  // minutes, the newest one at the end
+  uint32_t oldFinished = 0;   // books that were finished before XOReader, and are not on its shelf
 
   size_t shown() const { return sessions < kLast ? sessions : kLast; }  // so many of `last` are real
   uint32_t averageMinutes() const { return sessions == 0 ? 0 : (seconds / sessions + 30) / 60; }
@@ -45,6 +49,13 @@ class Stats {
   static bool add(uint64_t book, uint32_t seconds, uint16_t gained);
   static ReadingTotals totals();
   static BookTime book(uint64_t book);
+  // The times from before XOReader. `wants`: nobody looked for them yet. `take` ends
+  // that, also with 0. The seconds of a book are in the sums already.
+  static bool wantsOldTotals();
+  static bool takeOldTotals(uint32_t seconds, uint32_t sessions, uint32_t finished);
+  static bool wantsOldBook(uint64_t book);
+  static bool takeOldBook(uint64_t book, uint32_t seconds, uint16_t gained);
+  static bool oldBookIsOnShelf();  // one of `oldFinished` has a mark of XOReader now
   // The book has another path now.
   static bool move(uint64_t from, uint64_t to);
 };

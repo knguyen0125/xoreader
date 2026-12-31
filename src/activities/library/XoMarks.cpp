@@ -1,6 +1,8 @@
 #if XO_ENGINE
 #include "XoMarks.h"
 
+#include <Epub.h>
+#include <FsHelpers.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <I18n.h>
@@ -10,6 +12,7 @@
 #include <Memory.h>
 #include <XoBooks.h>
 #include <XoCorrections.h>
+#include <XoCrossInk.h>
 #include <XoNextBook.h>
 
 #include <algorithm>
@@ -17,6 +20,7 @@
 #include "CrossPointSettings.h"
 #include "RecentBooksStore.h"
 #include "XoLibraryBuild.h"
+#include "activities/reader/XoReaderBook.h"
 #include "components/UITheme.h"
 #include "util/BookProgress.h"
 #include "util/NextBookFinder.h"
@@ -71,13 +75,44 @@ std::string xoChapterOf(const std::string& path) {
 
 namespace xoReading {
 
+namespace {
+// The time from CrossInk, once for the sums and once for each book.
+void takeOldTotals() {
+  if (!xolib::Stats::wantsOldTotals()) return;
+  const auto old = xolib::crossInk::allBooks();
+  xolib::Stats::takeOldTotals(old.seconds, old.sessions, old.finished);
+  if (old.found) LOG_INF("LIB", "reading time of CrossInk: %u s", static_cast<unsigned>(old.seconds));
+}
+
+void takeOldBook(const std::string& path, const int percent) {
+  const uint64_t hash = hashOf(path);
+  if (!xolib::Stats::wantsOldBook(hash)) return;
+  const std::string start = FsHelpers::hasXtcExtension(path) ? "/.crosspoint/xtc_" : "/.crosspoint/epub_";
+  // The number of today's CrossInk, and the one of older versions and of CrossPoint.
+  auto old = xolib::crossInk::oneBook(start + std::to_string(xolib::crossInk::folderNumber(path)));
+  const auto older = xolib::crossInk::oneBook(start + std::to_string(std::hash<std::string>{}(path)));
+  if (older.found && (!old.found || older.seconds > old.seconds)) old = older;
+  xolib::Stats::takeOldBook(hash, old.seconds, static_cast<uint16_t>(old.found && percent > 0 ? std::min(percent, 100) * 100 : 0));
+  if (old.finished == 0) return;
+  ShelfMark mark;
+  Shelf::find(&hash, &mark, 1);
+  if (!mark.opened()) xoKeepPlace(path, 100, true);
+  if (!mark.opened() || mark.finished()) xolib::Stats::oldBookIsOnShelf();
+}
+}  // namespace
+
 void add(const std::string& path, const uint32_t seconds, const uint16_t gained) {
+  takeOldTotals();
+  if (seconds != 0) takeOldBook(path, -1);
   if (seconds != 0 && !xolib::Stats::add(hashOf(path), seconds, gained)) LOG_ERR("LIB", "stats.bin cannot be written");
 }
 
 Times of(const std::string& path, const int percent) {
   Times times;
+  takeOldTotals();
+  if (!path.empty()) takeOldBook(path, percent);
   times.totals = xolib::Stats::totals();
+  times.finished = times.totals.oldFinished;
   times.all = (times.totals.seconds + 30) / 60;
   times.average = times.totals.averageMinutes();
   if (!path.empty()) {
@@ -100,6 +135,27 @@ std::string text(const uint32_t minutes) {
 }  // namespace xoReading
 
 void xoForgetMark(const std::string& path) { Shelf::forget(hashOf(path)); }
+
+void xoClearCacheKeepPlace(const std::string& path) {
+  if (!FsHelpers::hasReflowableBookExtension(path)) return;
+  const auto epub = makeUniqueNoThrow<Epub>(path, "/.crosspoint");
+  if (!epub) return;
+  const std::string file = epub->getCachePath() + "/progress.bin";
+  uint8_t place[32];
+  int size = 0;
+  if (HalFile in = Storage.open(file.c_str()); in) {
+    size = in.read(place, sizeof(place));
+    in.close();
+  }
+  epub->clearCache();
+  epub->setupCacheDir();
+  if (size > 0) {
+    HalFile out = Storage.open(file.c_str(), O_RDWR | O_CREAT | O_TRUNC);
+    if (!out || out.write(place, static_cast<size_t>(size)) != static_cast<size_t>(size)) LOG_ERR("LIB", "the place is lost: %s", path.c_str());
+    if (out) out.close();
+  }
+  XoReaderBook::deleteCache(path);
+}
 
 void xoMarkRecentBooks(GfxRenderer& renderer) {
   const auto& books = RECENT_BOOKS.getBooks();

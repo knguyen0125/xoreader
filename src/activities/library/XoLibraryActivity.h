@@ -13,7 +13,8 @@
 #include "activities/UiTabListActivity.h"
 #include "components/OptionPopup.h"
 
-// XOReader's Library: Recent, Author, Series, Name.
+// XOReader's Library: Recent, Author, Series, Name, Files. Files is a screen of its
+// own (FileBrowserActivity) with the same tabs, so only one of them needs memory.
 //
 //   Author, Series   letters -> names -> books, one level at a time
 //   Name             all books; the letters are in the options of a book
@@ -23,7 +24,10 @@
 // the books in the same sequence. Only the rows on the screen are in memory.
 class XoLibraryActivity final : public UiTabListActivity {
  public:
-  XoLibraryActivity(GfxRenderer& renderer, MappedInputManager& mappedInput);
+  // `tab`: from the tab Files, with the tabs selected. -1: Recent, on the first book.
+  XoLibraryActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, int tab = -1);
+  static constexpr int kFiles = 4, kAllTabs = 5;
+  static const char* tabName(int tab);
   void onEnter() override;
   void onExit() override;
 
@@ -32,10 +36,9 @@ class XoLibraryActivity final : public UiTabListActivity {
   void buildScreen(UiScreen& screen) override;
   void activateIndex(int row) override;
   void onRowLongPress(int row) override;
-  int tabCount() const override { return kTabs; }
+  int tabCount() const override { return kAllTabs; }
   int activeTab() const override { return tab_; }
-  const char* tabLabel(int tab) const override;
-  freeink::ui::TabIndicator tabIndicator(int tab) const override;
+  const char* tabLabel(int tab) const override { return tabName(tab); }
   void onTabAction(int tab) override;
   void stepTab(int direction) override;
   bool handleCustomInput() override;
@@ -117,6 +120,7 @@ class XoLibraryActivity final : public UiTabListActivity {
   xolib::Lists lists_;
   xolib::BookEntry entry_;
   Place places_[kTabs];
+  const int startTab_;
   int tab_ = kRecent;
   bool recentDescending_ = true;
   std::string header_;

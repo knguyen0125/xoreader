@@ -4,10 +4,12 @@
 #include <string>
 #include <vector>
 
-#include "activities/UiListActivity.h"
+#include "activities/UiTabListActivity.h"
 #include "components/OptionPopup.h"
 
-class FileBrowserActivity final : public UiListActivity {
+// The tab "Files" of the Library (XoLibraryActivity has the others), and the choice of
+// a firmware file, which has no tabs.
+class FileBrowserActivity final : public UiTabListActivity {
  public:
   // Books = standard reader browser; PickFirmware = filter to .bin only and return path via ActivityResult.
   enum class Mode { Books, PickFirmware };
@@ -25,6 +27,19 @@ class FileBrowserActivity final : public UiListActivity {
 #endif
 
   Mode mode = Mode::Books;
+  const bool onTabs;  // the reader came with the tabs
+
+  // The tabs are one step above the first row.
+  bool tabs() const { return mode == Mode::Books; }
+  int selectedRow() const { return ringPos() - (tabs() ? 1 : 0); }
+  void selectRow(const int row) { activeNav().selected = row + (tabs() ? 1 : 0); }
+  int tabCount() const override;
+  int activeTab() const override;
+  const char* tabLabel(int index) const override;
+  void onTabAction(int index) override;
+  void stepTab(int direction) override;
+  void onRowAction(const freeink::ui::ActionEvent& event) override;
+  void navigateButtons() override;
 
   // Files state
   std::string basepath = "/";
@@ -76,7 +91,7 @@ class FileBrowserActivity final : public UiListActivity {
 
  public:
   explicit FileBrowserActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::string initialPath = "/",
-                               Mode mode = Mode::Books);
+                               Mode mode = Mode::Books, bool onTabs = false);
   void onEnter() override;
   void onExit() override;
   void render(RenderLock&& lock) override;

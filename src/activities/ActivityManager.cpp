@@ -336,13 +336,14 @@ void ActivityManager::goToSettings(const SettingsSection openSection) {
   replaceActivity(std::make_unique<SettingsListActivity>(renderer, mappedInput, openSection));
 }
 
-void ActivityManager::goToFileBrowser(std::string path) {
-  replaceActivity(std::make_unique<FileBrowserActivity>(renderer, mappedInput, std::move(path)));
+void ActivityManager::goToFileBrowser(std::string path, const bool onTabs) {
+  replaceActivity(std::make_unique<FileBrowserActivity>(renderer, mappedInput, std::move(path),
+                                                        FileBrowserActivity::Mode::Books, onTabs));
 }
 
-void ActivityManager::goToLibrary() {
+void ActivityManager::goToLibrary(const int tab) {
 #if XO_ENGINE
-  auto activity = makeUniqueNoThrow<XoLibraryActivity>(renderer, mappedInput);
+  auto activity = makeUniqueNoThrow<XoLibraryActivity>(renderer, mappedInput, tab);
 #else
   auto activity = makeUniqueNoThrow<LibraryListActivity>(renderer, mappedInput);
 #endif

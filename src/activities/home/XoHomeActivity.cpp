@@ -19,7 +19,6 @@
 #include "activities/library/XoMarks.h"
 #include "components/UITheme.h"
 #include "components/icons/blocks.h"
-#include "components/icons/folder.h"
 #include "components/icons/library.h"
 #include "components/icons/settings2.h"
 #include "components/icons/transfer.h"
@@ -34,7 +33,6 @@ constexpr int kRowsTop = kCardTop + kCardHeight + 14, kFiguresHeight = 92, kIcon
 void drawRowIcon(GfxRenderer& renderer, const HomeMenuItem item, const int x, const int y) {
   switch (item) {
     case HomeMenuItem::LIBRARY: renderer.drawIcon(LibraryIcon, x, y, kIcon); break;
-    case HomeMenuItem::FILE_BROWSER: renderer.drawIcon(FolderIcon, x, y, kIcon); break;
     case HomeMenuItem::FILE_TRANSFER: renderer.drawIcon(TransferIcon, x, y, kIcon); break;
     case HomeMenuItem::PLUGINS: renderer.drawIcon(BlocksIcon, x, y, kIcon); break;
     case HomeMenuItem::SETTINGS_MENU: renderer.drawIcon(Settings2Icon, x, y, kIcon); break;
@@ -71,7 +69,7 @@ void HomeActivity::onEnter() {
   figures_[1] = xoReading::text(times.all);
   figures_[2] = xoReading::text(times.average);
 
-  rows_ = {{HomeMenuItem::LIBRARY, StrId::STR_LIBRARY}, {HomeMenuItem::FILE_BROWSER, StrId::STR_BROWSE_FILES}};
+  rows_ = {{HomeMenuItem::LIBRARY, StrId::STR_LIBRARY}};
   if (SETTINGS.pluginsEnabled != 0) rows_.push_back({HomeMenuItem::PLUGINS, StrId::STR_PLUGINS});
   rows_.push_back({HomeMenuItem::FILE_TRANSFER, StrId::STR_FILE_TRANSFER});
   rows_.push_back({HomeMenuItem::NONE, StrId::STR_READING_STATS});
@@ -92,7 +90,6 @@ void HomeActivity::open(const int selected) {
   }
   switch (rows_[static_cast<size_t>(row)].item) {
     case HomeMenuItem::LIBRARY: activityManager.goToLibrary(); break;
-    case HomeMenuItem::FILE_BROWSER: activityManager.goToFileBrowser(); break;
     case HomeMenuItem::PLUGINS: activityManager.goToPlugins(); break;
     case HomeMenuItem::FILE_TRANSFER: activityManager.goToFileTransfer(); break;
     case HomeMenuItem::SETTINGS_MENU: activityManager.goToSettings(); break;
@@ -167,7 +164,7 @@ void HomeActivity::drawBook(const int top) {
                               tr(STR_START_READING));
     return;
   }
-  if (selected_ == 0) renderer.drawRoundedRect(kSide, top, width, kCardHeight, 4, 10, true);
+  if (selected_ == 0) renderer.fillRoundedRect(kSide, top, width, kCardHeight, 6, Color::LightGray);
 
   const int coverX = kSide + kPad, coverY = top + (kCardHeight - kCoverHeight) / 2;
   int coverWidth = kCoverWidth;
@@ -184,6 +181,7 @@ void HomeActivity::drawBook(const int top) {
       file.close();
     }
   }
+  if (!hasCover) renderer.fillRect(coverX, coverY, coverWidth, kCoverHeight, false);
   renderer.drawRect(coverX, coverY, coverWidth, kCoverHeight, true);
   if (!hasCover) BaseTheme::drawCoverPlaceholder(renderer, Rect{coverX, coverY, coverWidth, kCoverHeight});
 
@@ -209,6 +207,7 @@ void HomeActivity::drawBook(const int top) {
       renderer.drawText(SMALL_FONT_ID, x + textWidth - leftWidth, bottom, left_.c_str());
     }
     bottom -= kBar + 8;
+    renderer.fillRect(x, bottom, textWidth, kBar, false);
     renderer.drawRect(x, bottom, textWidth, kBar, 2, true);
     renderer.fillRect(x, bottom, textWidth * std::min(percent_, 100) / 100, kBar, true);
   }

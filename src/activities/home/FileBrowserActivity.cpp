@@ -16,6 +16,7 @@
 #include "MappedInputManager.h"
 #include "RecentBooksStore.h"
 #if XO_ENGINE
+#include "activities/library/XoLibraryActivity.h"
 #include "activities/reader/XoPrepareActivity.h"
 #endif
 #include "activities/util/ConfirmationActivity.h"
@@ -89,10 +90,59 @@ void formatFileExtension(const std::string& filename, char* buffer, const size_t
 }
 
 FileBrowserActivity::FileBrowserActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
-                                         std::string initialPath, const Mode mode)
-    : UiListActivity("FileBrowser", renderer, mappedInput, /*wantsTouchLongPress=*/true),
+                                         std::string initialPath, const Mode mode, const bool onTabs)
+    : UiTabListActivity("FileBrowser", renderer, mappedInput, /*wantsTouchLongPress=*/true),
       mode(mode),
+      onTabs(onTabs),
       basepath(initialPath.empty() ? "/" : std::move(initialPath)) {}
+
+int FileBrowserActivity::tabCount() const { return XoLibraryActivity::kAllTabs; }
+int FileBrowserActivity::activeTab() const { return XoLibraryActivity::kFiles; }
+const char* FileBrowserActivity::tabLabel(const int index) const { return XoLibraryActivity::tabName(index); }
+
+void FileBrowserActivity::onTabAction(const int index) {
+  app.clearTapFlash();
+  if (index != activeTab()) activityManager.goToLibrary(index);
+}
+
+void FileBrowserActivity::stepTab(const int direction) {
+  activityManager.goToLibrary(direction > 0 ? 0 : XoLibraryActivity::kFiles - 1);
+}
+
+void FileBrowserActivity::onRowAction(const fui::ActionEvent& event) {
+  if (tabs()) UiTabListActivity::onRowAction(event);
+  else UiListActivity::onRowAction(event);
+}
+
+// As in the other tabs of the Library.
+void FileBrowserActivity::navigateButtons() {
+  if (!tabs()) {
+    UiListActivity::navigateButtons();
+    return;
+  }
+  const int count = listCount();
+  using Button = MappedInputManager::Button;
+  if (mappedInput.wasPressed(Button::NavNext) || mappedInput.wasPressed(Button::NavPrevious)) {
+    navigationStartedOnTabs = ringPos() == 0;
+  }
+  buttonNavigator.onNextPress([this, count] {
+    if (count > 0) moveRingTo(ringPos() == count ? 1 : ringPos() + 1);
+  });
+  buttonNavigator.onPreviousPress([this, count] {
+    if (count > 0) moveRingTo(ringPos() == 0 ? count : ringPos() - 1);
+  });
+  const auto held = [this, count](const int direction) {
+    if (navigationStartedOnTabs) {
+      stepTab(direction);
+    } else if (count > 0) {
+      const int row = std::max(0, ringPos() - 1), page = activeNav().pageRows();
+      moveRingTo((direction > 0 ? ButtonNavigator::nextPageIndex(row, count, page)
+                                : ButtonNavigator::previousPageIndex(row, count, page)) + 1);
+    }
+  };
+  buttonNavigator.onNextContinuous([held] { held(1); });
+  buttonNavigator.onPreviousContinuous([held] { held(-1); });
+}
 
 void FileBrowserActivity::loadFiles() {
   files.clear();
@@ -210,7 +260,7 @@ void FileBrowserActivity::prewarmRowGlyphs(const int start) {
 }
 
 void FileBrowserActivity::onEnter() {
-  UiListActivity::onEnter();
+  UiTabListActivity::onEnter();
 
   fileNameBuffer = makeUniqueNoThrow<char[]>(NAME_BUFFER_SIZE);
   if (!fileNameBuffer) {
@@ -230,10 +280,12 @@ void FileBrowserActivity::onEnter() {
     const auto pos = oldPath.find_last_of('/');
     const std::string fileName = oldPath.substr(pos + 1);
     // The first screen build pulls the viewport to it (ListNav follow-on-build).
-    nav.selected = static_cast<int>(findEntry(fileName));
+    selectRow(static_cast<int>(findEntry(fileName)));
   } else {
     loadFiles();
   }
+  if (onTabs) activeNav().selected = 0;
+  else if (tabs() && selectedRow() < 0 && !files.empty()) selectRow(0);
 }
 
 void FileBrowserActivity::onExit() {
@@ -322,7 +374,7 @@ bool FileBrowserActivity::removeDirFile(const std::string& fullPath) {
 }
 
 void FileBrowserActivity::activateIndex(const int index) {
-  (void)index;  // base already synced nav.selected to the tapped row
+  (void)index;  // the base selected the row already; to the tapped row
   // Activation navigates or opens; a lingering flash would gray an unrelated
   // row on the next list.
   app.clearTapFlash();
@@ -330,7 +382,7 @@ void FileBrowserActivity::activateIndex(const int index) {
 }
 
 void FileBrowserActivity::onRowLongPress(const int index) {
-  (void)index;  // base already synced nav.selected to the pressed row
+  (void)index;  // the base selected the row already; to the pressed row
   app.clearTapFlash();
   if (mode == Mode::Books) {
     showEntryActions();
@@ -341,7 +393,7 @@ void FileBrowserActivity::onRowLongPress(const int index) {
 
 #if FREEINK_CAP_TOUCH
 void FileBrowserActivity::swipeDelete(const int index) {
-  nav.selected = index;
+  selectRow(index);
   deleteSelected();
 }
 #endif
@@ -350,9 +402,9 @@ void FileBrowserActivity::activateSelected() {
   if (files.empty()) return;
   // A touch activation can carry a row index captured before a delete/reload
   // shrank the list; the next render re-registers the rows.
-  if (nav.selected < 0 || nav.selected >= listCount()) return;
+  if (selectedRow() < 0 || selectedRow() >= listCount()) return;
 
-  const std::string& entry = files[nav.selected];
+  const std::string& entry = files[selectedRow()];
   bool isDirectory = (entry.back() == '/');
 
   // Firmware picker: select file -> return path; navigate into directories normally.
@@ -376,8 +428,8 @@ void FileBrowserActivity::activateSelected() {
   if (isDirectory) {
     basepath = dir + entry.substr(0, entry.length() - 1);
     loadFiles();
-    nav.selected = 0;
-    nav.top = 0;
+    selectRow(0);
+    activeNav().top = 0;
     lock.unlock();
     requestUpdate();
   } else {
@@ -388,12 +440,12 @@ void FileBrowserActivity::activateSelected() {
 }
 
 void FileBrowserActivity::showEntryActions() {
-  if (mode != Mode::Books || files.empty() || optionPopup.isActive() || nav.selected < 0 ||
-      nav.selected >= listCount()) {
+  if (mode != Mode::Books || files.empty() || optionPopup.isActive() || selectedRow() < 0 ||
+      selectedRow() >= listCount()) {
     return;
   }
 
-  const std::string& entry = files[nav.selected];
+  const std::string& entry = files[selectedRow()];
   const bool isDirectory = entry.back() == '/';
   const int nameLength = static_cast<int>(isDirectory ? entry.size() - 1 : entry.size());
   snprintf(fileNameBuffer.get(), NAME_BUFFER_SIZE, "%.*s", nameLength, entry.c_str());
@@ -433,20 +485,20 @@ void FileBrowserActivity::showEntryActions() {
 
 #if XO_ENGINE
 void FileBrowserActivity::prepareSelected() {
-  if (files.empty() || nav.selected < 0 || nav.selected >= listCount()) return;
+  if (files.empty() || selectedRow() < 0 || selectedRow() >= listCount()) return;
   std::string path = basepath;
   if (path.back() != '/') path += "/";
-  auto prepare = XoPrepareActivity::forBook(renderer, mappedInput, path + files[nav.selected]);
+  auto prepare = XoPrepareActivity::forBook(renderer, mappedInput, path + files[selectedRow()]);
   if (prepare) startActivityForResult(std::move(prepare), [this](const ActivityResult&) { requestUpdate(); });
 }
 #endif
 
 void FileBrowserActivity::deleteSelected() {
-  if (files.empty() || nav.selected < 0 || nav.selected >= listCount()) return;
+  if (files.empty() || selectedRow() < 0 || selectedRow() >= listCount()) return;
 
   std::string cleanBasePath = basepath;
   if (cleanBasePath.back() != '/') cleanBasePath += "/";
-  const std::string entry = files[nav.selected];
+  const std::string entry = files[selectedRow()];
   const std::string fullPath = cleanBasePath + entry;
 
   auto handler = [this, fullPath](const ActivityResult& res) {
@@ -466,11 +518,11 @@ void FileBrowserActivity::deleteSelected() {
       RenderLock lock(*this);
       loadFiles();
       if (files.empty()) {
-        nav.selected = 0;
-      } else if (nav.selected >= listCount()) {
-        nav.selected = listCount() - 1;
+        selectRow(0);
+      } else if (selectedRow() >= listCount()) {
+        selectRow(listCount() - 1);
       }
-      nav.follow(listCount());
+      activeNav().follow(listCount());
     }
     requestUpdate(true);
   };
@@ -485,9 +537,9 @@ void FileBrowserActivity::deleteSelected() {
 }
 
 void FileBrowserActivity::startRename() {
-  if (files.empty() || nav.selected < 0 || nav.selected >= listCount()) return;
+  if (files.empty() || selectedRow() < 0 || selectedRow() >= listCount()) return;
 
-  const std::string oldEntry = files[nav.selected];
+  const std::string oldEntry = files[selectedRow()];
   if (oldEntry.back() == '/') return;
 
   std::string cleanBasePath = basepath;
@@ -556,8 +608,8 @@ void FileBrowserActivity::renameSelectedFile(const std::string& oldPath, const s
   {
     RenderLock lock(*this);
     loadFiles();
-    nav.selected = static_cast<int>(findEntry(newEntry));
-    nav.follow(listCount());
+    selectRow(static_cast<int>(findEntry(newEntry)));
+    activeNav().follow(listCount());
   }
   requestUpdate(true);
 }
@@ -575,8 +627,8 @@ bool FileBrowserActivity::handleCustomInput() {
       RenderLock lock(*this);
       basepath = "/";
       loadFiles();
-      nav.selected = 0;
-      nav.top = 0;
+      selectRow(0);
+      activeNav().top = 0;
     }
     requestUpdate();
     return true;
@@ -586,14 +638,18 @@ bool FileBrowserActivity::handleCustomInput() {
 }
 
 bool FileBrowserActivity::handleButtons() {
-  if (mode == Mode::Books && mappedInput.wasLongPressed(MappedInputManager::Button::Confirm, GO_HOME_MS)) {
+  if (tabs() && ringPos() > 0 && SETTINGS.holdActions != 0 &&
+      mappedInput.wasLongPressed(MappedInputManager::Button::Confirm, SETTINGS.holdMs())) {
     app.clearTapFlash();
     showEntryActions();
     return true;
   }
 
   if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-    activateSelected();
+    const bool folder = selectedRow() >= 0 && selectedRow() < listCount() && files[selectedRow()].back() == '/';
+    if (tabs() && ringPos() == 0) stepTab(1);
+    else if (tabs() && SETTINGS.holdActions == 0 && !folder) showEntryActions();  // "Open" is its first row
+    else activateSelected();
     return true;
   }
 
@@ -613,9 +669,9 @@ bool FileBrowserActivity::handleButtons() {
 
           const auto pos = oldPath.find_last_of('/');
           const std::string dirName = oldPath.substr(pos + 1) + "/";
-          nav.selected = static_cast<int>(findEntry(dirName));
-          nav.top = 0;
-          nav.follow(listCount());
+          selectRow(static_cast<int>(findEntry(dirName)));
+          activeNav().top = 0;
+          activeNav().follow(listCount());
         }
 
         requestUpdate();
@@ -653,7 +709,8 @@ void FileBrowserActivity::buildScreen(UiScreen& screen) {
   // Content below the GUI.drawHeader band, above the button hints.
   screen.setContentMarginFromScreen(fui::Insets{static_cast<int16_t>(metrics.topPadding + metrics.headerHeight), 0,
                                                 static_cast<int16_t>(metrics.buttonHintsHeight), 0});
-  screen.spacer(static_cast<int16_t>(metrics.verticalSpacing));
+  if (tabs()) buildTabBar(screen);
+  else screen.spacer(static_cast<int16_t>(metrics.verticalSpacing));
 
   // Full path band at the bottom: separator on top, left-truncated so the
   // deepest directory stays visible.
@@ -706,11 +763,12 @@ void FileBrowserActivity::buildScreen(UiScreen& screen) {
   // The trailing value here is just the short extension: skip the balanced
   // 60%-band wrap cap and let both name lines run the full width before it.
   props.balanceWrappedLabelWithValue = false;
-  syncListViewport(screen, props);
+  if (tabs()) syncTabListViewport(screen, props);
+  else syncListViewport(screen, props);
   // Prewarm the window at the final viewport (syncListViewport just applied
-  // follow/clamping to nav.top) before the list resolves rows through the
+  // follow/clamping to activeNav().top) before the list resolves rows through the
   // provider.
-  prewarmRowGlyphs(nav.top);
+  prewarmRowGlyphs(activeNav().top);
 #if FREEINK_CAP_TOUCH
   if (mode == Mode::Books) configureSwipeDelete(screen, props);
 #endif
@@ -724,7 +782,7 @@ void FileBrowserActivity::drawChrome() {
   std::string folderName =
       (mode == Mode::PickFirmware)
           ? std::string(tr(STR_SELECT_FIRMWARE_FILE))
-          : ((basepath == "/") ? std::string(tr(STR_SD_CARD)) : basepath.substr(basepath.rfind('/') + 1));
+          : ((basepath == "/") ? std::string(tr(STR_LIBRARY)) : basepath.substr(basepath.rfind('/') + 1));
   // Header via GUI.drawHeader (already FreeInkUI-themed) for the battery
   // indicator; the rest of the screen renders through the app.
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, folderName.c_str());
@@ -734,9 +792,9 @@ void FileBrowserActivity::drawFooter() {
   const char* backLabel = (basepath == "/") ? (mode == Mode::PickFirmware ? tr(STR_BACK) : tr(STR_HOME)) : tr(STR_BACK);
   // In PickFirmware mode, Confirm on a .bin returns the path to the caller (not "open"); show
   // STR_SELECT instead. Directories in the same picker still descend, so keep STR_OPEN there.
-  const bool selectingFirmwareFile = mode == Mode::PickFirmware && !files.empty() && nav.selected >= 0 &&
-                                     nav.selected < listCount() && files[nav.selected].back() != '/';
-  const char* confirmLabel = files.empty() ? "" : (selectingFirmwareFile ? tr(STR_SELECT) : tr(STR_OPEN));
+  const bool selectingFirmwareFile = mode == Mode::PickFirmware && !files.empty() && selectedRow() >= 0 &&
+                                     selectedRow() < listCount() && files[selectedRow()].back() != '/';
+  const char* confirmLabel = tabs() && ringPos() == 0 ? tr(STR_NEXT) : files.empty() ? "" : (selectingFirmwareFile ? tr(STR_SELECT) : tr(STR_OPEN));
   const auto labels = mappedInput.mapLabels(backLabel, confirmLabel, files.empty() ? "" : tr(STR_DIR_UP),
                                             files.empty() ? "" : tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);

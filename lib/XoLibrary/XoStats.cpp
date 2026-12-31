@@ -20,16 +20,23 @@ struct Head {
   char magic[4];
   uint32_t seconds, sessions;
   uint16_t last[ReadingTotals::kLast];
-  uint8_t zero[32];
+  uint8_t looked;  // 1: for the times from before XOReader
+  uint8_t zero[3];
+  uint32_t oldFinished;
+  uint8_t zero2[22];
   uint16_t sum;
 };
 static_assert(sizeof(Head) == 60);
 
 struct Record {
   uint64_t hash;  // 0: a free place
-  uint32_t seconds;
+  uint32_t time;  // seconds, and kLooked
   uint16_t gained;
   uint16_t sum;
+
+  static constexpr uint32_t kLooked = 0x80000000u;  // for the time from before XOReader
+  uint32_t seconds() const { return time & ~kLooked; }
+  void setSeconds(const uint32_t s) { time = (time & kLooked) | (s & ~kLooked); }
 };
 static_assert(sizeof(Record) == 16);
 
@@ -72,7 +79,7 @@ Head headOf(HalFile& file) {
   memcpy(head.magic, "XOT1", 4);
   uint32_t count = 0;
   pass(file, [&](uint32_t, const Record& r) {
-    if (good(r)) head.seconds = plus(head.seconds, r.seconds);
+    if (good(r)) head.seconds = plus(head.seconds, r.seconds());
     return true;
   }, &count);
   return head;
@@ -124,7 +131,7 @@ bool look(HalFile& file, const uint64_t hash, Places& places) {
     } else if (r.hash == hash) {
       places.at = place, places.old = r;
       return false;
-    } else if (places.least < 0 || r.seconds < places.leastRecord.seconds) {
+    } else if (places.least < 0 || r.seconds() < places.leastRecord.seconds()) {
       places.least = place, places.leastRecord = r;
     }
     return true;
@@ -161,7 +168,7 @@ bool Stats::add(const uint64_t book, const uint32_t seconds, const uint16_t gain
   Places places;
   if (book != 0 && look(file, book, places)) {
     Record r = places.at >= 0 ? places.old : Record{book, 0, 0, 0};
-    r.seconds = plus(r.seconds, seconds);
+    r.setSeconds(plus(r.seconds(), seconds));
     r.gained = static_cast<uint16_t>(std::min<uint32_t>(static_cast<uint32_t>(r.gained) + gained, UINT16_MAX));
     ok = writeRecord(file, placeFor(places), r) && ok;
   }
@@ -177,6 +184,7 @@ ReadingTotals Stats::totals() {
   file.close();
   totals.seconds = head.seconds;
   totals.sessions = head.sessions;
+  totals.oldFinished = head.oldFinished;
   std::copy(std::begin(head.last), std::end(head.last), totals.last);
   return totals;
 }
@@ -187,9 +195,71 @@ BookTime Stats::book(const uint64_t book) {
   HalFile file = Storage.open(kStatsFile, O_RDONLY);
   if (!file) return time;
   Places places;
-  if (look(file, book, places) && places.at >= 0) time = {places.old.seconds, places.old.gained};
+  if (look(file, book, places) && places.at >= 0) time = {places.old.seconds(), places.old.gained};
   file.close();
   return time;
+}
+
+bool Stats::wantsOldTotals() {
+  if (!Storage.exists(kStatsFile)) return true;
+  HalFile file = Storage.open(kStatsFile, O_RDONLY);
+  if (!file) return false;
+  const bool wants = headOf(file).looked == 0;
+  file.close();
+  return wants;
+}
+
+bool Stats::takeOldTotals(const uint32_t seconds, const uint32_t sessions, const uint32_t finished) {
+  HalFile file;
+  if (!openForChange(file)) return false;
+  Head head = headOf(file);
+  if (head.looked == 0) {
+    head.looked = 1;
+    head.seconds = plus(head.seconds, seconds);
+    head.sessions = plus(head.sessions, sessions);
+    head.oldFinished = plus(head.oldFinished, finished);
+  }
+  const bool ok = writeHead(file, head);
+  return file.close() && ok;
+}
+
+bool Stats::oldBookIsOnShelf() {
+  HalFile file;
+  if (!openForChange(file)) return false;
+  Head head = headOf(file);
+  bool ok = true;
+  if (head.oldFinished > 0) {
+    --head.oldFinished;
+    ok = writeHead(file, head);
+  }
+  return file.close() && ok;
+}
+
+bool Stats::wantsOldBook(const uint64_t book) {
+  if (book == 0) return false;
+  if (!Storage.exists(kStatsFile)) return true;
+  HalFile file = Storage.open(kStatsFile, O_RDONLY);
+  if (!file) return false;
+  Places places;
+  const bool read = look(file, book, places);
+  file.close();
+  return read && (places.at < 0 || (places.old.time & Record::kLooked) == 0);
+}
+
+bool Stats::takeOldBook(const uint64_t book, const uint32_t seconds, const uint16_t gained) {
+  HalFile file;
+  if (book == 0 || !openForChange(file)) return false;
+  bool ok = true;
+  Places places;
+  if (!look(file, book, places)) {
+    ok = false;
+  } else if (Record r = places.at >= 0 ? places.old : Record{book, 0, 0, 0}; (r.time & Record::kLooked) == 0) {
+    r.setSeconds(plus(r.seconds(), seconds));
+    r.time |= Record::kLooked;
+    r.gained = static_cast<uint16_t>(std::min<uint32_t>(static_cast<uint32_t>(r.gained) + gained, UINT16_MAX));
+    ok = writeRecord(file, placeFor(places), r);
+  }
+  return file.close() && ok;
 }
 
 bool Stats::move(const uint64_t from, const uint64_t to) {
@@ -202,7 +272,7 @@ bool Stats::move(const uint64_t from, const uint64_t to) {
     Record r = old.old;
     r.hash = to;
     if (now.at >= 0) {  // both were read
-      r.seconds = plus(r.seconds, now.old.seconds);
+      r.setSeconds(plus(r.seconds(), now.old.seconds()));
       r.gained = static_cast<uint16_t>(std::min<uint32_t>(static_cast<uint32_t>(r.gained) + now.old.gained, UINT16_MAX));
       ok = writeRecord(file, static_cast<uint32_t>(now.at), {});
     }
